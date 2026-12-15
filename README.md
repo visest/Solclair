@@ -83,4 +83,4 @@ See [iosApp/README.md](iosApp/README.md) for local macOS XcodeGen instructions o
 
 ## License
 
-Licensed under the [Apache License 2.0](LICENSE).
+Licensed under the [MIT License](LICENSE).
