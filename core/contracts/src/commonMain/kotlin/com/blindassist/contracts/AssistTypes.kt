@@ -1,5 +1,39 @@
 package com.blindassist.contracts
 
+enum class DisplayViewerMode(val displayNameZh: String) {
+    TESTER_TRANSLUCENT("测试者半透明副屏"),
+    LOW_VISION_CONTOUR("弱视无干扰轮廓态"),
+    SEVERE_DARK_ISOLATION("重度弱视压暗高亮态"),
+}
+
+enum class AcousticProfile(val displayNameZh: String) {
+    QUIET_EDGE_ONLY("安静防扰(仅变化与高危)"),
+    STANDARD("标准引导"),
+    HAPTIC_ONLY("静音仅震动"),
+}
+
+enum class VisualSignCategory(
+    val displayNameZh: String,
+    val defaultAnnouncementZh: String,
+    val isTrafficSignal: Boolean = false,
+) {
+    TRAFFIC_LIGHT_RED("红灯信号", "前方红灯，请停步等待", isTrafficSignal = true),
+    TRAFFIC_LIGHT_GREEN("绿灯信号", "绿灯亮，确认左右安全后通行", isTrafficSignal = true),
+    TRAFFIC_LIGHT_YELLOW("黄灯信号", "黄灯闪烁，请勿抢行", isTrafficSignal = true),
+    ZEBRA_CROSSING("斑马线人行横道", "前方斑马线人行横道"),
+    SIGN_EMERGENCY_EXIT("安全出口标识", "前方安全出口标识"),
+    SIGN_ACCESSIBLE("无障碍通道标识", "无障碍设施通道"),
+    SIGN_NO_ENTRY("禁止通行标识", "前方禁止通行标识"),
+    SIGN_CAUTION_HAZARD("施工或注意安全警示", "前方施工注意安全警示"),
+}
+
+data class Salient2DDetection(
+    val category: VisualSignCategory,
+    val roi: Roi,
+    val confidence: Float,
+    val stamp: Stamp,
+)
+
 enum class PointingSource(val displayNameZh: String) {
     NONE("无"), BARE_HAND("裸手追踪"), CONTROLLER("手柄射线"), TOUCH_RAY("屏幕点选"),
 }

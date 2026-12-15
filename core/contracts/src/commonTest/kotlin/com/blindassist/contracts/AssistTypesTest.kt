@@ -10,6 +10,19 @@ class AssistTypesTest {
     private val stamp = Stamp(1, 0)
 
     @Test
+    fun legacyNavigationPortsDefaultToDisconnectedTelemetry() {
+        val legacy = object : NavigationPort {
+            override val instructions = NavigationPort.NO_OP.instructions
+            override val locationFix = NavigationPort.NO_OP.locationFix
+            override suspend fun startGuidance(destination: GeoPoint) = Unit
+            override fun stopGuidance() = Unit
+        }
+        assertEquals(NavigationTelemetry(), legacy.telemetry.value)
+        assertEquals(NavigationConnectionState.DISCONNECTED, NavigationPort.NO_OP.telemetry.value.state)
+        assertNull(legacy.locationFix.value)
+    }
+
+    @Test
     fun validatesLightCellBoundsAndLooksUpCoordinates() {
         val dark = LightPerceptionCell(0, 0, 0f, false, RiskLevel.LOW)
         val bright = LightPerceptionCell(4, 2, 1f, true, RiskLevel.CRITICAL)

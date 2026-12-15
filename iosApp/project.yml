@@ -18,6 +18,11 @@ targets:
     platform: iOS
     sources:
       - path: BlindAssistPad
+        excludes:
+          - "Resources/**"
+      - path: BlindAssistPad/Resources/TestVideos
+        type: folder
+        buildPhase: resources
     info:
       path: BlindAssistPad/Info.plist
       properties:
@@ -27,6 +32,7 @@ targets:
         UILaunchScreen: {}
         UIRequiresFullScreen: true
         NSCameraUsageDescription: "用于采集实景空间画面，实现障碍物轮廓增强、局部电子放大以及手指指向识物与文字朗读。"
+        NSLocationWhenInUseUsageDescription: "用于在高德或 Apple MapKit 步行路线引导中计算转向距离与剩余路程。"
         NSBluetoothAlwaysUsageDescription: "用于可选连接外接 5×3 弱视微光 LED 阵列辅助眼镜。"
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationLandscapeLeft
@@ -40,6 +46,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.blindassist.pad.prototype
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
         FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]:
           - "$(inherited)"
           - "$(PROJECT_DIR)/../shared/ios-kit/build/bin/iosArm64/debugFramework"
@@ -57,3 +64,5 @@ targets:
       - sdk: CoreHaptics.framework
       - sdk: CoreBluetooth.framework
       - sdk: Security.framework
+      - sdk: CoreLocation.framework
+      - sdk: MapKit.framework

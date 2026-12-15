@@ -325,7 +325,16 @@ class PicoSensingAdapter(
                 secondaryTrigger = false
             }
 
-            val captured = if (health == TrackingHealth.LOST) null else latestCapturedImage?.copy(stamp = stamp)
+            val camImageFresh = latestCapturedImage != null &&
+                SystemClock.elapsedRealtimeNanos() - lastCameraSampleNs <= 1_200_000_000L
+            if (!camImageFresh) {
+                latestCapturedImage = null
+            }
+            val captured = if (health == TrackingHealth.LOST || !camImageFresh) {
+                null
+            } else {
+                latestCapturedImage?.copy(stamp = stamp)
+            }
             val imageRef = captured?.let {
                 FrameRef(
                     id = "pico_cam_$frameId",
@@ -428,10 +437,12 @@ class PicoSensingAdapter(
                     }
 
                     override fun onDisconnected(camera: CameraDevice) {
+                        latestCapturedImage = null
                         camera.close()
                     }
 
                     override fun onError(camera: CameraDevice, error: Int) {
+                        latestCapturedImage = null
                         camera.close()
                     }
                 },

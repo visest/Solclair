@@ -18,8 +18,10 @@ class DefaultRecognitionRouter(
     backends: List<RecognitionBackend>,
 ) : RecognitionRouter {
 
-    private val sortedBackends: List<RecognitionBackend> =
-        backends.sortedByDescending { it.priority }
+    private val sortedBackends: List<RecognitionBackend> = buildList {
+        addAll(backends)
+        if (backends.none { it is Visual2DSignRecognitionBackend }) add(Visual2DSignRecognitionBackend())
+    }.sortedByDescending { it.priority }
 
     override suspend fun infer(request: InferenceRequest): RecognitionResult {
         request.croppedImage?.let { image ->

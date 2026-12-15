@@ -1,6 +1,7 @@
 package com.blindassist.feature.enhancement
 
 import com.blindassist.contracts.ContrastPreset
+import com.blindassist.contracts.DisplayViewerMode
 import com.blindassist.contracts.DrawCommand
 import com.blindassist.contracts.EnhancementConfig
 import com.blindassist.contracts.EnhancementPlanner
@@ -83,7 +84,13 @@ class DefaultEnhancementPlanner : EnhancementPlanner {
 
         val commands = mutableListOf<DrawCommand>()
 
-        if (config.enableRealMeshWireframe) {
+        val isolation = config.viewerMode == DisplayViewerMode.SEVERE_DARK_ISOLATION
+        if (isolation) {
+            commands += DrawCommand.BackgroundDimmerDome(
+                enabled = true,
+                dimAlpha = config.backgroundDimAlpha.coerceIn(0.70f, 0.96f),
+            )
+        } else if (config.enableRealMeshWireframe) {
             commands += DrawCommand.MeshSurfacePolicy(
                 enabled = true,
                 maxRangeM = config.maxRangeM,
@@ -118,7 +125,7 @@ class DefaultEnhancementPlanner : EnhancementPlanner {
                 center = hazard.worldPosition,
                 size = hazard.size,
                 color = colorFor(hazard.risk, config.preset),
-                wireframe = true,
+                wireframe = !isolation,
                 risk = hazard.risk,
                 label = hazard.label,
             )

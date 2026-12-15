@@ -4,6 +4,20 @@ import SwiftUI
 import UIKit
 import BlindAssistShared
 
+enum PadSensorSourceMode: Int, CaseIterable {
+    case simulatedRoom = 0
+    case rendered3DVideo = 1
+    case liveARKit = 2
+
+    var labelZh: String {
+        switch self {
+        case .simulatedRoom: return "虚拟室内"
+        case .rendered3DVideo: return "3D渲染视频"
+        case .liveARKit: return "ARKit实景"
+        }
+    }
+}
+
 private final class RenderListenerBridge: NSObject, IosPlatformRenderListener {
     var onCommands: (([DrawCommand]) -> Void)?
 
@@ -35,14 +49,24 @@ final class PadAssistViewModel: ObservableObject {
 
     @Published private(set) var uiState: AssistUiState?
     @Published private(set) var drawCommands: [DrawCommand] = []
+    @Published private(set) var cameraFrameImage: UIImage?
     @Published private(set) var magnifierImage: UIImage?
-    @Published private(set) var useLiveARKit: Bool = false
+    @Published private(set) var sourceMode: PadSensorSourceMode = .simulatedRoom
+    @Published private(set) var activeVideoScene: IOSRenderedVideoScene = .crosswalkSignal
+    @Published private(set) var videoAutoPointAtSign: Bool = false
+    @Published var drawerExpanded: Bool = true
+    @Published var showColorAnnotatedPreview: Bool = true
     @Published private(set) var fullScreenLightVisor: Bool = false
     @Published private(set) var slowPulseBrightPhase: Bool = true
     @Published private(set) var ledPacketHex: String = "待机"
     @Published var showCloudSettings: Bool = false
+    @Published var destinationInput: String = "中关村地铁站A口"
+
+    var useLiveARKit: Bool { sourceMode == .liveARKit }
 
     let arAdapter = ARKitSensingAdapter()
+    let videoAdapter = IOSRenderedVideoSceneAdapter()
+    let navigationAdapter = IOSNavigationAdapter()
     let cloudBackend = IOSCloudVLMBackend()
 
     private let facade = IosAssistFacade()
@@ -51,6 +75,7 @@ final class PadAssistViewModel: ObservableObject {
     private let renderBridge = RenderListenerBridge()
     private let stateBridge = StateListenerBridge()
     private var pulseTimer: Timer?
+    private var lastCameraStampId: Int64 = -1
     private var lastMagnifierStampId: Int64 = -1
 
     init() {
@@ -64,10 +89,19 @@ final class PadAssistViewModel: ObservableObject {
             self?.applyNewState(state)
         }
         arAdapter.onSensorFrame = { [weak self] frame in
+            guard self?.sourceMode == .liveARKit else { return }
             self?.facade.pushExternalSensorFrame(frame: frame)
         }
         arAdapter.onInterrupted = { [weak self] in
+            guard self?.sourceMode == .liveARKit else { return }
             self?.facade.notifySensorInterrupted()
+        }
+        videoAdapter.onSensorFrame = { [weak self] frame in
+            guard self?.sourceMode == .rendered3DVideo else { return }
+            self?.facade.pushExternalSensorFrame(frame: frame)
+        }
+        navigationAdapter.onTelemetry = { [weak self] telemetry in
+            self?.facade.pushNavigationTelemetry(telemetry: telemetry)
         }
         startSession()
     }
@@ -80,17 +114,22 @@ final class PadAssistViewModel: ObservableObject {
         facade.setLightArrayListener(listener: audioHapticAdapter)
         facade.addStateListener(listener: stateBridge)
 
-        if useLiveARKit {
-            arAdapter.start()
-            facade.startExternalSensorMode()
-        } else {
-            arAdapter.stop()
-            facade.startSimulatedMode()
-        }
+        applySourceMode(sourceMode)
     }
 
     private func applyNewState(_ state: AssistUiState) {
         uiState = state
+
+        if let camFrame = state.latestCameraFrame {
+            if camFrame.stamp.frameId != lastCameraStampId {
+                lastCameraStampId = camFrame.stamp.frameId
+                cameraFrameImage = KmpImageConverter.toUIImage(camFrame)
+            }
+        } else {
+            lastCameraStampId = -1
+            cameraFrameImage = nil
+        }
+
         if let magFrame = state.magnifierFrame {
             if magFrame.stamp.frameId != lastMagnifierStampId {
                 lastMagnifierStampId = magFrame.stamp.frameId
@@ -103,15 +142,101 @@ final class PadAssistViewModel: ObservableObject {
         syncSlowPulseTimer(active: state.enhancementConfig.enableLightPerceptionBlocks)
     }
 
-    func toggleSensorSource() {
-        useLiveARKit.toggle()
-        if useLiveARKit {
-            arAdapter.start()
-            facade.startExternalSensorMode()
-        } else {
+    func selectSourceMode(_ mode: PadSensorSourceMode) {
+        guard sourceMode != mode else { return }
+        sourceMode = mode
+        applySourceMode(mode)
+    }
+
+    private func applySourceMode(_ mode: PadSensorSourceMode) {
+        lastCameraStampId = -1
+        lastMagnifierStampId = -1
+        switch mode {
+        case .simulatedRoom:
             arAdapter.stop()
+            videoAdapter.stop()
             facade.startSimulatedMode()
+        case .rendered3DVideo:
+            arAdapter.stop()
+            facade.setExternalSourceName(name: activeVideoScene.titleZh)
+            facade.startExternalSensorMode()
+            videoAdapter.autoPointAtSign = videoAutoPointAtSign
+            videoAdapter.start(scene: activeVideoScene)
+        case .liveARKit:
+            videoAdapter.stop()
+            arAdapter.start()
+            facade.setExternalSourceName(name: "iPad ARKit 实景感知")
+            facade.startExternalSensorMode()
         }
+    }
+
+    func cycleVideoScene() {
+        if sourceMode != .rendered3DVideo {
+            selectSourceMode(.rendered3DVideo)
+            return
+        }
+        activeVideoScene = videoAdapter.cycleScene()
+        facade.setExternalSourceName(name: activeVideoScene.titleZh)
+    }
+
+    func toggleVideoAutoPoint() {
+        videoAutoPointAtSign.toggle()
+        videoAdapter.autoPointAtSign = videoAutoPointAtSign
+    }
+
+    func setViewerMode(_ mode: DisplayViewerMode) {
+        facade.setViewerMode(mode: mode)
+        if mode == .testerTranslucent {
+            drawerExpanded = true
+        }
+    }
+
+    func cycleViewerMode() {
+        facade.cycleViewerMode()
+        drawerExpanded = true
+    }
+
+    func toggleDrawerOrReturnTester() {
+        if uiState?.viewerMode != .testerTranslucent {
+            facade.setViewerMode(mode: .testerTranslucent)
+            drawerExpanded = true
+        } else {
+            drawerExpanded.toggle()
+        }
+    }
+
+    func cycleBackgroundDarkness() {
+        let cur = uiState?.enhancementConfig.backgroundDimAlpha ?? 0.88
+        let next: Float
+        if cur < 0.83 {
+            next = 0.88
+        } else if cur < 0.93 {
+            next = 0.95
+        } else {
+            next = 0.78
+        }
+        facade.setBackgroundDimAlpha(alpha: next)
+    }
+
+    func cycleAcousticProfile() {
+        facade.cycleAcousticProfile()
+    }
+
+    func toggleSimulatedAmapRoute() {
+        let state = uiState?.navigationTelemetry.state ?? .disconnected
+        if state == .simulatedRouting || state == .amapRouting {
+            navigationAdapter.stop()
+        } else {
+            navigationAdapter.startSimulatedWalkingReplay(destination: destinationInput)
+        }
+    }
+
+    func startLiveWalkingNavigation() {
+        navigationAdapter.startLiveWalkingNavigation(destinationQuery: destinationInput)
+    }
+
+    func stopNavigation() {
+        navigationAdapter.stop()
     }
 
     func toggleContours() {
@@ -167,15 +292,18 @@ final class PadAssistViewModel: ObservableObject {
         arAdapter.setScreenTapPoint(nil, requestOcr: false)
     }
 
-    func saveCloudConfig(baseURL: String, apiKey: String, model: String) {
+    func saveCloudAndAmapConfig(baseURL: String, apiKey: String, model: String, amapKey: String) {
         let updated = IOSCloudVLMBackend.Config(baseURL: baseURL, apiKey: apiKey, model: model)
         updated.saveSecure()
         cloudBackend.config = updated
+        navigationAdapter.saveAmapKey(amapKey)
     }
 
     func shutdown() {
         pulseTimer?.invalidate()
         pulseTimer = nil
+        navigationAdapter.stop()
+        videoAdapter.stop()
         arAdapter.stop()
         facade.stop()
     }

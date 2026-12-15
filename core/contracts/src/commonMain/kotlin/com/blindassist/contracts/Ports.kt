@@ -1,7 +1,10 @@
 package com.blindassist.contracts
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 
 /**
  * Module 1: Platform-agnostic sensor input stream.
@@ -97,6 +100,12 @@ interface FeedbackOutputPort {
 interface FeedbackArbiter {
     fun submit(event: FeedbackEvent)
 
+    /** Returns true only when the voice announcement was accepted and spoken. */
+    fun submitVoice(event: FeedbackEvent.VoiceAnnouncement): Boolean {
+        submit(event)
+        return true
+    }
+
     /** Returns true only when the pulse was forwarded to the output. */
     fun submitHaptic(event: FeedbackEvent.HapticPulse, distanceM: Float? = null): Boolean {
         submit(event)
@@ -116,12 +125,21 @@ interface SceneRenderPort {
     fun clear()
 }
 
-/**
- * Deferred Map/Navigation port (implemented later via phone companion or headset GNSS).
- */
+/** Phone companion, map provider or simulated pedestrian guidance. */
 interface NavigationPort {
+    val telemetry: StateFlow<NavigationTelemetry> get() = NO_OP.telemetry
     val instructions: Flow<RouteInstruction>
     val locationFix: StateFlow<LocationFix?>
     suspend fun startGuidance(destination: GeoPoint)
     fun stopGuidance()
+
+    companion object {
+        val NO_OP: NavigationPort = object : NavigationPort {
+            override val telemetry = MutableStateFlow(NavigationTelemetry()).asStateFlow()
+            override val instructions = emptyFlow<RouteInstruction>()
+            override val locationFix = MutableStateFlow<LocationFix?>(null).asStateFlow()
+            override suspend fun startGuidance(destination: GeoPoint) = Unit
+            override fun stopGuidance() = Unit
+        }
+    }
 }

@@ -13,6 +13,7 @@ import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.ModelComponent
 import com.pico.spatial.core.ecs.ModelEntity
 import com.pico.spatial.core.ecs.TransformComponent
+import com.pico.spatial.core.ecs.resource.BlendingMode
 import com.pico.spatial.core.ecs.resource.MeshResource
 import com.pico.spatial.core.ecs.resource.PolygonFillMode
 import com.pico.spatial.core.ecs.resource.UnlitMaterial
@@ -31,15 +32,21 @@ import kotlin.math.abs
 /**
  * PICO SpatialEngine 3D overlay renderer for low-vision MR enhancement.
  * Supports:
+ * - Severe Low-Vision 88% Dark-Isolation Dome (`DrawCommand.BackgroundDimmerDome` at +/-7.0m around HMD,
+ *   suppressing VST background glare while keeping foreground solid `FILL` high-luminance obstacle volumes
+ *   and pure-white rim edges at 100% un-dimmed brightness!)
  * - Path B real-world 3D mesh wireframes (`MeshResource.loadFromMeshAnchor` + `PolygonFillMode.LINE`)
  * - Planar visual target frames (`DrawCommand.PlanarTargetHighlight`)
- * - 3D obstacle bounding wireframes (`DrawCommand.HighlightBox`)
+ * - 3D obstacle wireframe or solid high-luminance volumes (`DrawCommand.HighlightBox`)
  * - Finger / controller pointing lock reticle (`DrawCommand.PointingReticle`)
  */
 class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorListener {
 
     companion object {
         private const val TAG = "PicoEnhancementRenderer"
+        private const val DIMMER_DIST_M = 7.0f
+        private const val DIMMER_SLAB_SPAN_M = 16.0f
+        private const val DIMMER_SLAB_THICK_M = 0.08f
     }
 
     val rootEntity: Entity = Entity()
@@ -49,8 +56,8 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
 
     private val activeBoxes = mutableMapOf<String, BoxNode>()
     private var reticleNode: ReticleNode? = null
+    private var dimmerNode: DimmerDomeNode? = null
 
-    // Path B real-world surface mesh state (mutated exclusively on main thread)
     private val knownAnchors = mutableMapOf<UUID, AnchorMeta>()
     private val meshSurfaceNodes = mutableMapOf<UUID, MeshSurfaceNode>()
     private val meshLoadJobs = mutableMapOf<UUID, Job>()
@@ -71,6 +78,8 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
     private data class BoxNode(
         val entity: ModelEntity,
         val material: UnlitMaterial,
+        val rimEntity: ModelEntity,
+        val rimMaterial: UnlitMaterial,
         var lastSize: Vector3,
     )
 
@@ -78,6 +87,20 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
         val entity: ModelEntity,
         val material: UnlitMaterial,
     )
+
+    private data class DimmerDomeNode(
+        val container: Entity,
+        val slabs: List<ModelEntity>,
+        val material: UnlitMaterial,
+        var lastAlpha: Float,
+    )
+
+    /** Keeps the 7m dark-isolation backdrop centered on the wearer's head position. */
+    fun updateHeadCenter(headPosition: Vec3) {
+        dimmerNode?.container?.components?.get(TransformComponent::class.java)?.setPosition(
+            Vector3(headPosition.x, headPosition.y, headPosition.z),
+        )
+    }
 
     override fun render(commands: List<DrawCommand>) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -96,10 +119,15 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
         runOnMain {
             clearMeshSurfaceEntities()
             knownAnchors.clear()
-            activeBoxes.values.forEach { it.entity.destroy() }
+            destroyDimmerDome()
+            activeBoxes.values.forEach {
+                it.rimEntity.destroy()
+                it.entity.destroy()
+            }
             activeBoxes.clear()
             reticleNode?.entity?.destroy()
             reticleNode = null
+            runCatching { rootEntity.destroy() }
         }
     }
 
@@ -148,15 +176,19 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
             val seenBoxIds = mutableSetOf<String>()
             var reticleCommand: DrawCommand.PointingReticle? = null
             var meshPolicy: DrawCommand.MeshSurfacePolicy? = null
+            var dimmerCmd: DrawCommand.BackgroundDimmerDome? = null
 
             for (cmd in commands) {
                 when (cmd) {
+                    is DrawCommand.BackgroundDimmerDome -> {
+                        dimmerCmd = cmd
+                    }
                     is DrawCommand.MeshSurfacePolicy -> {
                         meshPolicy = cmd
                     }
                     is DrawCommand.PlanarTargetHighlight -> {
                         seenBoxIds += cmd.id
-                        upsertWireframeBox(
+                        upsertBox(
                             id = cmd.id,
                             center = cmd.center,
                             size = Vec3(
@@ -165,12 +197,12 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
                                 cmd.size.z.coerceIn(0.02f, 0.12f),
                             ),
                             rgba = cmd.color,
-                            wireframe = true,
+                            wireframe = dimmerCmd?.enabled != true,
                         )
                     }
                     is DrawCommand.HighlightBox -> {
                         seenBoxIds += cmd.id
-                        upsertWireframeBox(
+                        upsertBox(
                             id = cmd.id,
                             center = cmd.center,
                             size = Vec3(
@@ -188,11 +220,15 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
                 }
             }
 
+            reconcileDimmerDome(dimmerCmd)
             reconcileMeshSurfacePolicy(meshPolicy)
 
             val staleIds = activeBoxes.keys.filter { it !in seenBoxIds }
             for (staleId in staleIds) {
-                activeBoxes.remove(staleId)?.entity?.destroy()
+                activeBoxes.remove(staleId)?.let {
+                    it.rimEntity.destroy()
+                    it.entity.destroy()
+                }
             }
 
             if (reticleCommand != null) {
@@ -204,6 +240,53 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to update 3D enhancement entities: ${t.message}", t)
         }
+    }
+
+    private fun reconcileDimmerDome(cmd: DrawCommand.BackgroundDimmerDome?) {
+        if (cmd == null || !cmd.enabled) {
+            destroyDimmerDome()
+            return
+        }
+        val alpha = cmd.dimAlpha.coerceIn(0.65f, 0.96f)
+        val existing = dimmerNode
+        if (existing != null) {
+            if (abs(existing.lastAlpha - alpha) > 0.01f) {
+                existing.material.setBaseColor(Color4(0f, 0f, 0f, alpha))
+                existing.lastAlpha = alpha
+            }
+            return
+        }
+
+        val mat = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+            setBaseColor(Color4(0f, 0f, 0f, alpha))
+        }
+        val container = Entity()
+        container.components[TransformComponent::class.java]?.setPosition(Vector3(0f, 1.6f, 0f))
+
+        val wallSpecs = listOf(
+            Vector3(0f, 0f, -DIMMER_DIST_M) to Vector3(DIMMER_SLAB_SPAN_M, DIMMER_SLAB_SPAN_M, DIMMER_SLAB_THICK_M),
+            Vector3(0f, 0f, DIMMER_DIST_M) to Vector3(DIMMER_SLAB_SPAN_M, DIMMER_SLAB_SPAN_M, DIMMER_SLAB_THICK_M),
+            Vector3(-DIMMER_DIST_M, 0f, 0f) to Vector3(DIMMER_SLAB_THICK_M, DIMMER_SLAB_SPAN_M, DIMMER_SLAB_SPAN_M),
+            Vector3(DIMMER_DIST_M, 0f, 0f) to Vector3(DIMMER_SLAB_THICK_M, DIMMER_SLAB_SPAN_M, DIMMER_SLAB_SPAN_M),
+            Vector3(0f, DIMMER_DIST_M, 0f) to Vector3(DIMMER_SLAB_SPAN_M, DIMMER_SLAB_THICK_M, DIMMER_SLAB_SPAN_M),
+            Vector3(0f, -DIMMER_DIST_M, 0f) to Vector3(DIMMER_SLAB_SPAN_M, DIMMER_SLAB_THICK_M, DIMMER_SLAB_SPAN_M),
+        )
+        val slabs = wallSpecs.map { (pos, sz) ->
+            ModelEntity(MeshResource.createBox(sz), mat).apply {
+                components[TransformComponent::class.java]?.setPosition(pos)
+                container.addChild(this)
+            }
+        }
+        rootEntity.addChild(container)
+        dimmerNode = DimmerDomeNode(container, slabs, mat, alpha)
+    }
+
+    private fun destroyDimmerDome() {
+        dimmerNode?.let { node ->
+            node.slabs.forEach { it.destroy() }
+            node.container.destroy()
+        }
+        dimmerNode = null
     }
 
     private fun reconcileMeshSurfacePolicy(policy: DrawCommand.MeshSurfacePolicy?) {
@@ -313,7 +396,7 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
         meshSurfaceNodes.clear()
     }
 
-    private fun upsertWireframeBox(
+    private fun upsertBox(
         id: String,
         center: Vec3,
         size: Vec3,
@@ -321,43 +404,54 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
         wireframe: Boolean,
     ) {
         val targetSize = Vector3(size.x, size.y, size.z)
-        val color = Color4(rgba.r, rgba.g, rgba.b, rgba.a)
+        val rimSize = Vector3(size.x + 0.016f, size.y + 0.016f, size.z + 0.016f)
+        val color = Color4(rgba.r, rgba.g, rgba.b, 1.0f)
         val fillMode = if (wireframe) PolygonFillMode.LINE else PolygonFillMode.FILL
+        // In solid dark-isolation mode (!wireframe), add a pure-white crisp wireframe rim around the bright solid volume
+        val rimColor = if (wireframe) color else Color4(1f, 1f, 1f, 1f)
 
         val existing = activeBoxes[id]
         if (existing == null) {
             val mesh = MeshResource.createBox(targetSize)
-            val material = UnlitMaterial.create().apply {
+            val material = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
                 setBaseColor(color)
                 setPolygonFillMode(fillMode)
             }
+            val pos = Vector3(center.x, center.y, center.z)
             val entity = ModelEntity(mesh, material).apply {
-                components[TransformComponent::class.java]?.setPosition(
-                    Vector3(center.x, center.y, center.z),
-                )
+                components[TransformComponent::class.java]?.setPosition(pos)
+            }
+            val rimMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
+                setBaseColor(rimColor)
+                setPolygonFillMode(PolygonFillMode.LINE)
+            }
+            val rimEntity = ModelEntity(MeshResource.createBox(rimSize), rimMat).apply {
+                components[TransformComponent::class.java]?.setPosition(pos)
             }
             rootEntity.addChild(entity)
-            activeBoxes[id] = BoxNode(entity, material, targetSize)
+            rootEntity.addChild(rimEntity)
+            activeBoxes[id] = BoxNode(entity, material, rimEntity, rimMat, targetSize)
         } else {
             existing.material.setBaseColor(color)
             existing.material.setPolygonFillMode(fillMode)
+            existing.rimMaterial.setBaseColor(rimColor)
             if (sizeChanged(existing.lastSize, targetSize)) {
-                existing.entity.components[ModelComponent::class.java]?.mesh =
-                    MeshResource.createBox(targetSize)
+                existing.entity.components[ModelComponent::class.java]?.mesh = MeshResource.createBox(targetSize)
+                existing.rimEntity.components[ModelComponent::class.java]?.mesh = MeshResource.createBox(rimSize)
                 existing.lastSize = targetSize
             }
-            existing.entity.components[TransformComponent::class.java]?.setPosition(
-                Vector3(center.x, center.y, center.z),
-            )
+            val pos = Vector3(center.x, center.y, center.z)
+            existing.entity.components[TransformComponent::class.java]?.setPosition(pos)
+            existing.rimEntity.components[TransformComponent::class.java]?.setPosition(pos)
         }
     }
 
     private fun upsertReticle(cmd: DrawCommand.PointingReticle) {
-        val color = Color4(cmd.color.r, cmd.color.g, cmd.color.b, cmd.color.a)
+        val color = Color4(cmd.color.r, cmd.color.g, cmd.color.b, 1.0f)
         val existing = reticleNode
         if (existing == null) {
             val mesh = MeshResource.createSphere(cmd.radiusM.coerceAtLeast(0.02f))
-            val material = UnlitMaterial.create().apply {
+            val material = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
                 setBaseColor(color)
             }
             val entity = ModelEntity(mesh, material).apply {

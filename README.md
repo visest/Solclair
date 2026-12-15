@@ -19,6 +19,19 @@ An open-source, modular **Mixed-Reality Blind Guidance & Low-Vision Visual Enhan
    - **Anti-Hallucination Image Quality Gate (`VisualFrameProcessor.assessQuality`)**: Rejects over-exposed glare, dark, or motion-blurred crops with actionable voice guidance before invoking AI/OCR.
    - **100% Offline Bundled OCR + Optional Cloud VLM Fallback**: Bundled Google ML Kit Chinese OCR (`com.google.mlkit:text-recognition-chinese`) on PICO/Android and Apple `Vision` (`VNRecognizeTextRequest` `zh-Hans`/`en-US`) on iPadOS, plus pluggable OpenAI-compatible Multimodal Cloud VLM (`HYBRID_CLOUD` mode, uploading only cropped ROIs and automatically falling back to offline engines when unconfigured or offline).
 
+4. **Real-Time 2D Traffic-Light, Crosswalk & Public-Safety Sign Recognition + 3D Rendered Video Verification**
+   - Pure-KMP `Salient2DSceneAnalyzer` (`< 1 ms` per `480×360` RGBA frame) + `Visual2DSignRecognitionBackend` detecting 8 key categories in both passive ~3 Hz scene watch and active pointing: Red/Yellow/Green Traffic Lights, Zebra Crossings, Emergency Exit Signs, ISO Wheelchair Accessible Plaques, No-Entry Signs, and Construction Caution Signs.
+   - Bundled 3D-modeled perspective-rendered H.264 `.mp4` test videos (`scene1_crosswalk_traffic_light.mp4`, `scene2_workzone_no_entry.mp4`, `scene3_indoor_public_signs.mp4`) decoded live on both PICO (`RenderedVideoSceneSensorInput`) and iPadOS (`IOSRenderedVideoSceneAdapter`).
+
+5. **Translucent Passthrough-First 3-State UI & Severe Low-Vision 88% Dark Isolation**
+   - **State 1 (`TESTER_TRANSLUCENT`)**: Frosted translucent bottom AR-HUD + detachable right 3-tab testing sub-panel (true-color RGB + 2D sign/ROI overlay vs 3×3 Sobel magnifier, AMap companion pairing, 3D video switcher).
+   - **State 2 (`LOW_VISION_CONTOUR`)**: Automatically collapses all side testing panels so 90%+ of the field remains unobstructed for 3D obstacle contours and floating target callout cards.
+   - **State 3 (`SEVERE_DARK_ISOLATION`)**: Collapses side panels and darkens the background by `88%` (`70%–96%` adjustable `BackgroundDimmerDome` / dark camera curtain) to eliminate bright wall/window glare while rendering foreground obstacles as solid self-luminous high-contrast volumes with pure-white rims.
+
+6. **Scheme A Phone Companion Walking Navigation (AMap / 高德开放平台) & Acoustic Anti-Clutter Policy**
+   - Zero-install LAN mobile browser companion (`http://<headset-ip>:8765`, `AmapCompanionNavigationGateway`) + iPadOS `IOSNavigationAdapter` supporting AMap Web Service POI/Walking Direction (`WGS-84 -> GCJ-02` alignment), automatic OSRM / Apple MapKit zero-key fallback, and 1-tap indoor simulated walking replay.
+   - **Strict Acoustic Hygiene (`QUIET_EDGE_ONLY`)**: Unchanged traffic signals announce once per state transition, while stationary obstacles suppress repeats for extended quiet intervals (`>= 18 s` on `WARN`, `>= 6.5 s` on stationary `CRITICAL`); `WARN` radar beeps mute automatically when controller haptics are active or while TTS speech is playing; macro-navigation speaks only at discrete `Start / 30m / 10m / Arrived` milestones and suspends when GPS accuracy degrades (`> 22m`).
+
 ## Architecture & Strict Module Isolation
 
 ```text

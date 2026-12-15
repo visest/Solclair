@@ -33,9 +33,14 @@ class DefaultFeedbackArbiter(
         when (event) {
             is FeedbackEvent.HapticPulse -> submitHaptic(event)
             is FeedbackEvent.SpatialBeep -> handleBeep(event, nowNs)
-            is FeedbackEvent.VoiceAnnouncement -> handleVoice(event, nowNs)
+            is FeedbackEvent.VoiceAnnouncement -> {
+                handleVoice(event, nowNs)
+            }
         }
     }
+
+    override fun submitVoice(event: FeedbackEvent.VoiceAnnouncement): Boolean =
+        handleVoice(event, event.stamp.timeNs)
 
     override fun submitHaptic(event: FeedbackEvent.HapticPulse, distanceM: Float?): Boolean {
         val key = event.cooldownKey ?: event.id
@@ -80,12 +85,14 @@ class DefaultFeedbackArbiter(
     }
 
     private fun handleBeep(event: FeedbackEvent.SpatialBeep, nowNs: Long) {
+        if (nowNs < activeSpeechUntilNs && event.priority.level < FeedbackPriority.CRITICAL.level) return
         val cooldown = if (event.priority == FeedbackPriority.CRITICAL) {
             criticalBeepCooldownNs
         } else {
             warnBeepCooldownNs
         }
-        val prev = lastBeepById[event.id]
+        val key = "${event.priority}_${event.id}"
+        val prev = lastBeepById[key]
         if (prev != null && nowNs - prev < cooldown) return
 
         if (event.priority == FeedbackPriority.CRITICAL &&
@@ -98,18 +105,18 @@ class DefaultFeedbackArbiter(
         }
 
         pruneCooldownMap(lastBeepById, nowNs)
-        lastBeepById[event.id] = nowNs
+        lastBeepById[key] = nowNs
         output.playSpatialBeep(event)
     }
 
-    private fun handleVoice(event: FeedbackEvent.VoiceAnnouncement, nowNs: Long) {
+    private fun handleVoice(event: FeedbackEvent.VoiceAnnouncement, nowNs: Long): Boolean {
         val dedupKey = event.cooldownKey ?: event.text
         val prev = lastVoiceByKey[dedupKey]
-        if (prev != null && nowNs - prev < voiceCooldownNs) return
+        if (prev != null && nowNs - prev < voiceCooldownNs) return false
 
         val speechBusy = nowNs < activeSpeechUntilNs
         if (speechBusy && event.priority.level < activeSpeechPriority.level) {
-            return
+            return false
         }
 
         val shouldInterrupt = speechBusy && event.priority.level >= activeSpeechPriority.level
@@ -122,6 +129,7 @@ class DefaultFeedbackArbiter(
         // Estimate speech duration (~140 ms per character, min 1.2 s)
         val estimatedDurationNs = (event.text.length.coerceAtLeast(8) * 140_000_000L)
         activeSpeechUntilNs = nowNs + estimatedDurationNs
+        return true
     }
 
     private fun pruneCooldownMap(

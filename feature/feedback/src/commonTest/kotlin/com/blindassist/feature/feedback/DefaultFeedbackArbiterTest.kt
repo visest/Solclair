@@ -112,6 +112,59 @@ class DefaultFeedbackArbiterTest {
     }
 
     @Test
+    fun warnBeepsDuckDuringOcrAndNavigationButCriticalPreemptsImmediately() {
+        for (requestId in listOf(42L, null)) {
+            val out = RecordingOutput()
+            val arbiter = DefaultFeedbackArbiter(out)
+            val speech = FeedbackEvent.VoiceAnnouncement(
+                if (requestId == null) "navigation" else "ocr",
+                if (requestId == null) FeedbackPriority.NORMAL else FeedbackPriority.HIGH,
+                Stamp(1, 0), "前方路口请向左转", requestId,
+            )
+            arbiter.submit(speech)
+            val warn = FeedbackEvent.SpatialBeep(
+                "chair", FeedbackPriority.HIGH, Stamp(2, 100_000_000), Vec3.FORWARD, 1.5f, RiskLevel.WARN,
+            )
+            arbiter.submit(warn)
+            assertTrue(out.beeps.isEmpty())
+            assertEquals(0, out.stopCount)
+            val critical = warn.copy(priority = FeedbackPriority.CRITICAL, risk = RiskLevel.CRITICAL)
+            arbiter.submit(critical)
+            assertEquals(listOf(critical), out.beeps)
+            assertEquals(1, out.stopCount)
+        }
+    }
+
+    @Test
+    fun escalationOfTheSameBeepIdPreemptsSpeechInsideWarnCooldown() {
+        val out = RecordingOutput()
+        val arbiter = DefaultFeedbackArbiter(out)
+        val warn = FeedbackEvent.SpatialBeep(
+            "chair", FeedbackPriority.HIGH, Stamp(1, 0), Vec3.FORWARD, 1.5f, RiskLevel.WARN,
+        )
+        arbiter.submit(warn)
+        arbiter.submit(FeedbackEvent.VoiceAnnouncement("ocr", FeedbackPriority.HIGH, Stamp(2, 50_000_000), "朗读中"))
+        arbiter.submit(
+            warn.copy(priority = FeedbackPriority.CRITICAL, risk = RiskLevel.CRITICAL, stamp = Stamp(3, 100_000_000)),
+        )
+        assertEquals(listOf(RiskLevel.WARN, RiskLevel.CRITICAL), out.beeps.map { it.risk })
+        assertEquals(1, out.stopCount)
+    }
+
+    @Test
+    fun suppressedBeepDoesNotStartCooldownAfterSpeechEnds() {
+        val out = RecordingOutput()
+        val arbiter = DefaultFeedbackArbiter(out)
+        arbiter.submit(FeedbackEvent.VoiceAnnouncement("nav", FeedbackPriority.NORMAL, Stamp(1, 0), "直行"))
+        val warn = FeedbackEvent.SpatialBeep(
+            "chair", FeedbackPriority.HIGH, Stamp(2, 1_000_000_000), Vec3.FORWARD, 1.5f, RiskLevel.WARN,
+        )
+        arbiter.submit(warn)
+        arbiter.submit(warn.copy(stamp = Stamp(3, 1_200_000_000)))
+        assertEquals(3L, out.beeps.single().stamp.frameId)
+    }
+
+    @Test
     fun criticalHazardPreemptsNormalOcrReadoutAndDeduplicates() {
         val out = RecordingOutput()
         val arbiter = DefaultFeedbackArbiter(out)

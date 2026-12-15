@@ -7,6 +7,7 @@ import com.blindassist.contracts.RecognitionBackend
 import com.blindassist.contracts.RecognitionResult
 import com.blindassist.contracts.RecognitionTask
 import com.blindassist.contracts.Stamp
+import com.blindassist.contracts.VisualSignCategory
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
@@ -44,6 +45,61 @@ class DefaultRecognitionRouterTest {
                 if (fails) 0f else 0.9f, id, isError = fails,
             )
         }
+    }
+
+    private fun redSignal(stamp: Stamp): CapturedImageFrame {
+        val data = ByteArray(32 * 32 * 4)
+        for (i in 0 until 32 * 32) {
+            val x = i % 32 - 16
+            val y = i / 32 - 16
+            val inLamp = x * x + y * y <= 81
+            val wall = x !in -12..12
+            data[i * 4] = (if (wall) 197 else if (inLamp) 255 else 30).toByte()
+            data[i * 4 + 1] = (if (wall) 197 else 35).toByte()
+            data[i * 4 + 2] = (if (wall) 197 else 40).toByte()
+            data[i * 4 + 3] = -1
+        }
+        return CapturedImageFrame(stamp, 32, 32, data)
+    }
+
+    @Test
+    fun builtInSignDetectorPrecedesOfflineObjectRecognitionAndFallsBackOnMiss() = runTest {
+        val router = DefaultRecognitionRouter(listOf(fakeBackend("objects", PrivacyPolicy.LOCAL_READBACK_ONLY, 55)))
+        val backend = Visual2DSignRecognitionBackend()
+        assertEquals(58, backend.priority)
+        assertEquals(PrivacyPolicy.LOCAL_READBACK_ONLY, backend.requiredPrivacy)
+        val stamp = Stamp(12, 300)
+        val image = redSignal(stamp)
+        val request = InferenceRequest(42, stamp, RecognitionTask.OBJECT_IDENTIFY, null, null, croppedImage = image)
+        for (task in listOf(RecognitionTask.OBJECT_IDENTIFY, RecognitionTask.OBSTACLE_DETECT)) {
+            val result = router.infer(request.copy(task = task))
+            assertEquals("visual-2d-sign-detector", result.backendId)
+            assertFalse(result.isError)
+            assertTrue(result.confidence >= 0.65f)
+            assertTrue(result.summaryText.contains(VisualSignCategory.TRAFFIC_LIGHT_RED.defaultAnnouncementZh))
+            assertEquals(stamp, result.stamp)
+            assertEquals(42L, result.requestId)
+            assertEquals(task, result.task)
+        }
+        assertTrue(attempts.isEmpty())
+        val gray = image.copy(rgbaBytes = ByteArray(image.rgbaBytes.size) { i -> if (i / 4 % 2 == 0) 55 else 125 })
+        assertTrue(backend.recognize(request.copy(croppedImage = null)).isError)
+        assertTrue(backend.recognize(request.copy(croppedImage = gray)).isError)
+        assertEquals("objects", router.infer(request.copy(croppedImage = gray)).backendId)
+        assertEquals(listOf("objects"), attempts)
+        assertTrue(router.infer(request.copy(privacy = PrivacyPolicy.LOCAL_SECURE_ONLY)).isError)
+        assertEquals("objects", router.infer(request.copy(task = RecognitionTask.TEXT_OCR)).backendId)
+    }
+
+    @Test
+    fun explicitSignPriorityOverridesTheBuiltInRegistration() = runTest {
+        val sign = Visual2DSignRecognitionBackend(priority = 1)
+        val router = DefaultRecognitionRouter(listOf(sign, fakeBackend("objects", PrivacyPolicy.LOCAL_READBACK_ONLY, 55)))
+        val result = router.infer(
+            hybridRequest.copy(task = RecognitionTask.OBJECT_IDENTIFY, croppedImage = redSignal(hybridRequest.stamp)),
+        )
+        assertEquals("objects", result.backendId)
+        assertEquals(listOf("objects"), attempts)
     }
 
     @Test

@@ -204,6 +204,7 @@ class AndroidAudioFeedbackAdapter(
             warnAudioResource = null
             criticalAudioResource = null
             spatialAudioReady = false
+            runCatching { audioBeaconEntity.destroy() }
         }
         runCatching {
             tts?.stop()

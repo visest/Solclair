@@ -1,10 +1,15 @@
 package com.blindassist.shared.ios
 
+import com.blindassist.contracts.AcousticProfile
 import com.blindassist.contracts.ControllerMode
+import com.blindassist.contracts.DisplayViewerMode
 import com.blindassist.contracts.DrawCommand
 import com.blindassist.contracts.FeedbackEvent
 import com.blindassist.contracts.InferenceRequest
 import com.blindassist.contracts.LightPerceptionGrid
+import com.blindassist.contracts.ManeuverType
+import com.blindassist.contracts.NavigationConnectionState
+import com.blindassist.contracts.NavigationTelemetry
 import com.blindassist.contracts.PointingSource
 import com.blindassist.contracts.PrivacyPolicy
 import com.blindassist.contracts.RecognitionMode
@@ -12,6 +17,7 @@ import com.blindassist.contracts.RecognitionResult
 import com.blindassist.contracts.RecognitionTask
 import com.blindassist.contracts.RiskLevel
 import com.blindassist.contracts.TrackingHealth
+import com.blindassist.contracts.VisualSignCategory
 import com.blindassist.orchestrator.AssistUiState
 import com.blindassist.geometry.VisualFrameProcessor
 import com.blindassist.testing.fakes.SimulatedPointingMode
@@ -40,6 +46,58 @@ class IosAssistFacadeTest {
         setPointingMode(SimulatedPointingMode.TRIGGER_INSTANT_OCR)
         setControllerMode(ControllerMode.SINGLE_RIGHT)
     }.frames.first().copy(pointingSource = PointingSource.TOUCH_RAY)
+
+    @Test
+    fun facadeBridgesViewerAudioCameraAndCompanionTelemetryAndClearsDataOnStop() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val facade = IosAssistFacade(dispatcher, dispatcher)
+        val states = mutableListOf<AssistUiState>()
+        val spoken = mutableListOf<String>()
+        val frame = externalFrame()
+        val nav = NavigationTelemetry(
+            state = NavigationConnectionState.AMAP_ROUTING,
+            maneuver = ManeuverType.TURN_RIGHT,
+            distanceToManeuverM = 30,
+            instructionText = "前方三十米右转",
+        )
+        facade.addStateObserver { states += it }
+        facade.setFeedbackListener(object : IosPlatformFeedbackListener {
+            override fun playSpatialBeep(event: FeedbackEvent.SpatialBeep) = Unit
+            override fun speak(event: FeedbackEvent.VoiceAnnouncement, interruptCurrent: Boolean) { spoken += event.text }
+            override fun stopSpeech() = Unit
+        })
+        facade.startExternalSensorMode()
+        facade.setViewerMode(DisplayViewerMode.LOW_VISION_CONTOUR)
+        facade.cycleViewerMode()
+        facade.setBackgroundDimAlpha(0.3f)
+        facade.pushNavigationTelemetry(nav)
+        runCurrent()
+        assertEquals(listOf(nav.instructionText), spoken)
+        assertEquals(nav, states.last().navigationTelemetry)
+        facade.setAcousticProfile(AcousticProfile.STANDARD)
+        facade.cycleAcousticProfile()
+        facade.pushExternalSensorFrame(frame)
+        runCurrent()
+        val state = states.last()
+        assertEquals(AcousticProfile.HAPTIC_ONLY, state.acousticProfile)
+        assertEquals(DisplayViewerMode.SEVERE_DARK_ISOLATION, state.viewerMode)
+        assertEquals(state.viewerMode, state.enhancementConfig.viewerMode)
+        assertEquals(0.70f, state.enhancementConfig.backgroundDimAlpha)
+        assertSame(frame.capturedImage, state.latestCameraFrame)
+        assertNotNull(state.magnifierFrame)
+        assertNotNull(state.lastRecognition)
+        assertEquals(VisualSignCategory.SIGN_EMERGENCY_EXIT, state.salient2DDetections.single().category)
+        assertEquals(1, spoken.size)
+        facade.stop()
+        runCurrent()
+        facade.addStateObserver { states += it }
+        facade.startExternalSensorMode()
+        runCurrent()
+        assertEquals(NavigationTelemetry(), states.last().navigationTelemetry)
+        assertNull(states.last().latestCameraFrame)
+        facade.stop()
+        runCurrent()
+    }
 
     @Test
     fun externalLightArrayFollowsBlockModeAndClearsBeforeListenerRelease() = runTest {

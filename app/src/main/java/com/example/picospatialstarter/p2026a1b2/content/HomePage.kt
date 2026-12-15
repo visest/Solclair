@@ -37,19 +37,24 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import com.blindassist.adapter.ai.AmapCompanionNavigationGateway
 import com.blindassist.adapter.ai.AndroidRenderedSimSensorInput
 import com.blindassist.adapter.ai.CloudVlmConfig
 import com.blindassist.adapter.ai.ImageFrameBitmapConverter
 import com.blindassist.adapter.ai.MlKitOfflineChineseOcrBackend
 import com.blindassist.adapter.ai.OfflineSceneObjectBackend
 import com.blindassist.adapter.ai.OpenAiCompatibleCloudVlmBackend
+import com.blindassist.adapter.ai.RenderedVideoScene
+import com.blindassist.adapter.ai.RenderedVideoSceneSensorInput
 import com.blindassist.adapter.pico.AndroidAudioFeedbackAdapter
 import com.blindassist.adapter.pico.PeripheralLedArrayTelemetryAdapter
 import com.blindassist.adapter.pico.PicoEnhancementRenderer
 import com.blindassist.adapter.pico.PicoSensingAdapter
 import com.blindassist.contracts.ControllerMode
+import com.blindassist.contracts.DisplayViewerMode
 import com.blindassist.contracts.HapticTarget
 import com.blindassist.contracts.LightPerceptionGrid
+import com.blindassist.contracts.NavigationConnectionState
 import com.blindassist.contracts.Pose
 import com.blindassist.contracts.PrivacyPolicy
 import com.blindassist.contracts.Quat
@@ -57,12 +62,14 @@ import com.blindassist.contracts.RecognitionMode
 import com.blindassist.contracts.RiskLevel
 import com.blindassist.contracts.TrackingHealth
 import com.blindassist.contracts.Vec3
+import com.blindassist.contracts.VisualSignCategory
 import com.blindassist.feature.enhancement.DefaultEnhancementPlanner
 import com.blindassist.feature.feedback.DefaultFeedbackArbiter
 import com.blindassist.feature.input.DefaultSensorInputNormalizer
 import com.blindassist.feature.obstacle.DefaultObstaclePerceptionEngine
 import com.blindassist.feature.pointing.DefaultPointingLocatorEngine
 import com.blindassist.feature.recognition.DefaultRecognitionRouter
+import com.blindassist.feature.recognition.Visual2DSignRecognitionBackend
 import com.blindassist.geometry.SpatialMath
 import com.blindassist.orchestrator.AssistUiState
 import com.blindassist.orchestrator.BlindAssistOrchestrator
@@ -86,14 +93,30 @@ import com.pico.spatial.ui.platform.LocalHandControllerHaptic
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
+private enum class PicoInputSourceMode(val labelZh: String) {
+    SIMULATED_ROOM("虚拟室内"),
+    VIDEO_3D_SCENE("3D渲染视频"),
+    PICO_HARDWARE("PICO实机"),
+}
+
+private enum class TesterDrawerTab(val labelZh: String) {
+    VISION("画面核对"),
+    AMAP("高德导航"),
+    DEBUG("场景与调试"),
+}
+
 /**
- * Full Space Mixed-Reality Stage entry for the Blind & Low-Vision Assist System.
- * - Mounts 3D real-mesh surface wireframes (Path B), planar target frames, obstacle contours,
- *   pointing reticle, and 3D ObjectAudioComponent positional radar beacon.
- * - Bridges directional controller haptic pulses (`LocalHandControllerHaptic`) and external
- *   5x3 LED array packets (`PeripheralLedArrayTelemetryAdapter`).
- * - Renders a strictly SpatialUI-compliant two-zone MR console with live Sobel electronic magnifier
- *   and 5x3 high-luminance light-perception block matrix.
+ * Full Space Mixed-Reality Stage entry for the Blind & Multi-Tier Low-Vision Assist System.
+ *
+ * Implements the approved Scheme 2 Translucent Passthrough-First 3-State Spatial UI:
+ * 1. [DisplayViewerMode.TESTER_TRANSLUCENT]: Semi-transparent bottom AR-HUD strip + detachable right
+ *    translucent testing sub-panel (true-color RGB + 2D sign/ROI overlay vs Sobel edge magnifier,
+ *    Scheme A AMap LAN companion pairing & route replay, 3D rendered `.mp4` video scene switcher).
+ * 2. [DisplayViewerMode.LOW_VISION_CONTOUR]: Automatically collapses all side testing panels, leaving
+ *    an unobstructed 90%+ field where 3D obstacle contours and floating target callout cards dominate.
+ * 3. [DisplayViewerMode.SEVERE_DARK_ISOLATION]: Collapses all side panels and activates the 88%
+ *    [PicoEnhancementRenderer] dark-isolation dome so background glare is suppressed while foreground
+ *    solid self-luminous obstacle volumes and high-contrast target badges shine cleanly.
  */
 @Composable
 fun HomePage() {
@@ -102,12 +125,36 @@ fun HomePage() {
     val launchPreset = remember(context) {
         context.findActivity()?.intent?.getStringExtra("blind_assist_preset").orEmpty()
     }
-    val startWithOcrAndLed = launchPreset == "ocr_led"
 
-    var usePicoHardwareSource by remember { mutableStateOf(false) }
+    val initialSourceMode = when (launchPreset) {
+        "video_signal", "video_workzone", "video_signs_ocr" -> PicoInputSourceMode.VIDEO_3D_SCENE
+        else -> PicoInputSourceMode.SIMULATED_ROOM
+    }
+    val initialVideoScene = when (launchPreset) {
+        "video_workzone" -> RenderedVideoScene.SCENE2_WORKZONE_NO_ENTRY
+        "video_signs_ocr" -> RenderedVideoScene.SCENE3_INDOOR_SIGNS
+        else -> RenderedVideoScene.SCENE1_CROSSWALK_SIGNAL
+    }
+    val initialViewerMode = when (launchPreset) {
+        "low_vision" -> DisplayViewerMode.LOW_VISION_CONTOUR
+        "dark_isolation" -> DisplayViewerMode.SEVERE_DARK_ISOLATION
+        else -> DisplayViewerMode.TESTER_TRANSLUCENT
+    }
+
+    var sourceMode by remember { mutableStateOf(initialSourceMode) }
+    var activeVideoScene by remember { mutableStateOf(initialVideoScene) }
+    var videoAutoPoint by remember { mutableStateOf(launchPreset == "video_signs_ocr") }
+    var drawerExpanded by remember { mutableStateOf(true) }
+    var activeTab by remember { mutableStateOf(TesterDrawerTab.VISION) }
+    var showColorAnnotatedPreview by remember { mutableStateOf(true) }
+
     var simPointingMode by remember {
         mutableStateOf(
-            if (startWithOcrAndLed) SimulatedPointingMode.POINT_TEXT_OCR else SimulatedPointingMode.OFF,
+            if (launchPreset == "ocr_led" || launchPreset == "low_vision") {
+                SimulatedPointingMode.POINT_TEXT_OCR
+            } else {
+                SimulatedPointingMode.OFF
+            },
         )
     }
     var simControllerMode by remember { mutableStateOf(ControllerMode.DUAL) }
@@ -117,9 +164,8 @@ fun HomePage() {
     val simulatedInput = remember {
         SimulatedRoomSensorInput().apply {
             setControllerMode(ControllerMode.DUAL)
-            if (startWithOcrAndLed) {
-                setPointingMode(SimulatedPointingMode.POINT_TEXT_OCR)
-            }
+            setPointingMode(simPointingMode)
+            setCriticalApproach(simApproachActive)
         }
     }
     val renderedSimInput = remember {
@@ -127,6 +173,16 @@ fun HomePage() {
             simImageQuality == SimulatedImageQuality.NORMAL
         }
     }
+    val videoSceneInput = remember {
+        RenderedVideoSceneSensorInput(
+            context = context.applicationContext,
+            initialScene = initialVideoScene,
+        ).apply {
+            setControllerMode(ControllerMode.DUAL)
+            setAutoPointAtSign(videoAutoPoint)
+        }
+    }
+
     val renderer = remember { PicoEnhancementRenderer() }
     val picoSensing = remember {
         PicoSensingAdapter(context.applicationContext).apply {
@@ -135,7 +191,16 @@ fun HomePage() {
     }
     val audioOutput = remember { AndroidAudioFeedbackAdapter(context.applicationContext) }
     val ledArrayOutput = remember { PeripheralLedArrayTelemetryAdapter() }
+    val navGateway = remember {
+        AmapCompanionNavigationGateway(context.applicationContext).apply {
+            startServer()
+            if (launchPreset == "tester_amap") {
+                startSimulatedWalkingRoute("中关村地铁站A口")
+            }
+        }
+    }
 
+    val signBackend = remember { Visual2DSignRecognitionBackend() }
     val mlKitOcrBackend = remember { MlKitOfflineChineseOcrBackend() }
     val offlineObjectBackend = remember { OfflineSceneObjectBackend() }
     val cloudVlmBackend = remember {
@@ -149,20 +214,21 @@ fun HomePage() {
             enhancementPlanner = DefaultEnhancementPlanner(),
             pointingEngine = DefaultPointingLocatorEngine(dwellThresholdMs = 400L),
             recognitionRouter = DefaultRecognitionRouter(
-                listOf(cloudVlmBackend, mlKitOcrBackend, offlineObjectBackend),
+                listOf(cloudVlmBackend, signBackend, mlKitOcrBackend, offlineObjectBackend),
             ),
             feedbackArbiter = DefaultFeedbackArbiter(audioOutput),
             sceneRenderer = renderer,
             privacyPolicy = PrivacyPolicy.LOCAL_READBACK_ONLY,
             peripheralLightArray = ledArrayOutput,
+            navigationPort = navGateway,
         ).also { orch ->
-            if (startWithOcrAndLed) {
+            orch.setViewerMode(initialViewerMode)
+            if (launchPreset == "ocr_led" || launchPreset == "dark_isolation") {
                 orch.updateEnhancementConfig { it.copy(enableLightPerceptionBlocks = true) }
             }
         }
     }
 
-    // Bind Compose controller haptic service to the feedback output adapter
     DisposableEffect(handControllerHaptic, audioOutput) {
         audioOutput.hapticHandler = { pulse ->
             val hapticType = HandControllerHapticType(
@@ -198,7 +264,6 @@ fun HomePage() {
 
     val uiState by orchestrator.uiState.collectAsState()
 
-    // Safe 3 Hz slow pulse phase (166 ms half-cycle) for CRITICAL ultra-low-vision blocks
     var slowPulseBrightPhase by remember { mutableStateOf(true) }
     LaunchedEffect(uiState.enhancementConfig.enableLightPerceptionBlocks) {
         if (!uiState.enhancementConfig.enableLightPerceptionBlocks) {
@@ -211,24 +276,55 @@ fun HomePage() {
         }
     }
 
-    LaunchedEffect(usePicoHardwareSource) {
-        if (usePicoHardwareSource) {
-            requestSpatialPermissionsIfNeeded(context)
-            picoSensing.startSensors()
-            orchestrator.start(this, picoSensing)
-        } else {
-            picoSensing.stopSensors()
-            orchestrator.start(this, renderedSimInput)
+    LaunchedEffect(sourceMode) {
+        when (sourceMode) {
+            PicoInputSourceMode.PICO_HARDWARE -> {
+                requestSpatialPermissionsIfNeeded(context)
+                picoSensing.startSensors()
+                orchestrator.start(this, picoSensing)
+            }
+            PicoInputSourceMode.VIDEO_3D_SCENE -> {
+                picoSensing.stopSensors()
+                orchestrator.start(this, videoSceneInput)
+            }
+            PicoInputSourceMode.SIMULATED_ROOM -> {
+                picoSensing.stopSensors()
+                orchestrator.start(this, renderedSimInput)
+            }
         }
     }
+
+    val cameraAnchor = remember { AnchorEntity(AnchorTarget.createCameraTarget()) }
+    val bottomHudEntity = remember { Entity() }
+    val rightDrawerEntity = remember { Entity() }
+    val spatialCalloutEntity = remember { Entity() }
 
     DisposableEffect(Unit) {
         onDispose {
             orchestrator.stop()
+            navGateway.release()
             picoSensing.release()
             renderer.release()
             audioOutput.release()
             mlKitOcrBackend.close()
+            runCatching { bottomHudEntity.destroy() }
+            runCatching { rightDrawerEntity.destroy() }
+            runCatching { spatialCalloutEntity.destroy() }
+            runCatching { cameraAnchor.destroy() }
+        }
+    }
+
+    val annotatedCameraBitmap: ImageBitmap? = remember(
+        uiState.latestCameraFrame,
+        uiState.salient2DDetections,
+        uiState.pointingTarget?.roi,
+    ) {
+        uiState.latestCameraFrame?.let { frame ->
+            ImageFrameBitmapConverter.toAnnotatedBitmap(
+                frame = frame,
+                detections = uiState.salient2DDetections,
+                pointingRoi = uiState.pointingTarget?.roi,
+            ).asImageBitmap()
         }
     }
 
@@ -238,60 +334,130 @@ fun HomePage() {
         }
     }
 
-    val hudPanelComponent = attachmentPanelComponent(size = panelSize(1080.dp, 620.dp)) {
+    // Automatic side-panel collapse in Low-Vision & Severe Dark-Isolation modes
+    val showTesterDrawer = uiState.viewerMode == DisplayViewerMode.TESTER_TRANSLUCENT && drawerExpanded
+
+    // Floating in-scene 3D target callout shown in Low-Vision / Severe Dark-Isolation modes (or when traffic signal detected)
+    val topSign = uiState.salient2DDetections.firstOrNull()
+    val showSpatialCallout = uiState.viewerMode != DisplayViewerMode.TESTER_TRANSLUCENT ||
+        topSign?.category?.isTrafficSignal == true
+
+    val bottomHudComponent = attachmentPanelComponent(size = panelSize(920.dp, 148.dp)) {
         PicoTheme {
-            AssistSpatialConsole(
+            TranslucentBottomArHud(
                 state = uiState,
-                magnifierBitmap = magnifierBitmap,
-                slowPulseBrightPhase = slowPulseBrightPhase,
-                usePicoSource = usePicoHardwareSource,
-                simPointingMode = simPointingMode,
-                simControllerMode = simControllerMode,
-                simApproachActive = simApproachActive,
-                simImageQuality = simImageQuality,
-                cloudConfigured = cloudVlmBackend.config.isConfigured,
-                onToggleSource = { usePicoHardwareSource = !usePicoHardwareSource },
-                onToggleContours = {
-                    orchestrator.updateEnhancementConfig { it.copy(enabled = !it.enabled) }
+                drawerExpanded = showTesterDrawer,
+                onCycleViewerMode = {
+                    orchestrator.cycleViewerMode()
+                    drawerExpanded = true
                 },
-                onToggleMagnifier = { orchestrator.toggleMagnifierViewport() },
-                onToggleLightBlocks = { orchestrator.toggleLightPerceptionMode() },
-                onCycleContrast = { orchestrator.cycleContrastPreset() },
-                onToggleRecognitionMode = {
-                    val next = if (uiState.recognitionMode == RecognitionMode.OFFLINE_ONLY) {
-                        RecognitionMode.HYBRID_CLOUD
+                onToggleDrawerOrReturnTester = {
+                    if (uiState.viewerMode != DisplayViewerMode.TESTER_TRANSLUCENT) {
+                        orchestrator.setViewerMode(DisplayViewerMode.TESTER_TRANSLUCENT)
+                        drawerExpanded = true
                     } else {
-                        RecognitionMode.OFFLINE_ONLY
+                        drawerExpanded = !drawerExpanded
                     }
-                    orchestrator.setRecognitionMode(next)
                 },
-                onToggleMute = { orchestrator.setVoiceMuted(!uiState.voiceMuted) },
-                onCycleSimPointing = {
-                    val entries = SimulatedPointingMode.entries
-                    val next = entries[(entries.indexOf(simPointingMode) + 1) % entries.size]
-                    simPointingMode = next
-                    simulatedInput.setPointingMode(next)
-                },
-                onCycleSimController = {
-                    simulatedInput.cycleControllerMode()
-                    simControllerMode = simulatedInput.getControllerMode()
-                },
-                onToggleSimApproach = {
-                    simApproachActive = !simApproachActive
-                    simulatedInput.setCriticalApproach(simApproachActive)
-                },
-                onCycleSimQuality = {
-                    val entries = SimulatedImageQuality.entries
-                    val next = entries[(entries.indexOf(simImageQuality) + 1) % entries.size]
-                    simImageQuality = next
-                    simulatedInput.setImageQuality(next)
+                onToggleSimAmap = { navGateway.toggleSimulatedWalkingRoute() },
+                onCycleDarkness = {
+                    val cur = uiState.enhancementConfig.backgroundDimAlpha
+                    val next = when {
+                        cur < 0.83f -> 0.88f
+                        cur < 0.93f -> 0.95f
+                        else -> 0.78f
+                    }
+                    orchestrator.setBackgroundDimAlpha(next)
                 },
             )
         }
     }
 
-    val cameraAnchor = remember { AnchorEntity(AnchorTarget.createCameraTarget()) }
-    val hudAnchorEntity = remember { Entity() }
+    val rightDrawerComponent = attachmentPanelComponent(size = panelSize(430.dp, 510.dp)) {
+        PicoTheme {
+            if (showTesterDrawer) {
+                TranslucentTesterDrawer(
+                    state = uiState,
+                    activeTab = activeTab,
+                    sourceMode = sourceMode,
+                    activeVideoScene = activeVideoScene,
+                    videoAutoPoint = videoAutoPoint,
+                    showColorAnnotatedPreview = showColorAnnotatedPreview,
+                    annotatedCameraBitmap = annotatedCameraBitmap,
+                    magnifierBitmap = magnifierBitmap,
+                    slowPulseBrightPhase = slowPulseBrightPhase,
+                    simPointingMode = simPointingMode,
+                    simControllerMode = simControllerMode,
+                    simApproachActive = simApproachActive,
+                    simImageQuality = simImageQuality,
+                    cloudConfigured = cloudVlmBackend.config.isConfigured,
+                    onSelectTab = { activeTab = it },
+                    onTogglePreviewKind = { showColorAnnotatedPreview = !showColorAnnotatedPreview },
+                    onSelectSourceMode = { sourceMode = it },
+                    onCycleVideoScene = {
+                        activeVideoScene = videoSceneInput.cycleScene()
+                    },
+                    onToggleVideoAutoPoint = {
+                        videoAutoPoint = !videoAutoPoint
+                        videoSceneInput.setAutoPointAtSign(videoAutoPoint)
+                    },
+                    onSelectViewerMode = { mode ->
+                        orchestrator.setViewerMode(mode)
+                        drawerExpanded = true
+                    },
+                    onCycleAcousticProfile = { orchestrator.cycleAcousticProfile() },
+                    onToggleMute = { orchestrator.setVoiceMuted(!uiState.voiceMuted) },
+                    onToggleLightBlocks = { orchestrator.toggleLightPerceptionMode() },
+                    onCycleContrast = { orchestrator.cycleContrastPreset() },
+                    onToggleRecognitionMode = {
+                        val next = if (uiState.recognitionMode == RecognitionMode.OFFLINE_ONLY) {
+                            RecognitionMode.HYBRID_CLOUD
+                        } else {
+                            RecognitionMode.OFFLINE_ONLY
+                        }
+                        orchestrator.setRecognitionMode(next)
+                    },
+                    onToggleSimAmap = { navGateway.toggleSimulatedWalkingRoute() },
+                    onCycleSimPointing = {
+                        val entries = SimulatedPointingMode.entries
+                        val next = entries[(entries.indexOf(simPointingMode) + 1) % entries.size]
+                        simPointingMode = next
+                        simulatedInput.setPointingMode(next)
+                    },
+                    onCycleSimController = {
+                        simulatedInput.cycleControllerMode()
+                        simControllerMode = simulatedInput.getControllerMode()
+                    },
+                    onToggleSimApproach = {
+                        simApproachActive = !simApproachActive
+                        simulatedInput.setCriticalApproach(simApproachActive)
+                    },
+                    onCycleSimQuality = {
+                        val entries = SimulatedImageQuality.entries
+                        val next = entries[(entries.indexOf(simImageQuality) + 1) % entries.size]
+                        simImageQuality = next
+                        simulatedInput.setImageQuality(next)
+                    },
+                )
+            } else {
+                Spacer(modifier = Modifier.width(1.dp).height(1.dp))
+            }
+        }
+    }
+
+    val spatialCalloutComponent = attachmentPanelComponent(size = panelSize(470.dp, 162.dp)) {
+        PicoTheme {
+            if (showSpatialCallout) {
+                SpatialTargetCalloutCard(
+                    state = uiState,
+                    magnifierBitmap = magnifierBitmap,
+                    slowPulseBrightPhase = slowPulseBrightPhase,
+                )
+            } else {
+                Spacer(modifier = Modifier.width(1.dp).height(1.dp))
+            }
+        }
+    }
 
     SpatialView(
         modifier = Modifier.fillMaxSize(),
@@ -300,12 +466,39 @@ fun HomePage() {
             if (t != null) {
                 val p = t.position
                 val q = t.quaternion
+                val headVec = Vec3(p.x, p.y, p.z)
                 picoSensing.updateHeadPose(
                     Pose(
-                        position = Vec3(p.x, p.y, p.z),
+                        position = headVec,
                         rotation = Quat(q.x, q.y, q.z, q.w),
                     ),
                 )
+                renderer.updateHeadCenter(headVec)
+            }
+
+            // Hide right testing sub-panel completely when in Low-Vision / Severe Dark-Isolation mode
+            rightDrawerEntity.components[TransformComponent::class.java]?.apply {
+                if (showTesterDrawer) {
+                    setPosition(Vector3(0.45f, 1.48f, -1.18f))
+                    setQuaternion(com.pico.spatial.core.math.Quat(0f, -0.1219f, 0f, 0.9925f))
+                } else {
+                    setPosition(Vector3(0f, -40f, 8f))
+                }
+            }
+
+            // Position floating 3D callout card near the detected sign / locked target / primary hazard
+            spatialCalloutEntity.components[TransformComponent::class.java]?.apply {
+                if (showSpatialCallout) {
+                    val anchorPos = uiState.pointingTarget?.worldHitPoint
+                        ?: uiState.primaryHazard?.worldPosition
+                        ?: Vec3(0f, 1.42f, -1.36f)
+                    val cx = anchorPos.x.coerceIn(-0.34f, 0.24f)
+                    val cy = (anchorPos.y + 0.16f).coerceIn(1.34f, 1.58f)
+                    val cz = anchorPos.z.coerceIn(-1.55f, -1.20f)
+                    setPosition(Vector3(cx, cy, cz))
+                } else {
+                    setPosition(Vector3(0f, -40f, 8f))
+                }
             }
         },
     ) { content, _ ->
@@ -314,32 +507,408 @@ fun HomePage() {
         content.addEntity(audioOutput.audioBeaconEntity)
         audioOutput.attachSpatialAudioBeacon()
 
-        hudAnchorEntity.components[TransformComponent::class.java]?.setPosition(
-            Vector3(0f, 1.14f, -1.24f),
+        bottomHudEntity.components[TransformComponent::class.java]?.setPosition(
+            Vector3(0f, 1.06f, -1.24f),
         )
-        hudAnchorEntity.components.set(hudPanelComponent)
-        content.addEntity(hudAnchorEntity)
+        bottomHudEntity.components.set(bottomHudComponent)
+        content.addEntity(bottomHudEntity)
+
+        rightDrawerEntity.components[TransformComponent::class.java]?.apply {
+            setPosition(Vector3(0.45f, 1.48f, -1.18f))
+            setQuaternion(com.pico.spatial.core.math.Quat(0f, -0.1219f, 0f, 0.9925f))
+        }
+        rightDrawerEntity.components.set(rightDrawerComponent)
+        content.addEntity(rightDrawerEntity)
+
+        spatialCalloutEntity.components[TransformComponent::class.java]?.setPosition(
+            Vector3(0f, -40f, 8f),
+        )
+        spatialCalloutEntity.components.set(spatialCalloutComponent)
+        content.addEntity(spatialCalloutEntity)
     }
 }
 
 @Composable
-private fun AssistSpatialConsole(
+private fun TranslucentBottomArHud(
+    state: AssistUiState,
+    drawerExpanded: Boolean,
+    onCycleViewerMode: () -> Unit,
+    onToggleDrawerOrReturnTester: () -> Unit,
+    onToggleSimAmap: () -> Unit,
+    onCycleDarkness: () -> Unit,
+) {
+    val colors = PicoTheme.colorScheme
+    val typo = PicoTheme.typography
+
+    val isSevereDark = state.viewerMode == DisplayViewerMode.SEVERE_DARK_ISOLATION
+    val isWearerClean = state.viewerMode != DisplayViewerMode.TESTER_TRANSLUCENT
+    val backingAlpha = when (state.viewerMode) {
+        DisplayViewerMode.TESTER_TRANSLUCENT -> 0.48f
+        DisplayViewerMode.LOW_VISION_CONTOUR -> 0.54f
+        DisplayViewerMode.SEVERE_DARK_ISOLATION -> 0.86f
+    }
+
+    val topSign = state.salient2DDetections.firstOrNull()
+    val criticalHazard = state.primaryHazard?.takeIf { it.risk == RiskLevel.CRITICAL }
+    val riskBorderColor = when {
+        criticalHazard != null -> colors.error
+        topSign?.category == VisualSignCategory.TRAFFIC_LIGHT_RED ||
+            topSign?.category == VisualSignCategory.SIGN_NO_ENTRY -> colors.error
+        state.primaryHazard?.risk == RiskLevel.WARN ||
+            topSign?.category == VisualSignCategory.TRAFFIC_LIGHT_YELLOW -> colors.alert
+        else -> colors.passable
+    }
+
+    val nav = state.navigationTelemetry
+    val navActive = nav.state == NavigationConnectionState.AMAP_ROUTING ||
+        nav.state == NavigationConnectionState.SIMULATED_ROUTING
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.labelPrimary.copy(alpha = backingAlpha), RoundedCornerShape(22.dp))
+            .border(if (isSevereDark) 3.dp else 2.dp, riskBorderColor, RoundedCornerShape(22.dp))
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Left Directional Haptic Bar
+            HapticVerticalMeter(label = "L", level = state.hapticTelemetry.leftLevel)
+
+            // AMap Turn-by-Turn Navigation Capsule
+            Column(
+                modifier = Modifier
+                    .width(215.dp)
+                    .fillMaxHeight()
+                    .background(colors.fillSecondary.copy(alpha = 0.34f), RoundedCornerShape(14.dp))
+                    .border(1.dp, colors.dividerLine, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                if (navActive) {
+                    Text(
+                        text = "${nav.maneuver.arrowSymbol} ${nav.distanceToManeuverM}m ${nav.maneuver.labelZh}",
+                        style = typo.titleMedium,
+                        color = colors.alert,
+                    )
+                    Text(
+                        text = "${nav.roadName ?: "步行路线"} · 终:${nav.destinationName ?: "目的地"}",
+                        style = typo.bodySmall,
+                        color = colors.labelPrimaryLight,
+                    )
+                } else {
+                    Text(
+                        text = "高德导航：${nav.state.labelZh}",
+                        style = typo.labelLarge,
+                        color = colors.labelPrimaryLight,
+                    )
+                    Button(onClick = onToggleSimAmap, modifier = Modifier.fillMaxWidth()) {
+                        Text(text = "一键体验高德步行路线", style = typo.labelMedium)
+                    }
+                }
+            }
+
+            // Center Primary Hazard / 2D Traffic Signal / Spoken Guidance Strip
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                verticalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                val primaryHeadline = when {
+                    criticalHazard != null -> {
+                        val dir = SpatialMath.describeDirectionZh(criticalHazard.azimuthDeg)
+                        val dist = "${(criticalHazard.distanceM * 10f).roundToInt() / 10f}m"
+                        "紧急避障 [CRITICAL]：$dir $dist · ${criticalHazard.label ?: criticalHazard.semantic.displayNameZh}"
+                    }
+                    topSign != null -> {
+                        val pct = (topSign.confidence * 100f).roundToInt()
+                        "2D标识 [${topSign.category.displayNameZh} $pct%] · ${topSign.category.defaultAnnouncementZh}"
+                    }
+                    !state.hasFreshEnvironmentFrame -> "空间扫描预热中，请缓步观察"
+                    state.primaryHazard != null -> {
+                        val h = state.primaryHazard!!
+                        val dir = SpatialMath.describeDirectionZh(h.azimuthDeg)
+                        val dist = "${(h.distanceM * 10f).roundToInt() / 10f}m"
+                        "避障 [${h.risk.name}]：$dir $dist · ${h.label ?: h.semantic.displayNameZh}"
+                    }
+                    else -> "前方 4.5m 内通行畅通"
+                }
+
+                Text(
+                    text = primaryHeadline,
+                    style = if (isWearerClean) typo.titleMedium else typo.titleSmall,
+                    color = if (isSevereDark) colors.alert else riskBorderColor,
+                )
+
+                val secondaryLine = state.lastRecognition?.let { rec ->
+                    "识别结果 [${rec.backendId}]：${rec.summaryText}"
+                } ?: "语音播报(${state.acousticProfile.displayNameZh})：${state.lastAnnouncement}"
+
+                Text(
+                    text = secondaryLine,
+                    style = if (isWearerClean) typo.bodyMedium else typo.bodySmall,
+                    color = colors.labelPrimaryLight,
+                )
+            }
+
+            // Right Directional Haptic Bar
+            HapticVerticalMeter(label = "R", level = state.hapticTelemetry.rightLevel)
+
+            // Viewer Mode & Sub-Panel Collapse Controls
+            Column(
+                modifier = Modifier
+                    .width(148.dp)
+                    .fillMaxHeight(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Button(onClick = onCycleViewerMode, modifier = Modifier.fillMaxWidth().weight(1f)) {
+                    val modeShort = when (state.viewerMode) {
+                        DisplayViewerMode.TESTER_TRANSLUCENT -> "态1:测试半透明"
+                        DisplayViewerMode.LOW_VISION_CONTOUR -> "态2:弱视无副屏"
+                        DisplayViewerMode.SEVERE_DARK_ISOLATION -> "态3:重度压暗高光"
+                    }
+                    Text(text = modeShort, style = typo.labelMedium)
+                }
+
+                if (isSevereDark) {
+                    val dimPct = (state.enhancementConfig.backgroundDimAlpha * 100f).roundToInt()
+                    Row(
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Button(onClick = onCycleDarkness, modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            Text(text = "压暗$dimPct%", style = typo.labelSmall)
+                        }
+                        Button(onClick = onToggleDrawerOrReturnTester, modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            Text(text = "展开副屏", style = typo.labelSmall)
+                        }
+                    }
+                } else {
+                    Button(
+                        onClick = onToggleDrawerOrReturnTester,
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                    ) {
+                        val btnText = when {
+                            state.viewerMode != DisplayViewerMode.TESTER_TRANSLUCENT -> "展开测试副屏"
+                            drawerExpanded -> "收起测试副屏"
+                            else -> "展开测试副屏"
+                        }
+                        Text(text = btnText, style = typo.labelMedium)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HapticVerticalMeter(
+    label: String,
+    level: Int,
+) {
+    val colors = PicoTheme.colorScheme
+    val typo = PicoTheme.typography
+    val active = level > 0
+    val barColor = when {
+        level >= 190 -> colors.error
+        level > 0 -> colors.alert
+        else -> colors.fillSecondary.copy(alpha = 0.25f)
+    }
+    Column(
+        modifier = Modifier
+            .width(26.dp)
+            .fillMaxHeight()
+            .background(colors.fillSecondary.copy(alpha = 0.24f), RoundedCornerShape(10.dp))
+            .border(1.dp, if (active) barColor else colors.dividerLine, RoundedCornerShape(10.dp))
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(text = label, style = typo.labelSmall, color = colors.labelPrimaryLight)
+        Box(
+            modifier = Modifier
+                .width(12.dp)
+                .height(48.dp)
+                .background(barColor, RoundedCornerShape(6.dp)),
+        )
+        Text(
+            text = if (active) "$level" else "0",
+            style = typo.labelSmall,
+            color = if (active) colors.alert else colors.labelPrimaryLight.copy(alpha = 0.6f),
+        )
+    }
+}
+
+@Composable
+private fun SpatialTargetCalloutCard(
     state: AssistUiState,
     magnifierBitmap: ImageBitmap?,
     slowPulseBrightPhase: Boolean,
-    usePicoSource: Boolean,
+) {
+    val colors = PicoTheme.colorScheme
+    val typo = PicoTheme.typography
+
+    val isSevereDark = state.viewerMode == DisplayViewerMode.SEVERE_DARK_ISOLATION
+    val topSign = state.salient2DDetections.firstOrNull()
+    val primary = state.primaryHazard
+
+    val borderCol = when {
+        primary?.risk == RiskLevel.CRITICAL -> colors.error
+        topSign?.category == VisualSignCategory.TRAFFIC_LIGHT_RED ||
+            topSign?.category == VisualSignCategory.SIGN_NO_ENTRY -> colors.error
+        primary?.risk == RiskLevel.WARN -> colors.alert
+        topSign?.category == VisualSignCategory.TRAFFIC_LIGHT_GREEN ||
+            topSign?.category == VisualSignCategory.SIGN_EMERGENCY_EXIT -> colors.passable
+        else -> colors.alert
+    }
+
+    val titleText = when {
+        primary?.risk == RiskLevel.CRITICAL -> {
+            val dir = SpatialMath.describeDirectionZh(primary.azimuthDeg)
+            val dist = "${(primary.distanceM * 10f).roundToInt() / 10f}m"
+            "紧急避障：$dir $dist · ${primary.label ?: primary.semantic.displayNameZh}"
+        }
+        topSign != null -> topSign.category.displayNameZh
+        state.lastRecognition != null && !state.lastRecognition!!.isError -> "指向锁定已识别"
+        primary != null -> {
+            val dir = SpatialMath.describeDirectionZh(primary.azimuthDeg)
+            val dist = "${(primary.distanceM * 10f).roundToInt() / 10f}m"
+            "$dir $dist · ${primary.label ?: primary.semantic.displayNameZh}"
+        }
+        else -> if (isSevereDark) "重度弱视 88% 背景压暗隔离态" else "弱视无干扰实景增强态"
+    }
+
+    val detailText = when {
+        primary?.risk == RiskLevel.CRITICAL -> state.lastAnnouncement
+        topSign != null -> topSign.category.defaultAnnouncementZh
+        state.lastRecognition != null && !state.lastRecognition!!.isError -> state.lastRecognition!!.summaryText
+        else -> state.lastAnnouncement
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                colors.labelPrimary.copy(alpha = if (isSevereDark) 0.94f else 0.68f),
+                RoundedCornerShape(20.dp),
+            )
+            .border(3.dp, borderCol, RoundedCornerShape(20.dp))
+            .padding(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = titleText,
+                    style = typo.titleMedium,
+                    color = if (isSevereDark) colors.alert else colors.labelPrimaryLight,
+                )
+                Text(
+                    text = detailText,
+                    style = typo.bodyMedium,
+                    color = colors.labelPrimaryLight,
+                )
+                if (isSevereDark && state.enhancementConfig.enableLightPerceptionBlocks) {
+                    CompactFiveSectorBar(
+                        grid = state.lightPerceptionGrid,
+                        brightPhase = slowPulseBrightPhase,
+                    )
+                }
+            }
+
+            if (magnifierBitmap != null && state.pointingTarget != null && state.enhancementConfig.enableMagnifierViewport) {
+                Box(
+                    modifier = Modifier
+                        .width(124.dp)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(2.dp, colors.alert, RoundedCornerShape(12.dp)),
+                ) {
+                    Image(
+                        bitmap = magnifierBitmap,
+                        contentDescription = "原位局部增强放大",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactFiveSectorBar(
+    grid: LightPerceptionGrid?,
+    brightPhase: Boolean,
+) {
+    val colors = PicoTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth().height(20.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        for (col in 0 until 5) {
+            val cell = grid?.cellAt(col, 1)
+            val lum = cell?.luminance ?: 0f
+            val pulse = cell?.pulseSlow3Hz == true
+            val alpha = when {
+                lum <= 0.01f -> 0.10f
+                pulse -> if (brightPhase) 1.0f else 0.28f
+                else -> lum.coerceIn(0.55f, 0.96f)
+            }
+            val bg = when (cell?.risk) {
+                RiskLevel.CRITICAL -> colors.labelPrimaryLight.copy(alpha = alpha)
+                RiskLevel.WARN -> colors.alert.copy(alpha = alpha)
+                else -> colors.fillSecondary.copy(alpha = 0.16f)
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .background(bg, RoundedCornerShape(4.dp))
+                    .border(1.dp, colors.dividerLine, RoundedCornerShape(4.dp)),
+            )
+        }
+    }
+}
+
+@Composable
+private fun TranslucentTesterDrawer(
+    state: AssistUiState,
+    activeTab: TesterDrawerTab,
+    sourceMode: PicoInputSourceMode,
+    activeVideoScene: RenderedVideoScene,
+    videoAutoPoint: Boolean,
+    showColorAnnotatedPreview: Boolean,
+    annotatedCameraBitmap: ImageBitmap?,
+    magnifierBitmap: ImageBitmap?,
+    slowPulseBrightPhase: Boolean,
     simPointingMode: SimulatedPointingMode,
     simControllerMode: ControllerMode,
     simApproachActive: Boolean,
     simImageQuality: SimulatedImageQuality,
     cloudConfigured: Boolean,
-    onToggleSource: () -> Unit,
-    onToggleContours: () -> Unit,
-    onToggleMagnifier: () -> Unit,
+    onSelectTab: (TesterDrawerTab) -> Unit,
+    onTogglePreviewKind: () -> Unit,
+    onSelectSourceMode: (PicoInputSourceMode) -> Unit,
+    onCycleVideoScene: () -> Unit,
+    onToggleVideoAutoPoint: () -> Unit,
+    onSelectViewerMode: (DisplayViewerMode) -> Unit,
+    onCycleAcousticProfile: () -> Unit,
+    onToggleMute: () -> Unit,
     onToggleLightBlocks: () -> Unit,
     onCycleContrast: () -> Unit,
     onToggleRecognitionMode: () -> Unit,
-    onToggleMute: () -> Unit,
+    onToggleSimAmap: () -> Unit,
     onCycleSimPointing: () -> Unit,
     onCycleSimController: () -> Unit,
     onToggleSimApproach: () -> Unit,
@@ -348,275 +917,122 @@ private fun AssistSpatialConsole(
     val colors = PicoTheme.colorScheme
     val typo = PicoTheme.typography
 
-    val riskColor = when (state.primaryHazard?.risk) {
-        RiskLevel.CRITICAL -> colors.error
-        RiskLevel.WARN -> colors.alert
-        RiskLevel.UNKNOWN -> colors.alert
-        else -> colors.passable
-    }
-
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.labelPrimary.copy(alpha = 0.88f), RoundedCornerShape(24.dp))
-            .border(2.dp, colors.dividerLine, RoundedCornerShape(24.dp))
-            .padding(20.dp),
+            .background(colors.labelPrimary.copy(alpha = 0.56f), RoundedCornerShape(22.dp))
+            .border(2.dp, colors.dividerLine, RoundedCornerShape(22.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        // Drawer Header + Source Tag
         Row(
-            modifier = Modifier.fillMaxSize(),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            // LEFT ZONE (60%): Telemetry, Haptics, OCR Readout & Controls
-            Column(
-                modifier = Modifier
-                    .weight(0.60f)
-                    .fillMaxHeight(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                // Header
+            Column {
+                Text(
+                    text = "测试核对副屏 (弱视态自动收起)",
+                    style = typo.titleSmall,
+                    color = colors.labelPrimaryLight,
+                )
+                Text(
+                    text = "输入：${state.sourceName}",
+                    style = typo.bodySmall,
+                    color = colors.labelPrimaryLight.copy(alpha = 0.78f),
+                )
+            }
+            Text(
+                text = when (state.trackingHealth) {
+                    TrackingHealth.TRACKING -> "追踪正常"
+                    TrackingHealth.LIMITED -> "感知受限"
+                    TrackingHealth.LOST -> "安全静默"
+                },
+                style = typo.labelMedium,
+                color = if (state.trackingHealth == TrackingHealth.TRACKING) colors.passable else colors.alert,
+            )
+        }
+
+        // 3-Tab Switcher
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            for (tab in TesterDrawerTab.entries) {
+                val selected = tab == activeTab
+                Button(
+                    onClick = { onSelectTab(tab) },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        text = if (selected) "● ${tab.labelZh}" else tab.labelZh,
+                        style = typo.labelMedium,
+                    )
+                }
+            }
+        }
+
+        when (activeTab) {
+            TesterDrawerTab.VISION -> {
+                // Sighted-Tester True-Color RGB + 2D Sign/ROI Overlay vs Sobel Edge Magnifier
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column {
-                        Text(
-                            text = "PICO MR 视障导盲与多级弱视增强系统",
-                            style = typo.titleMedium,
-                            color = colors.labelPrimaryLight,
-                        )
-                        Text(
-                            text = "数据源：${state.sourceName} · 交互：${state.controllerMode.displayNameZh} / ${state.pointingSource.displayNameZh}",
-                            style = typo.bodySmall,
-                            color = colors.labelPrimaryLight.copy(alpha = 0.78f),
-                        )
-                    }
                     Text(
-                        text = when (state.trackingHealth) {
-                            TrackingHealth.TRACKING -> "空间追踪正常"
-                            TrackingHealth.LIMITED -> "感知受限"
-                            TrackingHealth.LOST -> "追踪丢失(安全静默)"
-                        },
-                        style = typo.labelLarge,
-                        color = if (state.trackingHealth == TrackingHealth.TRACKING) colors.passable else colors.alert,
-                    )
-                }
-
-                // Telemetry & Directional Haptic Card
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.fillSecondary.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
-                        .border(2.dp, riskColor, RoundedCornerShape(14.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    val primary = state.primaryHazard
-                    val hazardSummary = when {
-                        !state.hasFreshEnvironmentFrame -> "空间扫描未就绪，请谨慎缓行"
-                        primary == null -> "前方 4.5m 内无风险障碍"
-                        primary.risk == RiskLevel.UNKNOWN -> "风险状态：UNKNOWN · ${primary.label ?: "空间未就绪"}"
-                        else -> {
-                            val dir = SpatialMath.describeDirectionZh(primary.azimuthDeg)
-                            val dist = "${(primary.distanceM * 10f).roundToInt() / 10f}m"
-                            val ttcStr = primary.ttcSec?.let { " · TTC ${(it * 10f).roundToInt() / 10f}s" } ?: ""
-                            "[${primary.risk.name}] $dir $dist · ${primary.label ?: primary.semantic.displayNameZh}$ttcStr"
-                        }
-                    }
-
-                    Text(
-                        text = "避障感知：$hazardSummary",
-                        style = typo.titleSmall,
-                        color = riskColor,
-                    )
-
-                    val hap = state.hapticTelemetry
-                    val hapActive = hap.leftLevel > 0 || hap.rightLevel > 0
-                    Text(
-                        text = "手柄触觉脉冲：左 L=${hap.leftLevel} | ${hap.patternLabel}(${hap.frequencyHz}Hz/${hap.durationMs}ms) | 右 R=${hap.rightLevel}",
-                        style = typo.bodySmall,
-                        color = if (hapActive) colors.alert else colors.labelPrimaryLight.copy(alpha = 0.82f),
-                    )
-
-                    val pointingText = state.pointingTarget?.let { target ->
-                        val lockLabel = if (target.isLocked) "已锁定" else "驻留(${target.dwellMs}ms)"
-                        val modeLabel = if (target.requestTextOcr) "OCR读字" else "识物"
-                        "$lockLabel · ${target.targetLabelHint ?: target.targetId} · $modeLabel"
-                    } ?: "未指向目标（裸手驻留/捏合，或手柄扳机/侧握键即按即识）"
-
-                    Text(
-                        text = "指向状态：$pointingText",
-                        style = typo.bodySmall,
-                        color = colors.labelPrimaryLight,
-                    )
-
-                    val backendBadge = state.lastRecognition?.backendId ?: "待触发"
-                    val recognitionSummary = state.lastRecognition?.summaryText ?: "指向物体或文字标签后自动识别"
-                    Text(
-                        text = "指向识别 [$backendBadge]：$recognitionSummary",
-                        style = typo.bodyMedium,
-                        color = colors.labelPrimaryLight,
-                    )
-                    Text(
-                        text = "实时播报：${state.lastAnnouncement}",
-                        style = typo.bodySmall,
-                        color = colors.labelPrimaryLight.copy(alpha = 0.80f),
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(2.dp))
-
-                // Row 1: Visual Assist Modes
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Button(onClick = onToggleSource, modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (usePicoSource) "切回模拟" else "PICO实机",
-                            style = typo.labelMedium,
-                        )
-                    }
-                    Button(onClick = onToggleContours, modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (state.enhancementConfig.enabled) "3D轮廓:开" else "3D轮廓:关",
-                            style = typo.labelMedium,
-                        )
-                    }
-                    Button(onClick = onToggleMagnifier, modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (state.enhancementConfig.enableMagnifierViewport) "放大窗:开" else "放大窗:关",
-                            style = typo.labelMedium,
-                        )
-                    }
-                    Button(onClick = onToggleLightBlocks, modifier = Modifier.weight(1.15f)) {
-                        Text(
-                            text = if (state.enhancementConfig.enableLightPerceptionBlocks) "微光LED:开" else "微光LED:关",
-                            style = typo.labelMedium,
-                        )
-                    }
-                }
-
-                // Row 2: Contrast, AI Offline/Cloud Mode, Audio Mute
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Button(onClick = onCycleContrast, modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "配色:${state.enhancementConfig.preset.displayNameZh}",
-                            style = typo.labelMedium,
-                        )
-                    }
-                    Button(onClick = onToggleRecognitionMode, modifier = Modifier.weight(1.25f)) {
-                        val cloudTag = if (cloudConfigured) "云已配" else "无密钥自动回退"
-                        val modeLabel = if (state.recognitionMode == RecognitionMode.OFFLINE_ONLY) {
-                            "AI:纯离线MLKit"
+                        text = if (showColorAnnotatedPreview) {
+                            "实景彩色原图 + 2D红绿灯/标识检测框"
                         } else {
-                            "AI:云增强($cloudTag)"
-                        }
-                        Text(text = modeLabel, style = typo.labelMedium)
-                    }
-                    Button(onClick = onToggleMute, modifier = Modifier.weight(0.85f)) {
-                        Text(
-                            text = if (state.voiceMuted) "语音:静音" else "语音:开启",
-                            style = typo.labelMedium,
-                        )
-                    }
-                }
-
-                // Row 3: Simulator End-to-End Validation Controls
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Button(onClick = onCycleSimPointing, modifier = Modifier.weight(1.15f)) {
-                        Text(text = simPointingMode.labelZh, style = typo.labelMedium)
-                    }
-                    Button(onClick = onCycleSimController, modifier = Modifier.weight(1f)) {
-                        val shortCtrl = when (simControllerMode) {
-                            ControllerMode.NONE -> "模拟:裸手"
-                            ControllerMode.DUAL -> "模拟:双手柄"
-                            else -> "模拟:单手柄"
-                        }
-                        Text(text = shortCtrl, style = typo.labelMedium)
-                    }
-                    Button(onClick = onToggleSimApproach, modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (simApproachActive) "停止逼近" else "高危逼近",
-                            style = typo.labelMedium,
-                        )
-                    }
-                    Button(onClick = onCycleSimQuality, modifier = Modifier.weight(0.95f)) {
-                        val qLabel = when (simImageQuality) {
-                            SimulatedImageQuality.NORMAL -> "画质:正常"
-                            SimulatedImageQuality.GLARE -> "画质:强反光"
-                            SimulatedImageQuality.BLURRY -> "画质:模糊"
-                        }
-                        Text(text = qLabel, style = typo.labelMedium)
-                    }
-                }
-            }
-
-            // RIGHT ZONE (40%): Localized Sobel Electronic Magnifier + 5x3 Light-Perception LED Matrix
-            Column(
-                modifier = Modifier
-                    .weight(0.40f)
-                    .fillMaxHeight(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                // 1. Localized Sobel Edge-Enhanced Electronic Magnifier
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(0.54f)
-                        .background(colors.fillSecondary.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
-                        .border(1.dp, colors.dividerLine, RoundedCornerShape(14.dp))
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = "局部边缘强化电子放大窗 (Sobel防眩晕局部视窗)",
+                            "3×3 Sobel 局部高对比边缘电子放大窗"
+                        },
                         style = typo.labelMedium,
                         color = colors.labelPrimaryLight,
                     )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colors.labelPrimary),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (magnifierBitmap != null && state.enhancementConfig.enableMagnifierViewport && state.enhancementConfig.enabled) {
-                            Image(
-                                bitmap = magnifierBitmap,
-                                contentDescription = "局部边缘强化放大画面",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        } else {
-                            Text(
-                                text = if (!state.enhancementConfig.enabled || !state.enhancementConfig.enableMagnifierViewport) {
-                                    "局部电子放大窗已关闭"
-                                } else {
-                                    "等待相机/模拟画面输入..."
-                                },
-                                style = typo.bodySmall,
-                                color = colors.labelPrimaryLight.copy(alpha = 0.72f),
-                            )
-                        }
+                    Button(onClick = onTogglePreviewKind) {
+                        Text(
+                            text = if (showColorAnnotatedPreview) "切Sobel窗" else "切彩色原图",
+                            style = typo.labelSmall,
+                        )
                     }
                 }
 
-                // 2. 5x3 Ultra-Low-Vision Light-Perception Block Matrix & External LED Array Mirror
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(0.60f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.labelPrimary.copy(alpha = 0.90f))
+                        .border(1.dp, colors.dividerLine, RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val bmp = if (showColorAnnotatedPreview) annotatedCameraBitmap else magnifierBitmap
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = "测试核对画面",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Text(
+                            text = "正在解码场景画面流...",
+                            style = typo.bodySmall,
+                            color = colors.labelPrimaryLight.copy(alpha = 0.72f),
+                        )
+                    }
+                }
+
+                // 2D Sign Detection List OR 5x3 Light-Perception LED Matrix
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(0.46f)
-                        .background(colors.fillSecondary.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
-                        .border(1.dp, colors.dividerLine, RoundedCornerShape(14.dp))
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                        .weight(0.40f)
+                        .background(colors.fillSecondary.copy(alpha = 0.28f), RoundedCornerShape(12.dp))
+                        .border(1.dp, colors.dividerLine, RoundedCornerShape(12.dp))
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -624,22 +1040,286 @@ private fun AssistSpatialConsole(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "微光色块标定 / 5×3 外接LED阵列镜像",
+                            text = if (state.enhancementConfig.enableLightPerceptionBlocks) {
+                                "5×3 微光色块 / 17字节外接LED协议帧"
+                            } else {
+                                "2D 标识/红绿灯检测 & 3D 视频快捷核验"
+                            },
                             style = typo.labelMedium,
                             color = colors.labelPrimaryLight,
                         )
+                        Button(onClick = {
+                            if (sourceMode != PicoInputSourceMode.VIDEO_3D_SCENE) {
+                                onSelectSourceMode(PicoInputSourceMode.VIDEO_3D_SCENE)
+                            } else {
+                                onCycleVideoScene()
+                            }
+                        }) {
+                            Text(
+                                text = if (sourceMode == PicoInputSourceMode.VIDEO_3D_SCENE) "换下一段3D视频" else "播3D场景视频",
+                                style = typo.labelSmall,
+                            )
+                        }
+                    }
+
+                    if (state.enhancementConfig.enableLightPerceptionBlocks) {
+                        LightPerceptionMatrixView(
+                            grid = state.lightPerceptionGrid,
+                            enabled = true,
+                            brightPhase = slowPulseBrightPhase,
+                        )
+                    } else {
+                        val detText = if (state.salient2DDetections.isEmpty()) {
+                            "当前画面无 2D 交通灯/标识牌（点击右上“播3D场景视频”测试红绿灯、斑马线、施工牌与安全出口识别）"
+                        } else {
+                            state.salient2DDetections.joinToString(" | ") { d ->
+                                "${d.category.displayNameZh}(${(d.confidence * 100f).roundToInt()}%)"
+                            }
+                        }
                         Text(
-                            text = if (state.enhancementConfig.enableLightPerceptionBlocks) "3Hz安全慢闪" else "待机",
+                            text = "实时检出：$detText",
                             style = typo.bodySmall,
-                            color = if (state.enhancementConfig.enableLightPerceptionBlocks) colors.passable else colors.labelPrimaryLight.copy(alpha = 0.65f),
+                            color = if (state.salient2DDetections.isEmpty()) {
+                                colors.labelPrimaryLight.copy(alpha = 0.78f)
+                            } else {
+                                colors.passable
+                            },
+                        )
+                        Text(
+                            text = "最新播报：${state.lastAnnouncement}",
+                            style = typo.bodySmall,
+                            color = colors.alert,
+                        )
+                    }
+                }
+            }
+
+            TesterDrawerTab.AMAP -> {
+                val nav = state.navigationTelemetry
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .background(colors.fillSecondary.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+                        .border(1.dp, colors.dividerLine, RoundedCornerShape(14.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "方案 A：手机高德步行导航局域网伴侣",
+                        style = typo.titleSmall,
+                        color = colors.labelPrimaryLight,
+                    )
+                    Text(
+                        text = "连接状态：${nav.state.labelZh}",
+                        style = typo.labelLarge,
+                        color = if (nav.state == NavigationConnectionState.DISCONNECTED) colors.alert else colors.passable,
+                    )
+                    Text(
+                        text = "配对直连地址(含鉴权令牌)：${nav.companionUrl ?: "正在绑定 :8765..."}",
+                        style = typo.bodyMedium,
+                        color = colors.alert,
+                    )
+                    Text(
+                        text = "配对步骤：手机与头显连同一 Wi-Fi -> 浏览器打开上方含 ?token= 地址 -> 输入起点与目的地算路（高德密钥仅存头显本地，无密钥自动回退开源步行路由）。",
+                        style = typo.bodySmall,
+                        color = colors.labelPrimaryLight.copy(alpha = 0.82f),
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.labelPrimary.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "目的地：${nav.destinationName ?: "未启动（默认演示：中关村地铁站A口）"}",
+                            style = typo.bodyMedium,
+                            color = colors.labelPrimaryLight,
+                        )
+                        Text(
+                            text = "当前动作：${nav.maneuver.arrowSymbol} ${nav.distanceToManeuverM}m ${nav.maneuver.labelZh} · 剩余总长 ${nav.remainingTotalM}m",
+                            style = typo.bodySmall,
+                            color = colors.passable,
+                        )
+                        Text(
+                            text = "安全边界：宏观导航仅在 30m/10m/转向节点以普通优先级播报，绝不抢占眼前 3D 高危障碍告警；GPS > 22m 自动挂起。",
+                            style = typo.bodySmall,
+                            color = colors.labelPrimaryLight.copy(alpha = 0.72f),
                         )
                     }
 
-                    LightPerceptionMatrixView(
-                        grid = state.lightPerceptionGrid,
-                        enabled = state.enhancementConfig.enableLightPerceptionBlocks,
-                        brightPhase = slowPulseBrightPhase,
+                    Spacer(modifier = Modifier.weight(1f))
+
+                    Button(onClick = onToggleSimAmap, modifier = Modifier.fillMaxWidth()) {
+                        val active = nav.state == NavigationConnectionState.SIMULATED_ROUTING ||
+                            nav.state == NavigationConnectionState.AMAP_ROUTING
+                        Text(
+                            text = if (active) "停止当前高德步行导航" else "启动室内模拟高德步行路线 (中关村地铁站A口)",
+                            style = typo.labelMedium,
+                        )
+                    }
+                }
+            }
+
+            TesterDrawerTab.DEBUG -> {
+                Column(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // 1. 3-State Viewer Mode Quick Switcher
+                    Text(
+                        text = "三态人群显示模式（切弱视态自动收起本副屏）：",
+                        style = typo.labelMedium,
+                        color = colors.labelPrimaryLight,
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Button(
+                            onClick = { onSelectViewerMode(DisplayViewerMode.TESTER_TRANSLUCENT) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(text = "测试半透明", style = typo.labelSmall)
+                        }
+                        Button(
+                            onClick = { onSelectViewerMode(DisplayViewerMode.LOW_VISION_CONTOUR) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(text = "中度弱视轮廓", style = typo.labelSmall)
+                        }
+                        Button(
+                            onClick = { onSelectViewerMode(DisplayViewerMode.SEVERE_DARK_ISOLATION) },
+                            modifier = Modifier.weight(1.1f),
+                        ) {
+                            Text(text = "重度88%压暗", style = typo.labelSmall)
+                        }
+                    }
+
+                    // 2. Data Source Switcher (Room Sim / 3D Rendered Video / PICO Hardware)
+                    Text(
+                        text = "输入源与 3D 建模场景视频切换：",
+                        style = typo.labelMedium,
+                        color = colors.labelPrimaryLight,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (mode in PicoInputSourceMode.entries) {
+                            val selected = mode == sourceMode
+                            Button(
+                                onClick = { onSelectSourceMode(mode) },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(
+                                    text = if (selected) "●${mode.labelZh}" else mode.labelZh,
+                                    style = typo.labelSmall,
+                                )
+                            }
+                        }
+                    }
+
+                    if (sourceMode == PicoInputSourceMode.VIDEO_3D_SCENE) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Button(onClick = onCycleVideoScene, modifier = Modifier.weight(1.4f)) {
+                                Text(text = activeVideoScene.titleZh, style = typo.labelSmall)
+                            }
+                            Button(onClick = onToggleVideoAutoPoint, modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (videoAutoPoint) "视频指向OCR:开" else "视频指向OCR:关",
+                                    style = typo.labelSmall,
+                                )
+                            }
+                        }
+                    } else if (sourceMode == PicoInputSourceMode.SIMULATED_ROOM) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Button(onClick = onCycleSimPointing, modifier = Modifier.weight(1.2f)) {
+                                Text(text = simPointingMode.labelZh, style = typo.labelSmall)
+                            }
+                            Button(onClick = onCycleSimController, modifier = Modifier.weight(0.95f)) {
+                                val shortCtrl = when (simControllerMode) {
+                                    ControllerMode.NONE -> "裸手"
+                                    ControllerMode.DUAL -> "双手柄"
+                                    else -> "单手柄"
+                                }
+                                Text(text = "交互:$shortCtrl", style = typo.labelSmall)
+                            }
+                            Button(onClick = onToggleSimApproach, modifier = Modifier.weight(0.95f)) {
+                                Text(
+                                    text = if (simApproachActive) "停逼近" else "高危逼近",
+                                    style = typo.labelSmall,
+                                )
+                            }
+                            Button(onClick = onCycleSimQuality, modifier = Modifier.weight(0.9f)) {
+                                val q = when (simImageQuality) {
+                                    SimulatedImageQuality.NORMAL -> "画质正常"
+                                    SimulatedImageQuality.GLARE -> "强反光"
+                                    SimulatedImageQuality.BLURRY -> "模糊"
+                                }
+                                Text(text = q, style = typo.labelSmall)
+                            }
+                        }
+                    }
+
+                    // 3. Acoustic Anti-Clutter Profile & Auxiliary Switches
+                    Text(
+                        text = "提示音防噪策略与辅助增强：",
+                        style = typo.labelMedium,
+                        color = colors.labelPrimaryLight,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Button(onClick = onCycleAcousticProfile, modifier = Modifier.weight(1.4f)) {
+                            Text(
+                                text = "声学:${state.acousticProfile.displayNameZh}",
+                                style = typo.labelSmall,
+                            )
+                        }
+                        Button(onClick = onToggleMute, modifier = Modifier.weight(0.8f)) {
+                            Text(
+                                text = if (state.voiceMuted) "已静音" else "声音开",
+                                style = typo.labelSmall,
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Button(onClick = onToggleLightBlocks, modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (state.enhancementConfig.enableLightPerceptionBlocks) "微光LED:开" else "微光LED:关",
+                                style = typo.labelSmall,
+                            )
+                        }
+                        Button(onClick = onCycleContrast, modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "配色:${state.enhancementConfig.preset.displayNameZh}",
+                                style = typo.labelSmall,
+                            )
+                        }
+                        Button(onClick = onToggleRecognitionMode, modifier = Modifier.weight(1.15f)) {
+                            val tag = if (cloudConfigured) "云已配" else "本地回退"
+                            val label = if (state.recognitionMode == RecognitionMode.OFFLINE_ONLY) {
+                                "AI:离线引擎"
+                            } else {
+                                "AI:云($tag)"
+                            }
+                            Text(text = label, style = typo.labelSmall)
+                        }
+                    }
                 }
             }
         }
@@ -660,11 +1340,11 @@ private fun LightPerceptionMatrixView(
             modifier = Modifier
                 .fillMaxSize()
                 .background(colors.labelPrimary.copy(alpha = 0.92f), RoundedCornerShape(10.dp))
-                .padding(12.dp),
+                .padding(8.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = "面向微弱光感人群：开启“微光LED”后，以 5×3 高亮区块标定左/前/右与上/中/地面障碍，并同步输出 17 字节外接 LED 阵列协议帧。",
+                text = "未开启 5×3 微光色块矩阵",
                 style = typo.bodySmall,
                 color = colors.labelPrimaryLight.copy(alpha = 0.74f),
             )
@@ -672,43 +1352,43 @@ private fun LightPerceptionMatrixView(
         return
     }
 
-    val rowLabels = listOf("上方", "躯干", "地面")
+    val rowLabels = listOf("上", "中", "地")
     val colLabels = listOf("左远", "左前", "正前", "右前", "右远")
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.labelPrimary.copy(alpha = 0.96f), RoundedCornerShape(10.dp))
-            .padding(8.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+            .padding(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         for (row in 0 until 3) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = rowLabels[row],
-                    style = typo.bodySmall,
+                    style = typo.labelSmall,
                     color = colors.labelPrimaryLight.copy(alpha = 0.70f),
-                    modifier = Modifier.width(34.dp),
+                    modifier = Modifier.width(18.dp),
                 )
                 for (col in 0 until 5) {
                     val cell = grid?.cellAt(col, row)
                     val lum = cell?.luminance ?: 0f
                     val pulsing = cell?.pulseSlow3Hz == true
                     val effectiveAlpha = when {
-                        lum <= 0.01f -> 0.06f
+                        lum <= 0.01f -> 0.08f
                         pulsing -> if (brightPhase) 1.0f else 0.28f
-                        else -> lum.coerceIn(0.45f, 0.92f)
+                        else -> lum.coerceIn(0.48f, 0.94f)
                     }
                     val blockColor = when (cell?.risk) {
                         RiskLevel.CRITICAL -> colors.labelPrimaryLight.copy(alpha = effectiveAlpha)
                         RiskLevel.WARN -> colors.alert.copy(alpha = effectiveAlpha)
-                        else -> colors.fillSecondary.copy(alpha = 0.12f)
+                        else -> colors.fillSecondary.copy(alpha = 0.14f)
                     }
                     val borderColor = when (cell?.risk) {
                         RiskLevel.CRITICAL -> colors.error
@@ -720,14 +1400,14 @@ private fun LightPerceptionMatrixView(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .background(blockColor, RoundedCornerShape(6.dp))
-                            .border(1.dp, borderColor, RoundedCornerShape(6.dp)),
+                            .background(blockColor, RoundedCornerShape(5.dp))
+                            .border(1.dp, borderColor, RoundedCornerShape(5.dp)),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (row == 1 || lum > 0.01f) {
                             Text(
                                 text = colLabels[col],
-                                style = typo.bodySmall,
+                                style = typo.labelSmall,
                                 color = if (lum > 0.5f && (!pulsing || brightPhase)) {
                                     colors.labelPrimary
                                 } else {

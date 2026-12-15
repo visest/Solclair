@@ -1,5 +1,6 @@
 package com.blindassist.feature.enhancement
 
+import com.blindassist.contracts.DisplayViewerMode
 import com.blindassist.contracts.DrawCommand
 import com.blindassist.contracts.EnhancementConfig
 import com.blindassist.contracts.Hazard
@@ -37,6 +38,25 @@ class DefaultEnhancementPlannerTest {
         confidence = 0.9f,
         risk = RiskLevel.WARN,
     )
+
+    @Test
+    fun isolationDimsBackgroundClampsAlphaAndFillsOnlyKnownHazards() {
+        val config = EnhancementConfig(viewerMode = DisplayViewerMode.SEVERE_DARK_ISOLATION)
+        val hazards = listOf(hazard, hazard.copy(id = "unknown", risk = RiskLevel.UNKNOWN))
+        for ((alpha, expected) in listOf(config.backgroundDimAlpha to 0.88f, 0f to 0.70f, 1f to 0.96f)) {
+            val commands = planner.plan(frame, hazards, null, config.copy(backgroundDimAlpha = alpha))
+            assertEquals(DrawCommand.BackgroundDimmerDome(enabled = true, dimAlpha = expected), commands.first())
+            assertTrue(commands.none { it is DrawCommand.MeshSurfacePolicy })
+            assertTrue(!commands.filterIsInstance<DrawCommand.HighlightBox>().single().wireframe)
+        }
+        assertTrue(planner.plan(frame.copy(health = TrackingHealth.LOST), hazards, null, config).isEmpty())
+        assertTrue(planner.plan(frame, hazards, null, config.copy(enabled = false)).isEmpty())
+        for (mode in listOf(DisplayViewerMode.TESTER_TRANSLUCENT, DisplayViewerMode.LOW_VISION_CONTOUR)) {
+            val commands = planner.plan(frame, hazards, null, config.copy(viewerMode = mode))
+            assertTrue(commands.none { it is DrawCommand.BackgroundDimmerDome })
+            assertTrue(commands.filterIsInstance<DrawCommand.HighlightBox>().single().wireframe)
+        }
+    }
 
     @Test
     fun mapsHeadRelativeRowsAndEncodesAllCellsWithContoursOff() {

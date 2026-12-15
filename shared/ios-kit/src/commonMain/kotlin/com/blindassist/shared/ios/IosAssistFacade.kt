@@ -1,10 +1,14 @@
 package com.blindassist.shared.ios
 
+import com.blindassist.contracts.AcousticProfile
+import com.blindassist.contracts.DisplayViewerMode
 import com.blindassist.contracts.DrawCommand
 import com.blindassist.contracts.FeedbackEvent
 import com.blindassist.contracts.FeedbackOutputPort
 import com.blindassist.contracts.InferenceRequest
 import com.blindassist.contracts.LightPerceptionGrid
+import com.blindassist.contracts.NavigationPort
+import com.blindassist.contracts.NavigationTelemetry
 import com.blindassist.contracts.PeripheralLightArrayPort
 import com.blindassist.contracts.PlatformCapabilities
 import com.blindassist.contracts.PrivacyPolicy
@@ -131,6 +135,9 @@ class IosAssistFacade internal constructor(
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val simulated = SimulatedRoomSensorInput()
     private val external = ExternalInput()
+    private val navigation = object : NavigationPort by NavigationPort.NO_OP {
+        override val telemetry = MutableStateFlow(NavigationTelemetry())
+    }
     private val stub = StubRecognitionBackend()
     private val observers = mutableListOf<Job>()
     private var localBackend: RecognitionBackend? = null
@@ -195,6 +202,7 @@ class IosAssistFacade internal constructor(
         sceneRenderer = scene,
         imageDispatcher = imageDispatcher,
         peripheralLightArray = lightArray,
+        navigationPort = navigation,
     )
 
     private fun dispatch(action: () -> Unit) {
@@ -254,6 +262,10 @@ class IosAssistFacade internal constructor(
 
     fun startExternalSensorMode() = start(external)
 
+    fun setExternalSourceName(name: String) = dispatch {
+        external.capabilities.value = external.capabilities.value.copy(platformName = name)
+    }
+
     fun pushExternalSensorFrame(frame: SensorFrame) = dispatch {
         if (input === external) external.latest.value = frame
     }
@@ -261,6 +273,18 @@ class IosAssistFacade internal constructor(
     fun toggleEnhancement() = dispatch { assist.updateEnhancementConfig { it.copy(enabled = !it.enabled) } }
 
     fun cycleContrastPreset() = dispatch { assist.cycleContrastPreset() }
+
+    fun setViewerMode(mode: DisplayViewerMode) = dispatch { assist.setViewerMode(mode) }
+
+    fun cycleViewerMode() = dispatch { assist.cycleViewerMode() }
+
+    fun setBackgroundDimAlpha(alpha: Float) = dispatch { assist.setBackgroundDimAlpha(alpha) }
+
+    fun setAcousticProfile(profile: AcousticProfile) = dispatch { assist.setAcousticProfile(profile) }
+
+    fun cycleAcousticProfile() = dispatch { assist.cycleAcousticProfile() }
+
+    fun pushNavigationTelemetry(telemetry: NavigationTelemetry) = dispatch { navigation.telemetry.value = telemetry }
 
     fun toggleMagnifierViewport() = dispatch { assist.toggleMagnifierViewport() }
 
@@ -292,6 +316,7 @@ class IosAssistFacade internal constructor(
     fun stop() = dispatch {
         input = null
         assist.stop()
+        navigation.telemetry.value = NavigationTelemetry()
         external.latest.value = null
         observers.forEach { it.cancel() }
         observers.clear()

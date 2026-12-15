@@ -32,7 +32,7 @@ object SyntheticSceneImageFactory {
 
         // Exit sign, short glyph strokes and a right arrow.
         rect(56, 12, 48, 24, 0xFFFFFF)
-        rect(58, 14, 44, 20, 0x006844)
+        rect(58, 14, 44, 20, 0x008044)
         for (x in 61..81 step 6) {
             rect(x, 19, 2, 10, 0xFFFFFF)
             rect(x, 19, 5, 2, 0xFFFFFF)

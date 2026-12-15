@@ -94,6 +94,8 @@ data class EnhancementConfig(
     val enableMagnifierViewport: Boolean = true,
     val edgeThreshold: Int = 65,
     val enableLightPerceptionBlocks: Boolean = false,
+    val viewerMode: DisplayViewerMode = DisplayViewerMode.TESTER_TRANSLUCENT,
+    val backgroundDimAlpha: Float = 0.88f,
 )
 
 data class RgbaColor(
@@ -105,6 +107,12 @@ data class RgbaColor(
 
 sealed interface DrawCommand {
     val id: String
+
+    data class BackgroundDimmerDome(
+        override val id: String = "background_dimmer_dome",
+        val enabled: Boolean,
+        val dimAlpha: Float,
+    ) : DrawCommand
 
     data class MeshSurfacePolicy(
         override val id: String = "mesh_surface_policy",
@@ -191,7 +199,37 @@ sealed interface FeedbackEvent {
     ) : FeedbackEvent
 }
 
-// Deferred Navigation API contracts (placeholder for future phone-companion / map integration)
+enum class ManeuverType(val arrowSymbol: String, val labelZh: String) {
+    STRAIGHT("↑", "直行"),
+    SLIGHT_LEFT("↖", "左前方行驶"),
+    TURN_LEFT("←", "左转"),
+    SLIGHT_RIGHT("↗", "右前方行驶"),
+    TURN_RIGHT("→", "右转"),
+    U_TURN("↶", "掉头"),
+    CROSSWALK("≡", "人行横道"),
+    ARRIVED("✓", "到达终点"),
+}
+
+enum class NavigationConnectionState(val labelZh: String) {
+    DISCONNECTED("未连接手机导航"),
+    COMPANION_READY("手机伴侣已连接"),
+    AMAP_ROUTING("高德步行导航中"),
+    SIMULATED_ROUTING("模拟步行路线中"),
+    GPS_WEAK_PAUSED("卫星信号弱，已挂起"),
+}
+
+data class NavigationTelemetry(
+    val state: NavigationConnectionState = NavigationConnectionState.DISCONNECTED,
+    val destinationName: String? = null,
+    val roadName: String? = null,
+    val maneuver: ManeuverType = ManeuverType.STRAIGHT,
+    val distanceToManeuverM: Int = 0,
+    val remainingTotalM: Int = 0,
+    val gpsAccuracyM: Float? = null,
+    val companionUrl: String? = null,
+    val instructionText: String? = null,
+)
+
 data class GeoPoint(
     val latitude: Double,
     val longitude: Double,
