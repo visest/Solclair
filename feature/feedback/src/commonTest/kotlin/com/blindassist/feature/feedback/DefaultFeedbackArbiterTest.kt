@@ -213,10 +213,25 @@ class DefaultFeedbackArbiterTest {
                 id = "hazard_voice",
                 priority = FeedbackPriority.CRITICAL,
                 stamp = Stamp(4L, 1_250_000_000L),
-                text = "正前方零点七米，椅子",
+                text = "前半米，椅子",
                 cooldownKey = "chair_1",
             ),
         )
         assertTrue(out.speeches.last().first.priority == FeedbackPriority.CRITICAL)
+
+        // Follow-up CRITICAL beep during active CRITICAL speech ducks gain to 0.35 without stopping CRITICAL speech
+        arbiter.submit(
+            FeedbackEvent.SpatialBeep(
+                id = "chair_close_2",
+                priority = FeedbackPriority.CRITICAL,
+                stamp = Stamp(5L, 1_550_000_000L),
+                worldPosition = Vec3(0f, 1f, -0.5f),
+                distanceM = 0.5f,
+                risk = RiskLevel.CRITICAL,
+            ),
+        )
+        assertEquals(2, out.beeps.size)
+        assertEquals(0.35f, out.beeps.last().gain, 0.01f)
+        assertEquals(1, out.stopCount)
     }
 }

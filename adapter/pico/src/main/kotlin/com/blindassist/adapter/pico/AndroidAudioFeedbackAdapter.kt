@@ -1,7 +1,10 @@
 package com.blindassist.adapter.pico
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioTrack
 import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Handler
@@ -22,14 +25,17 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
+import java.util.concurrent.Executors
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.sin
 
 /**
  * Android/PICO spatial audio, controller haptic bridge, and TTS output adapter implementing [FeedbackOutputPort].
  * - 3D Spatial Radar Beeps: Uses PICO [ObjectAudioComponent] (`DistanceAttenuationMode.INVERSE_SQUARED`)
- *   on [audioBeaconEntity] with procedurally synthesized 16-bit PCM WAV cues, falling back gracefully
- *   to [ToneGenerator] if spatial audio playback is unavailable on a headless emulator.
+ *   on [audioBeaconEntity] with 4 distance-quantized warm harmonic tones (440 / 587 / 784 / 1046 Hz, plus
+ *   speech-ducked variants), falling back to synthesized [AudioTrack] / [ToneGenerator] on headless emulators.
  * - Directional Controller Haptics: Marshals [FeedbackEvent.HapticPulse] onto the main thread for
  *   Compose `LocalHandControllerHaptic` execution.
  * - Chinese Voice Announcements: Uses Android [TextToSpeech] with CRITICAL preemption (`QUEUE_FLUSH`).
@@ -41,10 +47,17 @@ class AndroidAudioFeedbackAdapter(
     companion object {
         private const val TAG = "BlindAssistAudio"
         private const val SAMPLE_RATE = 24_000
+        private val PITCH_TIERS = intArrayOf(440, 587, 784, 1046)
+
+        private fun nearestPitchTier(pitchHz: Int): Int =
+            PITCH_TIERS.minByOrNull { abs(it - pitchHz) } ?: 587
     }
+
+    private data class ToneKey(val tierHz: Int, val ducked: Boolean)
 
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val fallbackToneExecutor = Executors.newSingleThreadExecutor()
 
     /** Mount into `SpatialView` so 3D positional radar cues emanate from exact hazard coordinates. */
     val audioBeaconEntity: Entity = Entity()
@@ -60,20 +73,7 @@ class AndroidAudioFeedbackAdapter(
 
     private var tts: TextToSpeech? = null
     private var toneGenerator: ToneGenerator? = null
-    private var warnAudioResource: AudioResource? = null
-    private var criticalAudioResource: AudioResource? = null
-
-    private val warnWavFile: File by lazy {
-        File(appContext.cacheDir, "blind_assist_radar_warn.wav").also { file ->
-            writeToneWav(file, freqStartHz = 620.0, freqEndHz = 660.0, durationMs = 110)
-        }
-    }
-
-    private val criticalWavFile: File by lazy {
-        File(appContext.cacheDir, "blind_assist_radar_critical.wav").also { file ->
-            writeToneWav(file, freqStartHz = 960.0, freqEndHz = 1280.0, durationMs = 170)
-        }
-    }
+    private val spatialToneResources = mutableMapOf<ToneKey, AudioResource>()
 
     init {
         runCatching {
@@ -89,7 +89,7 @@ class AndroidAudioFeedbackAdapter(
                     if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
                         tts?.language = Locale.US
                     }
-                    tts?.setSpeechRate(1.15f)
+                    tts?.setSpeechRate(1.22f)
                     ttsReady = true
                     Log.i(TAG, "Android TextToSpeech initialized.")
                 } else {
@@ -113,23 +113,28 @@ class AndroidAudioFeedbackAdapter(
                         volume = 1.0f,
                         directivity = Directivity(pattern = 0.0f, sharpness = 1.0f),
                         distanceAttenuationMode = DistanceAttenuationMode.INVERSE_SQUARED,
-                        reverbVolume = 0.2f,
+                        reverbVolume = 0.18f,
                     ),
                 )
-                warnAudioResource = AudioResource.load(
-                    "blind_assist_warn",
-                    Uri.fromFile(warnWavFile),
-                    appContext,
-                )
-                criticalAudioResource = AudioResource.load(
-                    "blind_assist_critical",
-                    Uri.fromFile(criticalWavFile),
-                    appContext,
-                )
+                for (tierHz in PITCH_TIERS) {
+                    val doublePip = tierHz >= 1000
+                    val durMs = if (doublePip) 150 else 105
+                    for (ducked in listOf(false, true)) {
+                        val ampScale = if (ducked) 0.35 else 1.0
+                        val suffix = if (ducked) "${tierHz}_duck" else "${tierHz}_full"
+                        val wavFile = File(appContext.cacheDir, "blind_assist_radar_$suffix.wav")
+                        writeWarmHarmonicWav(wavFile, tierHz.toDouble(), durMs, doublePip, ampScale)
+                        spatialToneResources[ToneKey(tierHz, ducked)] = AudioResource.load(
+                            "blind_assist_$suffix",
+                            Uri.fromFile(wavFile),
+                            appContext,
+                        )
+                    }
+                }
                 spatialAudioReady = true
-                Log.i(TAG, "PICO 3D ObjectAudioComponent beacon initialized.")
+                Log.i(TAG, "PICO 3D ObjectAudioComponent 4-tier harmonic beacon initialized.")
             }.onFailure { err ->
-                Log.w(TAG, "PICO 3D ObjectAudioComponent unavailable, using ToneGenerator fallback: ${err.message}")
+                Log.w(TAG, "PICO 3D ObjectAudioComponent unavailable, using PCM AudioTrack fallback: ${err.message}")
             }
         }
     }
@@ -146,9 +151,11 @@ class AndroidAudioFeedbackAdapter(
     }
 
     override fun playSpatialBeep(event: FeedbackEvent.SpatialBeep) {
+        val tierHz = nearestPitchTier(event.pitchHz)
+        val ducked = event.gain < 0.65f
         Log.i(
             TAG,
-            "[BEEP] risk=${event.risk} dist=${"%.1f".format(event.distanceM)}m",
+            "[BEEP] risk=${event.risk} dist=${"%.1f".format(event.distanceM)}m pitch=${event.pitchHz}Hz double=${event.doublePulse} gain=${"%.2f".format(event.gain)}",
         )
         var playedSpatial = false
         if (spatialAudioReady) {
@@ -157,7 +164,8 @@ class AndroidAudioFeedbackAdapter(
                     audioBeaconEntity.components[TransformComponent::class.java]?.setPosition(
                         Vector3(event.worldPosition.x, event.worldPosition.y, event.worldPosition.z),
                     )
-                    val res = if (event.risk == RiskLevel.CRITICAL) criticalAudioResource else warnAudioResource
+                    val res = spatialToneResources[ToneKey(tierHz, ducked)]
+                        ?: spatialToneResources[ToneKey(tierHz, false)]
                     if (res != null) {
                         val player = audioBeaconEntity.playAudio(res)
                         player.play()
@@ -169,22 +177,32 @@ class AndroidAudioFeedbackAdapter(
             playedSpatial = true
         }
 
-        // Keep fallback ToneGenerator active when spatial audio is not ready or running on headless emulator
         if (!playedSpatial) {
-            runCatching {
-                val tone = when (event.risk) {
-                    RiskLevel.CRITICAL -> ToneGenerator.TONE_PROP_BEEP2
-                    RiskLevel.WARN -> ToneGenerator.TONE_PROP_BEEP
-                    else -> ToneGenerator.TONE_PROP_ACK
+            fallbackToneExecutor.execute {
+                val playedPcm = runCatching {
+                    playFallbackHarmonicTrack(
+                        freqHz = event.pitchHz.toDouble(),
+                        durationMs = event.durationMs,
+                        doublePulse = event.doublePulse,
+                        gain = event.gain.toDouble(),
+                    )
+                }.isSuccess
+                if (!playedPcm) {
+                    runCatching {
+                        val tone = when (event.risk) {
+                            RiskLevel.CRITICAL -> ToneGenerator.TONE_PROP_BEEP2
+                            RiskLevel.WARN -> ToneGenerator.TONE_PROP_BEEP
+                            else -> ToneGenerator.TONE_PROP_ACK
+                        }
+                        toneGenerator?.startTone(tone, event.durationMs)
+                    }
                 }
-                val durationMs = if (event.risk == RiskLevel.CRITICAL) 180 else 110
-                toneGenerator?.startTone(tone, durationMs)
             }
         }
     }
 
     override fun speak(event: FeedbackEvent.VoiceAnnouncement, interruptCurrent: Boolean) {
-        Log.i(TAG, "[TTS priority=${event.priority} interrupt=$interruptCurrent chars=${event.text.length}]")
+        Log.i(TAG, "[TTS priority=${event.priority} interrupt=$interruptCurrent chars=${event.text.length}] ${event.text}")
         if (!ttsReady) return
         runCatching {
             val mode = if (interruptCurrent) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
@@ -199,13 +217,14 @@ class AndroidAudioFeedbackAdapter(
     fun release() {
         hapticHandler = null
         runOnMain {
-            runCatching { warnAudioResource?.close() }
-            runCatching { criticalAudioResource?.close() }
-            warnAudioResource = null
-            criticalAudioResource = null
+            for (res in spatialToneResources.values) {
+                runCatching { res.close() }
+            }
+            spatialToneResources.clear()
             spatialAudioReady = false
             runCatching { audioBeaconEntity.destroy() }
         }
+        runCatching { fallbackToneExecutor.shutdownNow() }
         runCatching {
             tts?.stop()
             tts?.shutdown()
@@ -223,17 +242,70 @@ class AndroidAudioFeedbackAdapter(
         }
     }
 
-    private fun writeToneWav(
-        targetFile: File,
-        freqStartHz: Double,
-        freqEndHz: Double,
+    private fun synthesizeWarmHarmonicPcm(
+        baseFreqHz: Double,
         durationMs: Int,
+        doublePulse: Boolean,
+        amplitudeScale: Double,
+    ): ShortArray {
+        val sampleCount = ((SAMPLE_RATE * durationMs) / 1000).coerceAtLeast(64)
+        val samples = ShortArray(sampleCount)
+        val attackSamples = (SAMPLE_RATE * 0.008).toInt().coerceAtLeast(1)
+        val releaseSamples = (SAMPLE_RATE * 0.010).toInt().coerceAtLeast(1)
+        var phase = 0.0
+
+        for (i in 0 until sampleCount) {
+            val norm = i.toDouble() / sampleCount
+            val (localProgress, localCount, localIdx, freqMul) = if (!doublePulse) {
+                Quad(norm, sampleCount, i, 1.0)
+            } else if (norm < 0.44) {
+                val subCount = (sampleCount * 0.44).toInt().coerceAtLeast(1)
+                Quad(i.toDouble() / subCount, subCount, i, 1.0)
+            } else if (norm < 0.56) {
+                samples[i] = 0
+                continue
+            } else {
+                val startIdx = (sampleCount * 0.56).toInt()
+                val subCount = (sampleCount - startIdx).coerceAtLeast(1)
+                val subIdx = (i - startIdx).coerceAtLeast(0)
+                Quad(subIdx.toDouble() / subCount, subCount, subIdx, 1.035)
+            }
+
+            val freq = baseFreqHz * freqMul
+            phase += (2.0 * PI * freq) / SAMPLE_RATE
+            val attack = if (localIdx < attackSamples) localIdx.toDouble() / attackSamples else 1.0
+            val release = if (localIdx > localCount - releaseSamples) {
+                (localCount - localIdx).toDouble() / releaseSamples
+            } else 1.0
+            val decay = exp(-2.4 * localProgress)
+            val env = (attack * release * decay).coerceIn(0.0, 1.0)
+            // Warm marimba-like harmonic blend (improves 3D HRTF front/back localization without shrillness)
+            val wave = (sin(phase) + 0.26 * sin(2.0 * phase) + 0.09 * sin(3.0 * phase)) / 1.35
+            val pcm = (wave * env * amplitudeScale.coerceIn(0.05, 1.0) * 23_000.0)
+                .toInt().coerceIn(-32767, 32767).toShort()
+            samples[i] = pcm
+        }
+        return samples
+    }
+
+    private data class Quad(
+        val progress: Double,
+        val count: Int,
+        val index: Int,
+        val freqMul: Double,
+    )
+
+    private fun writeWarmHarmonicWav(
+        targetFile: File,
+        baseFreqHz: Double,
+        durationMs: Int,
+        doublePulse: Boolean,
+        amplitudeScale: Double,
     ) {
-        val sampleCount = (SAMPLE_RATE * durationMs) / 1000
-        val pcmBytes = sampleCount * 2
+        val pcmSamples = synthesizeWarmHarmonicPcm(baseFreqHz, durationMs, doublePulse, amplitudeScale)
+        val pcmBytes = pcmSamples.size * 2
         val buffer = ByteBuffer.allocate(44 + pcmBytes).order(ByteOrder.LITTLE_ENDIAN)
 
-        // RIFF WAVE header (16-bit mono PCM)
         buffer.put("RIFF".toByteArray(Charsets.US_ASCII))
         buffer.putInt(36 + pcmBytes)
         buffer.put("WAVE".toByteArray(Charsets.US_ASCII))
@@ -247,22 +319,44 @@ class AndroidAudioFeedbackAdapter(
         buffer.putShort(16)
         buffer.put("data".toByteArray(Charsets.US_ASCII))
         buffer.putInt(pcmBytes)
-
-        var phase = 0.0
-        val fadeSamples = (SAMPLE_RATE * 0.012).toInt().coerceAtLeast(1)
-        for (i in 0 until sampleCount) {
-            val progress = i.toDouble() / sampleCount.coerceAtLeast(1)
-            val freq = freqStartHz + (freqEndHz - freqStartHz) * progress
-            phase += (2.0 * PI * freq) / SAMPLE_RATE
-            val envelope = when {
-                i < fadeSamples -> i.toDouble() / fadeSamples
-                i > sampleCount - fadeSamples -> (sampleCount - i).toDouble() / fadeSamples
-                else -> 1.0
-            }.coerceIn(0.0, 1.0)
-            val sample = (sin(phase) * envelope * 22_000.0).toInt().coerceIn(-32767, 32767).toShort()
+        for (sample in pcmSamples) {
             buffer.putShort(sample)
         }
-
         targetFile.outputStream().use { it.write(buffer.array()) }
+    }
+
+    private fun playFallbackHarmonicTrack(
+        freqHz: Double,
+        durationMs: Int,
+        doublePulse: Boolean,
+        gain: Double,
+    ) {
+        val pcm = synthesizeWarmHarmonicPcm(freqHz, durationMs, doublePulse, gain)
+        val byteSize = pcm.size * 2
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build(),
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(SAMPLE_RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build(),
+            )
+            .setBufferSizeInBytes(byteSize.coerceAtLeast(1024))
+            .setTransferMode(AudioTrack.MODE_STATIC)
+            .build()
+        try {
+            track.write(pcm, 0, pcm.size)
+            track.play()
+            Thread.sleep((durationMs + 35).toLong())
+        } finally {
+            runCatching { track.stop() }
+            runCatching { track.release() }
+        }
     }
 }

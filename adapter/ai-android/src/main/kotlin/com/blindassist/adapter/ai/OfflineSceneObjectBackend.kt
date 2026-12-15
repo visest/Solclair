@@ -23,20 +23,13 @@ class OfflineSceneObjectBackend : RecognitionBackend {
     override suspend fun recognize(request: InferenceRequest): RecognitionResult {
         val baseLabel = request.targetLabelHint?.takeIf { it.isNotBlank() }
             ?: inferLabelFromId(request.targetIdHint)
-            ?: "前方目标物体"
-
-        val colorPrefix = request.croppedImage?.let { describeDominantToneZh(it) }
-        val summary = if (colorPrefix != null && !baseLabel.contains(colorPrefix)) {
-            "识别物体：$colorPrefix$baseLabel"
-        } else {
-            "识别物体：$baseLabel"
-        }
+            ?: "前方物体"
 
         return RecognitionResult(
             requestId = request.requestId,
             stamp = request.stamp,
             task = RecognitionTask.OBJECT_IDENTIFY,
-            summaryText = summary,
+            summaryText = baseLabel,
             confidence = 0.86f,
             backendId = backendId,
             isError = false,

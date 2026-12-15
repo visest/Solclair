@@ -95,6 +95,8 @@ class DefaultFeedbackArbiter(
         val prev = lastBeepById[key]
         if (prev != null && nowNs - prev < cooldown) return
 
+        val criticalSpeechActive = nowNs < activeSpeechUntilNs &&
+            activeSpeechPriority.level >= FeedbackPriority.CRITICAL.level
         if (event.priority == FeedbackPriority.CRITICAL &&
             nowNs < activeSpeechUntilNs &&
             activeSpeechPriority.level < FeedbackPriority.CRITICAL.level
@@ -104,9 +106,15 @@ class DefaultFeedbackArbiter(
             activeSpeechUntilNs = 0L
         }
 
+        val effectiveEvent = if (criticalSpeechActive) {
+            event.copy(gain = (event.gain * 0.35f).coerceIn(0.15f, 1.0f))
+        } else {
+            event
+        }
+
         pruneCooldownMap(lastBeepById, nowNs)
         lastBeepById[key] = nowNs
-        output.playSpatialBeep(event)
+        output.playSpatialBeep(effectiveEvent)
     }
 
     private fun handleVoice(event: FeedbackEvent.VoiceAnnouncement, nowNs: Long): Boolean {

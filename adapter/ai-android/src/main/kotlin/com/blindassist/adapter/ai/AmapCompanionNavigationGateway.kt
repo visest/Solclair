@@ -147,9 +147,9 @@ class AmapCompanionNavigationGateway(
     fun startSimulatedWalkingRoute(destinationName: String = "中关村地铁站A口") {
         simRouteJob?.cancel()
         val steps = listOf(
-            SimStep("学院路辅路", ManeuverType.TURN_RIGHT, 34) { rem -> "${rem}米后路口右转进入中关村南大街" },
-            SimStep("中关村南大街", ManeuverType.CROSSWALK, 24) { rem -> "${rem}米后通过斑马线人行横道" },
-            SimStep("地铁无障碍通道", ManeuverType.STRAIGHT, 14) { rem -> "沿盲道直行${rem}米到达$destinationName" },
+            SimStep("学院路辅路", ManeuverType.TURN_RIGHT, 34) { rem -> "${rem}米右转" },
+            SimStep("中关村南大街", ManeuverType.CROSSWALK, 24) { rem -> "${rem}米斑马线" },
+            SimStep("地铁无障碍通道", ManeuverType.STRAIGHT, 14) { rem -> "直行${rem}米" },
         )
         simRouteJob = scope.launch {
             val url = _telemetry.value.companionUrl ?: buildPairedCompanionUrl()
@@ -159,7 +159,7 @@ class AmapCompanionNavigationGateway(
                     val futureSum = steps.drop(idx + 1).sumOf { it.distanceM }
                     val isFinalArrival = idx == steps.lastIndex && rem <= 2
                     val curManeuver = if (isFinalArrival) ManeuverType.ARRIVED else step.maneuver
-                    val curText = if (isFinalArrival) "已到达终点$destinationName" else step.instructionFor(rem)
+                    val curText = if (isFinalArrival) "已到达" else step.instructionFor(rem)
 
                     val nextTelemetry = NavigationTelemetry(
                         state = NavigationConnectionState.SIMULATED_ROUTING,
@@ -512,7 +512,7 @@ class AmapCompanionNavigationGateway(
             stepsOut.put(
                 JSONObject()
                     .put("road", road)
-                    .put("instruction", "沿${road}${mType.labelZh}")
+                    .put("instruction", "${dist}米${mType.labelZh}")
                     .put("distance", dist)
                     .put("maneuver", mType.name)
                     .put("actionLabel", mType.labelZh)

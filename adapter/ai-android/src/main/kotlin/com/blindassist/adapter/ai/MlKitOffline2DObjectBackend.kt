@@ -189,17 +189,14 @@ class MlKitOffline2DObjectBackend(
                     isError = true,
                 )
             } else {
-                val topConf = ranked.first().second
-                val topZh = ranked.take(2).joinToString(" / ") { (zh, conf) ->
-                    "$zh(${(conf * 100f).roundToInt()}%)"
-                }
+                val (topLabel, topConf) = ranked.first()
                 val hint = request.targetLabelHint?.takeIf { it.isNotBlank() }
-                val summary = if (hint != null && ranked.none { hint.contains(it.first) || it.first.contains(hint) }) {
-                    "识别物体：$hint · 2D特征：$topZh"
+                val summary = if (hint != null && !hint.contains(topLabel) && !topLabel.contains(hint)) {
+                    "$hint，$topLabel"
                 } else {
-                    "识别物体：$topZh"
+                    topLabel
                 }
-                Log.i(TAG, "[2DObject ok] req=${request.requestId} -> $topZh")
+                Log.i(TAG, "[2DObject ok] req=${request.requestId} -> $topLabel (${(topConf * 100f).roundToInt()}%)")
                 RecognitionResult(
                     requestId = request.requestId,
                     stamp = request.stamp,

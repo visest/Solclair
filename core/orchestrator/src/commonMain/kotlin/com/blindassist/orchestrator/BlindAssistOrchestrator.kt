@@ -634,13 +634,7 @@ class BlindAssistOrchestrator(
             if (result.requestId != lastTriggeredRequestId) return@launch
 
             val spokenText = if (!result.isError && task == RecognitionTask.OBJECT_IDENTIFY && target.hasReadableTextHint) {
-                val hint = when (target.source) {
-                    PointingSource.BARE_HAND -> "可捏合朗读"
-                    PointingSource.CONTROLLER -> "可按侧握键朗读"
-                    PointingSource.TOUCH_RAY -> "可点按读字按钮朗读"
-                    PointingSource.NONE -> "可选择朗读"
-                }
-                "${result.summaryText}，检测到文字，$hint"
+                "${result.summaryText}，有字"
             } else {
                 result.summaryText
             }

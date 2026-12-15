@@ -312,7 +312,7 @@ class GuidanceIntegrationTest {
             push(nextRoad.copy(maneuver = ManeuverType.TURN_RIGHT))
             push(nextRoad.copy(maneuver = ManeuverType.ARRIVED))
             push(nextRoad.copy(maneuver = ManeuverType.ARRIVED, instructionText = "已抵达"))
-            assertEquals(listOf("现在左转", "现在右转", "到达终点"), voices.takeLast(3).map { it.text })
+            assertEquals(listOf("左转", "右转", "已到达"), voices.takeLast(3).map { it.text })
             assertEquals(7, voices.size)
             assertTrue(voices.all { it.priority == FeedbackPriority.NORMAL })
             assist.stop()
@@ -421,7 +421,7 @@ class GuidanceIntegrationTest {
             // t = 0 ms: left-heavy crowd enters -> emits a single consolidated right-corridor recommendation (zero WARN beep spam)
             hazards = listOf(pedLeft1, pedLeft2)
             frame(0)
-            assertEquals(listOf("前方人群穿行，建议靠右缓行"), voices.map { it.text })
+            assertEquals(listOf("人多，靠右"), voices.map { it.text })
             assertTrue(beeps.isEmpty())
 
             // t = 1200 ms & 2800 ms: new pedestrian IDs swap into rank #1 within the 8.5s quiet window -> zero extra voice chatter!
@@ -437,16 +437,47 @@ class GuidanceIntegrationTest {
             frame(3400)
             assertEquals(2, voices.size)
             assertEquals(FeedbackPriority.CRITICAL, voices.last().priority)
-            assertTrue(voices.last().text.contains("迎面行人"))
+            assertEquals("前1米，来人", voices.last().text)
 
-            // t = 3600 ms & 3800 ms: fast walker closes by 0.24 m every 200 ms -> beeps accelerate,
-            // but CRITICAL TTS does NOT cut off its own sentence mid-word within the 1.65 s utterance guard!
+            // t = 3600 ms & 3800 ms: fast walker closes by 0.24 m every 200 ms -> beeps accelerate & climb pitch,
+            // while CRITICAL TTS does NOT cut off its own sentence within the utterance guard!
             hazards = listOf(pedCritical.copy(distanceM = 0.91f), pedLeft3)
             frame(3600)
             hazards = listOf(pedCritical.copy(distanceM = 0.67f), pedLeft3)
             frame(3800)
             assertEquals(2, voices.size)
             assertEquals(3, beeps.size)
+            assertEquals(listOf(784, 784, 1046), beeps.map { it.pitchHz })
+            assertTrue(beeps.last().doublePulse)
+        }
+    }
+
+    @Test
+    fun approachingObstacleStepsUpFourQuantizedPitchTiersWithHysteresisAndStopsWhenStationary() = runTest {
+        with(Session(this)) {
+            // Walk smoothly from 2.5 m -> 1.8 m -> 1.1 m -> 0.65 m on bare-hand mode
+            hazards = listOf(warn.copy(distanceM = 2.50f, ttcSec = 2.2f))
+            frame(0)
+            hazards = listOf(warn.copy(distanceM = 1.80f, ttcSec = 1.8f))
+            frame(1150)
+            hazards = listOf(critical.copy(distanceM = 1.10f, ttcSec = 1.0f))
+            frame(1950)
+            hazards = listOf(critical.copy(distanceM = 0.65f, ttcSec = 0.6f))
+            frame(2400)
+
+            assertEquals(listOf(440, 587, 784, 1046), beeps.map { it.pitchHz })
+            assertEquals(listOf(false, false, false, true), beeps.map { it.doublePulse })
+            assertTrue(voices.all { it.text.length <= 7 })
+
+            // Slight +0.18 m ToF jitter (0.65 m -> 0.85 m, within 0.92 m retreat hysteresis) keeps 1046 Hz without wobble
+            hazards = listOf(critical.copy(distanceM = 0.85f, ttcSec = 0.8f))
+            frame(2700)
+            assertEquals(1046, beeps.last().pitchHz)
+
+            // Backing past 0.95 m cleanly drops back to Tier 3 (784 Hz)
+            hazards = listOf(critical.copy(distanceM = 0.98f, ttcSec = 0.9f))
+            frame(3200)
+            assertEquals(784, beeps.last().pitchHz)
         }
     }
 }

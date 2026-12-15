@@ -23,14 +23,11 @@ class StubRecognitionBackend : RecognitionBackend {
     override suspend fun recognize(request: InferenceRequest): RecognitionResult {
         val text = when (request.task) {
             RecognitionTask.TEXT_OCR -> when (request.targetIdHint) {
-                "sim_sign_exit" -> "朗读文字：安全出口，向右转十米到达电梯间"
-                else -> "朗读文字（占位引擎）：${request.targetLabelHint ?: "未检测到清晰文字，请靠近重试"}"
+                "sim_sign_exit" -> "安全出口，向右转十米到达电梯间"
+                else -> request.targetLabelHint ?: "无文字，靠近"
             }
-            RecognitionTask.OBJECT_IDENTIFY -> {
-                val label = request.targetLabelHint ?: "未知物体"
-                "识别结果（占位引擎）：前方指向的是$label"
-            }
-            RecognitionTask.OBSTACLE_DETECT -> "障碍检测占位"
+            RecognitionTask.OBJECT_IDENTIFY -> request.targetLabelHint ?: "未知物"
+            RecognitionTask.OBSTACLE_DETECT -> "障碍"
         }
 
         return RecognitionResult(

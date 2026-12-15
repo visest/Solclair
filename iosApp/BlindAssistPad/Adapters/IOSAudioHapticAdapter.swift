@@ -10,6 +10,10 @@ final class IOSAudioHapticAdapter: NSObject, IosPlatformFeedbackListener, IosPer
     private var hapticEngine: CHHapticEngine?
     private let fallbackImpact = UIImpactFeedbackGenerator(style: .heavy)
     private let audioQueue = DispatchQueue(label: "com.blindassist.pad.audio")
+    private let toneEngine = AVAudioEngine()
+    private let tonePlayer = AVAudioPlayerNode()
+    private let toneFormat = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)
+    private var toneEngineReady = false
 
     private(set) var latestLedPacketHex: String = "未启用"
     var onLedPacketUpdated: ((String) -> Void)?
@@ -17,6 +21,7 @@ final class IOSAudioHapticAdapter: NSObject, IosPlatformFeedbackListener, IosPer
     override init() {
         super.init()
         configureAudioSession()
+        configureToneEngine()
         configureCoreHaptics()
     }
 
@@ -50,7 +55,28 @@ final class IOSAudioHapticAdapter: NSObject, IosPlatformFeedbackListener, IosPer
     }
 
     func playSpatialBeep(event: FeedbackEventSpatialBeep) {
-        audioQueue.async {
+        audioQueue.async { [weak self] in
+            guard let self else { return }
+            if self.toneEngineReady, let format = self.toneFormat,
+               let buffer = Self.synthesizeWarmHarmonicBuffer(
+                   format: format,
+                   freqHz: Double(event.pitchHz),
+                   durationMs: Int(event.durationMs),
+                   doublePulse: event.doublePulse,
+                   gain: Double(event.gain)
+               ) {
+                if !self.toneEngine.isRunning {
+                    try? self.toneEngine.start()
+                }
+                let forwardDist = max(0.25, Double(-event.worldPosition.z))
+                let pan = Float(atan2(Double(event.worldPosition.x), forwardDist) / (.pi * 0.5))
+                self.tonePlayer.pan = max(-0.85, min(0.85, pan))
+                self.tonePlayer.scheduleBuffer(buffer, at: nil, options: .interrupts, completionHandler: nil)
+                if !self.tonePlayer.isPlaying {
+                    self.tonePlayer.play()
+                }
+                return
+            }
             let systemSound: SystemSoundID = (event.risk == .critical) ? 1052 : 1057
             AudioServicesPlaySystemSound(systemSound)
         }
@@ -65,7 +91,7 @@ final class IOSAudioHapticAdapter: NSObject, IosPlatformFeedbackListener, IosPer
             let utterance = AVSpeechUtterance(string: event.text)
             utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
                 ?? AVSpeechSynthesisVoice(language: "en-US")
-            utterance.rate = 0.53
+            utterance.rate = 0.55
             utterance.volume = 1.0
             self.speechSynthesizer.speak(utterance)
         }
@@ -116,6 +142,75 @@ final class IOSAudioHapticAdapter: NSObject, IosPlatformFeedbackListener, IosPer
             options: [.duckOthers, .mixWithOthers]
         )
         try? AVAudioSession.sharedInstance().setActive(true)
+    }
+
+    private func configureToneEngine() {
+        guard let format = toneFormat else { return }
+        toneEngine.attach(tonePlayer)
+        toneEngine.connect(tonePlayer, to: toneEngine.mainMixerNode, format: format)
+        do {
+            try toneEngine.start()
+            toneEngineReady = true
+        } catch {
+            toneEngineReady = false
+        }
+    }
+
+    private static func synthesizeWarmHarmonicBuffer(
+        format: AVAudioFormat,
+        freqHz: Double,
+        durationMs: Int,
+        doublePulse: Bool,
+        gain: Double
+    ) -> AVAudioPCMBuffer? {
+        let sr = format.sampleRate
+        let count = max(64, Int((sr * Double(durationMs)) / 1000.0))
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)),
+              let channel = buffer.floatChannelData?[0] else {
+            return nil
+        }
+        buffer.frameLength = AVAudioFrameCount(count)
+        let attack = max(1, Int(sr * 0.008))
+        let release = max(1, Int(sr * 0.010))
+        let amp = Float(max(0.05, min(1.0, gain)) * 0.68)
+        var phase = 0.0
+
+        for i in 0..<count {
+            let norm = Double(i) / Double(count)
+            let localProgress: Double
+            let localCount: Int
+            let localIdx: Int
+            let freqMul: Double
+
+            if !doublePulse {
+                localProgress = norm
+                localCount = count
+                localIdx = i
+                freqMul = 1.0
+            } else if norm < 0.44 {
+                localCount = max(1, Int(Double(count) * 0.44))
+                localIdx = i
+                localProgress = Double(i) / Double(localCount)
+                freqMul = 1.0
+            } else if norm < 0.56 {
+                channel[i] = 0
+                continue
+            } else {
+                let startIdx = Int(Double(count) * 0.56)
+                localCount = max(1, count - startIdx)
+                localIdx = max(0, i - startIdx)
+                localProgress = Double(localIdx) / Double(localCount)
+                freqMul = 1.035
+            }
+
+            phase += (2.0 * .pi * freqHz * freqMul) / sr
+            let att = (localIdx < attack) ? (Double(localIdx) / Double(attack)) : 1.0
+            let rel = (localIdx > localCount - release) ? (Double(localCount - localIdx) / Double(release)) : 1.0
+            let env = max(0.0, min(1.0, att * rel * exp(-2.4 * localProgress)))
+            let wave = (sin(phase) + 0.26 * sin(2.0 * phase) + 0.09 * sin(3.0 * phase)) / 1.35
+            channel[i] = Float(wave * env) * amp
+        }
+        return buffer
     }
 
     private func configureCoreHaptics() {

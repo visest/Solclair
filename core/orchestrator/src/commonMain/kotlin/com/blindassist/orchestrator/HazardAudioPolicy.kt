@@ -9,19 +9,89 @@ import com.blindassist.contracts.Hazard
 import com.blindassist.contracts.RiskLevel
 import com.blindassist.contracts.SemanticClass
 import com.blindassist.contracts.SensorFrame
+import com.blindassist.contracts.TrackingHealth
+import com.blindassist.contracts.formatTerseDistanceZh
 import com.blindassist.geometry.SpatialMath
-import kotlin.math.roundToInt
 
-/** Track the distance at the last spoken warning so small steps accumulate toward an approach. */
+/**
+ * Coordinates concise telegraph-style hazard voice prompts (3–6 chars) and 4-tier distance-quantized
+ * mid-band spatial radar tones (440 / 587 / 784 / 1046 Hz with hysteresis and stationary silence).
+ */
 internal class HazardAudioPolicy(private val arbiter: FeedbackArbiter) {
+    internal data class RadarToneTier(
+        val tier: Int,
+        val pitchHz: Int,
+        val cadenceNs: Long,
+        val durationMs: Int,
+        val doublePulse: Boolean,
+    )
+
     private data class HazardAudioRecord(
         val risk: RiskLevel,
-        val distanceM: Float,
+        val spokenDistanceM: Float,
+        val beepDistanceM: Float,
+        val pitchTier: Int,
         val lastVoiceNs: Long,
         val lastBeepNs: Long,
-        var lastSeenNs: Long = lastVoiceNs,
+        var lastSeenNs: Long = maxOf(lastVoiceNs, lastBeepNs),
         var missing: Boolean = false,
     )
+
+    companion object {
+        private val TIER_1_FAR = RadarToneTier(1, pitchHz = 440, cadenceNs = 1_100_000_000L, durationMs = 95, doublePulse = false)
+        private val TIER_2_MID = RadarToneTier(2, pitchHz = 587, cadenceNs = 750_000_000L, durationMs = 100, doublePulse = false)
+        private val TIER_3_NEAR = RadarToneTier(3, pitchHz = 784, cadenceNs = 420_000_000L, durationMs = 110, doublePulse = false)
+        private val TIER_4_CONTACT = RadarToneTier(4, pitchHz = 1046, cadenceNs = 220_000_000L, durationMs = 150, doublePulse = true)
+
+        private fun tierByIndex(index: Int): RadarToneTier = when (index.coerceIn(1, 4)) {
+            4 -> TIER_4_CONTACT
+            3 -> TIER_3_NEAR
+            2 -> TIER_2_MID
+            else -> TIER_1_FAR
+        }
+
+        /**
+         * Maps clearance distance to a 4-step musical pitch tier (A4 -> D5 -> G5 -> C6) with a 0.12 m
+         * retreat deadband so ToF/stereo depth noise never causes siren-like pitch wobble when standing still.
+         */
+        internal fun resolveToneTier(distanceM: Float, risk: RiskLevel, previousTier: Int?): RadarToneTier {
+            val minTier = if (risk == RiskLevel.CRITICAL) 3 else 1
+            val raw = when {
+                distanceM < 0.80f -> 4
+                distanceM < 1.40f -> 3
+                distanceM < 2.20f -> 2
+                else -> 1
+            }.coerceAtLeast(minTier)
+
+            if (previousTier == null || raw >= previousTier) {
+                return tierByIndex(raw)
+            }
+            val held = when {
+                previousTier >= 4 && distanceM <= 0.92f -> 4
+                previousTier >= 3 && distanceM <= 1.52f -> 3
+                previousTier >= 2 && distanceM <= 2.32f -> 2
+                else -> raw
+            }.coerceAtLeast(minTier)
+            return tierByIndex(held)
+        }
+
+        internal fun terseHazardNounZh(hazard: Hazard): String {
+            val raw = hazard.label?.trim().orEmpty()
+            return when {
+                raw.contains("迎面") -> "来人"
+                raw.contains("行人") -> "行人"
+                raw.contains("电瓶") || raw.contains("电动") -> "电瓶车"
+                raw.contains("警示") || raw.contains("围挡") || raw.contains("施工") -> "围挡"
+                raw.contains("防撞") || raw.contains("路桩") -> "路桩"
+                raw.contains("楼梯") || hazard.semantic == SemanticClass.STAIRWAY -> "台阶"
+                raw.isNotEmpty() && raw.length <= 4 -> raw
+                raw.isNotEmpty() -> raw.take(3)
+                hazard.semantic == SemanticClass.HUMAN -> "行人"
+                hazard.semantic == SemanticClass.OBSTACLE_GENERIC || hazard.semantic == SemanticClass.UNKNOWN -> "障碍"
+                else -> hazard.semantic.displayNameZh.take(3)
+            }
+        }
+    }
 
     private val hazardAudioRecords = mutableMapOf<String, HazardAudioRecord>()
     private var lastCrowdWarnVoiceNs: Long = Long.MIN_VALUE
@@ -61,7 +131,7 @@ internal class HazardAudioPolicy(private val arbiter: FeedbackArbiter) {
         val hazard = hazards.firstOrNull() ?: return null
         if (hazard.risk == RiskLevel.LOW) return null
         if (hazard.risk == RiskLevel.UNKNOWN) {
-            val text = hazard.label ?: "空间定位受限，请谨慎行进"
+            val text = if (frame.health == TrackingHealth.LOST) "定位丢失" else "未扫描"
             arbiter.submit(
                 FeedbackEvent.VoiceAnnouncement(
                     "voice_unknown", FeedbackPriority.HIGH, frame.stamp, text, cooldownKey = "tracking_unknown",
@@ -71,8 +141,10 @@ internal class HazardAudioPolicy(private val arbiter: FeedbackArbiter) {
         }
 
         val previous = hazardAudioRecords[hazard.id]
+        val toneTier = resolveToneTier(hazard.distanceM, hazard.risk, previous?.pitchTier)
         // Leave one micrometre of tolerance for subtraction at the threshold in Float metres.
-        val closer = (previous?.distanceM ?: hazard.distanceM) - hazard.distanceM + 0.000001f
+        val voiceCloser = (previous?.spokenDistanceM ?: hazard.distanceM) - hazard.distanceM + 0.000001f
+        val beepCloser = (previous?.beepDistanceM ?: hazard.distanceM) - hazard.distanceM + 0.000001f
         val critical = hazard.risk == RiskLevel.CRITICAL
         val quiet = profile == AcousticProfile.QUIET_EDGE_ONLY
         val nearbyHumans = hazards.filter { it.semantic == SemanticClass.HUMAN && it.distanceM <= 3.6f }
@@ -83,21 +155,19 @@ internal class HazardAudioPolicy(private val arbiter: FeedbackArbiter) {
         val beep: Boolean
         val speak: Boolean
         if (critical) {
-            val urgent = previous == null || closer >= 0.18f
-            val stationary = closer < 0.12f && (hazard.ttcSec ?: Float.POSITIVE_INFINITY) > 2.5f
-            val beepInterval = if (quiet && stationary) 1_800_000_000L else 450_000_000L
+            val urgent = previous == null || voiceCloser >= 0.18f
+            val stationary = voiceCloser < 0.12f && (hazard.ttcSec ?: Float.POSITIVE_INFINITY) > 2.5f
+            val beepInterval = if (quiet && stationary) 1_800_000_000L else toneTier.cadenceNs
             val voiceInterval = if (quiet && stationary) 6_500_000_000L else 2_800_000_000L
-            // Prevent a fast oncoming pedestrian (~1.1-1.5 m/s -> >0.22 m per 200 ms frame) from cutting off
-            // its own CRITICAL TTS sentence 4-5 times per second while spatial beeps & haptics track closure.
+            // Keep brief utterance completion guard (~1.15 s for terse 5-6 char callouts) while spatial beeps accelerate.
             val sameHumanStillSpeaking = hazard.semantic == SemanticClass.HUMAN &&
                 previous != null &&
                 previous.lastVoiceNs > 0L &&
-                now - previous.lastVoiceNs in 0 until 1_650_000_000L
-            // Prevent back-to-back CRITICAL voice stutter when two crowd walkers swap primary rank within 1.2 s
+                now - previous.lastVoiceNs in 0 until 1_150_000_000L
             val switchedCriticalPeer = lastCriticalId != null &&
                 lastCriticalId != hazard.id &&
                 lastAnyCriticalVoiceNs != Long.MIN_VALUE &&
-                now - lastAnyCriticalVoiceNs in 0 until 1_200_000_000L &&
+                now - lastAnyCriticalVoiceNs in 0 until 1_000_000_000L &&
                 hazard.distanceM >= 0.55f
             beep = urgent || now - previous.lastBeepNs >= beepInterval
             speak = !sameHumanStillSpeaking && !switchedCriticalPeer &&
@@ -108,29 +178,43 @@ internal class HazardAudioPolicy(private val arbiter: FeedbackArbiter) {
             speak = lastCrowdWarnVoiceNs == Long.MIN_VALUE || now - lastCrowdWarnVoiceNs >= crowdCooldownNs
         } else {
             val interval = if (quiet) 18_000_000_000L else 8_000_000_000L
-            beep = previous == null && frame.controllerMode == ControllerMode.NONE
-            speak = previous == null || closer >= 0.35f || now - previous.lastVoiceNs >= interval
+            val warnApproaching = previous != null &&
+                (beepCloser >= 0.14f || (hazard.ttcSec ?: Float.POSITIVE_INFINITY) <= 2.4f) &&
+                now - previous.lastBeepNs >= toneTier.cadenceNs
+            beep = frame.controllerMode == ControllerMode.NONE && (previous == null || warnApproaching)
+            speak = previous == null || voiceCloser >= 0.35f || now - previous.lastVoiceNs >= interval
         }
         if (!beep && !speak) return null
 
-        // Each admitted approach or escalation must survive the arbiter's per-event deduplication.
         val key = "${hazard.risk}_${hazard.id}_$now"
         val priority = if (critical) FeedbackPriority.CRITICAL else FeedbackPriority.HIGH
         if (beep) {
             arbiter.submit(
                 FeedbackEvent.SpatialBeep(
-                    "beep_$key", priority, frame.stamp, hazard.worldPosition, hazard.distanceM, hazard.risk,
+                    id = "beep_$key",
+                    priority = priority,
+                    stamp = frame.stamp,
+                    worldPosition = hazard.worldPosition,
+                    distanceM = hazard.distanceM,
+                    risk = hazard.risk,
+                    pitchHz = toneTier.pitchHz,
+                    durationMs = toneTier.durationMs,
+                    doublePulse = toneTier.doublePulse,
                 ),
             )
         }
         if (!speak) {
             val deferredVoiceNs = previous?.lastVoiceNs
                 ?: if (critical && lastAnyCriticalVoiceNs != Long.MIN_VALUE) lastAnyCriticalVoiceNs else 0L
+            val heldSpokenDist = if (critical) hazard.distanceM else (previous?.spokenDistanceM ?: hazard.distanceM)
             hazardAudioRecords[hazard.id] = HazardAudioRecord(
                 risk = hazard.risk,
-                distanceM = hazard.distanceM,
+                spokenDistanceM = heldSpokenDist,
+                beepDistanceM = if (beep) hazard.distanceM else (previous?.beepDistanceM ?: hazard.distanceM),
+                pitchTier = toneTier.tier,
                 lastVoiceNs = deferredVoiceNs,
                 lastBeepNs = if (beep) now else previous?.lastBeepNs ?: 0L,
+                lastSeenNs = now,
             )
             return null
         }
@@ -138,10 +222,10 @@ internal class HazardAudioPolicy(private val arbiter: FeedbackArbiter) {
             lastCrowdWarnVoiceNs = now
             buildCrowdCorridorPromptZh(nearbyHumans)
         } else {
-            val dir = SpatialMath.describeDirectionZh(hazard.azimuthDeg)
-            val distance = "${(hazard.distanceM * 10f).roundToInt() / 10f}米"
-            val name = hazard.label ?: hazard.semantic.displayNameZh
-            if (critical) "注意，$dir$distance，$name" else "$dir$distance，$name"
+            val dir = SpatialMath.describeTerseDirectionZh(hazard.azimuthDeg)
+            val distance = formatTerseDistanceZh(hazard.distanceM)
+            val noun = terseHazardNounZh(hazard)
+            "$dir$distance，$noun"
         }
         arbiter.submit(
             FeedbackEvent.VoiceAnnouncement("voice_${hazard.id}", priority, frame.stamp, text, cooldownKey = key),
@@ -151,7 +235,13 @@ internal class HazardAudioPolicy(private val arbiter: FeedbackArbiter) {
             lastAnyCriticalVoiceNs = now
         }
         hazardAudioRecords[hazard.id] = HazardAudioRecord(
-            hazard.risk, hazard.distanceM, now, if (beep) now else previous?.lastBeepNs ?: 0L,
+            risk = hazard.risk,
+            spokenDistanceM = hazard.distanceM,
+            beepDistanceM = if (beep) hazard.distanceM else (previous?.beepDistanceM ?: hazard.distanceM),
+            pitchTier = toneTier.tier,
+            lastVoiceNs = now,
+            lastBeepNs = if (beep) now else previous?.lastBeepNs ?: 0L,
+            lastSeenNs = now,
         )
         return text
     }
@@ -160,9 +250,9 @@ internal class HazardAudioPolicy(private val arbiter: FeedbackArbiter) {
         val leftMin = humans.filter { it.azimuthDeg < -8f }.minOfOrNull { it.distanceM } ?: 4.5f
         val rightMin = humans.filter { it.azimuthDeg > 8f }.minOfOrNull { it.distanceM } ?: 4.5f
         return when {
-            rightMin >= leftMin + 0.45f -> "前方人群穿行，建议靠右缓行"
-            leftMin >= rightMin + 0.45f -> "前方人群穿行，建议靠左缓行"
-            else -> "前方人群密集，请减速缓行"
+            rightMin >= leftMin + 0.45f -> "人多，靠右"
+            leftMin >= rightMin + 0.45f -> "人多，靠左"
+            else -> "人多，慢行"
         }
     }
 }

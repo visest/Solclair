@@ -80,9 +80,9 @@ final class IOSNavigationAdapter: NSObject, CLLocationManagerDelegate {
         let gen = sessionGeneration
         currentDestination = destination
         let steps: [(String, ManeuverType, Int, (Int) -> String)] = [
-            ("学院路辅路", .turnRight, 34, { rem in "\(rem)米后路口右转进入中关村南大街" }),
-            ("中关村南大街", .crosswalk, 24, { rem in "\(rem)米后通过斑马线人行横道" }),
-            ("地铁无障碍通道", .straight, 14, { rem in "沿盲道直行\(rem)米到达\(destination)" })
+            ("学院路辅路", .turnRight, 34, { rem in "\(rem)米右转" }),
+            ("中关村南大街", .crosswalk, 24, { rem in "\(rem)米斑马线" }),
+            ("地铁无障碍通道", .straight, 14, { rem in "直行\(rem)米" })
         ]
         var idx = 0
         var rem = steps[0].2
@@ -101,7 +101,7 @@ final class IOSNavigationAdapter: NSObject, CLLocationManagerDelegate {
                 remainingTotalM: Int32((arrived ? 0 : rem) + future),
                 gpsAccuracyM: KotlinFloat(value: Float(5.0)),
                 companionUrl: "iPad 本机直航 / 模拟高德回放",
-                instructionText: arrived ? "已到达终点\(destination)" : cur.3(rem)
+                instructionText: arrived ? "已到达" : cur.3(rem)
             )
             self.onTelemetry?(telemetry)
             if arrived {
@@ -204,7 +204,7 @@ final class IOSNavigationAdapter: NSObject, CLLocationManagerDelegate {
                     remainingTotalM: 0,
                     gpsAccuracyM: KotlinFloat(value: acc),
                     companionUrl: "iPad CoreLocation",
-                    instructionText: "卫星信号弱，暂停路线引导"
+                    instructionText: "信号弱，暂停"
                 )
             )
             return

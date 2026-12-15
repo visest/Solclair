@@ -187,7 +187,26 @@ sealed interface FeedbackEvent {
         val worldPosition: Vec3,
         val distanceM: Float,
         val risk: RiskLevel,
-    ) : FeedbackEvent
+        val pitchHz: Int = defaultPitchForDistance(distanceM, risk),
+        val durationMs: Int = if (distanceM < 0.80f) 150 else 105,
+        val doublePulse: Boolean = distanceM < 0.80f,
+        val gain: Float = 1.0f,
+    ) : FeedbackEvent {
+        init {
+            require(pitchHz in 220..1200) { "pitchHz out of safe 220..1200 Hz band: $pitchHz" }
+            require(durationMs in 30..600) { "durationMs out of 30..600 ms: $durationMs" }
+            require(gain in 0f..1f) { "gain out of 0..1: $gain" }
+        }
+
+        companion object {
+            fun defaultPitchForDistance(distanceM: Float, risk: RiskLevel): Int = when {
+                distanceM < 0.80f -> 1046 // C6
+                distanceM < 1.40f || risk == RiskLevel.CRITICAL -> 784 // G5
+                distanceM < 2.20f -> 587 // D5
+                else -> 440 // A4
+            }
+        }
+    }
 
     data class VoiceAnnouncement(
         override val id: String,
@@ -215,7 +234,7 @@ enum class NavigationConnectionState(val labelZh: String) {
     COMPANION_READY("手机伴侣已连接"),
     AMAP_ROUTING("高德步行导航中"),
     SIMULATED_ROUTING("模拟步行路线中"),
-    GPS_WEAK_PAUSED("卫星信号弱，已挂起"),
+    GPS_WEAK_PAUSED("信号弱，暂停"),
 }
 
 data class NavigationTelemetry(

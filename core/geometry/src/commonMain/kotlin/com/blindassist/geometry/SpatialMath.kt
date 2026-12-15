@@ -243,7 +243,7 @@ object SpatialMath {
     }
 
     /**
-     * Human-friendly Chinese clock/sector phrasing for blind guidance.
+     * Human-friendly Chinese clock/sector phrasing for blind guidance UI cards.
      */
     fun describeDirectionZh(azimuthDeg: Float): String = when {
         abs(azimuthDeg) <= 18f -> "正前方"
@@ -251,5 +251,16 @@ object SpatialMath {
         azimuthDeg < -18f && azimuthDeg >= -60f -> "左前方"
         azimuthDeg > 60f -> "右侧"
         else -> "左侧"
+    }
+
+    /**
+     * Ultra-terse 1-2 syllable sector prefix for walking TTS callouts (< 0.8 s total utterance).
+     */
+    fun describeTerseDirectionZh(azimuthDeg: Float): String = when {
+        abs(azimuthDeg) <= 18f -> "前"
+        azimuthDeg > 18f && azimuthDeg <= 60f -> "右前"
+        azimuthDeg < -18f && azimuthDeg >= -60f -> "左前"
+        azimuthDeg > 60f -> "右"
+        else -> "左"
     }
 }

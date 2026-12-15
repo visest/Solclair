@@ -40,9 +40,9 @@ internal class NavigationPrompts {
         telemetry.instructionText?.takeIf { it.isNotBlank() }?.let { return it }
         val maneuver = telemetry.maneuver.labelZh
         return when (bucket) {
-            Bucket.ARRIVED -> maneuver
-            Bucket.NOW -> "现在$maneuver"
-            else -> "前方${distance}米，$maneuver"
+            Bucket.ARRIVED -> "已到达"
+            Bucket.NOW -> maneuver
+            else -> "${distance}米$maneuver"
         }
     }
 }

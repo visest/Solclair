@@ -76,7 +76,7 @@ final class IOSVisionLocalBackend: NSObject, IosPlatformAsyncRecognitionBackend 
                         requestId: request.requestId,
                         stamp: request.stamp,
                         task: .textOcr,
-                        summaryText: "未检测到清晰文字，请靠近并对准标签",
+                        summaryText: "无文字，靠近",
                         confidence: 0.0,
                         backendId: "ios-vision-ocr",
                         isError: true
@@ -88,7 +88,7 @@ final class IOSVisionLocalBackend: NSObject, IosPlatformAsyncRecognitionBackend 
                         requestId: request.requestId,
                         stamp: request.stamp,
                         task: .textOcr,
-                        summaryText: "朗读文字：\(joined)",
+                        summaryText: joined,
                         confidence: 0.94,
                         backendId: "ios-vision-ocr",
                         isError: false
@@ -134,31 +134,18 @@ final class IOSVisionLocalBackend: NSObject, IosPlatformAsyncRecognitionBackend 
 
         let matchedLabels: [String] = (classifyReq.results ?? [])
             .filter { $0.confidence >= 0.25 }
-            .compactMap { obs in
-                Self.translateVisionIdentifierZh(obs.identifier).map { zh in
-                    "\(zh)(\(Int((obs.confidence * 100).rounded()))%)"
-                }
-            }
+            .compactMap { Self.translateVisionIdentifierZh($0.identifier) }
 
-        var uniqueZh: [String] = []
-        for item in matchedLabels {
-            let base = item.components(separatedBy: "(").first ?? item
-            if !uniqueZh.contains(where: { $0.hasPrefix(base) }) {
-                uniqueZh.append(item)
-            }
-            if uniqueZh.count >= 2 { break }
-        }
-        let topVisionLabel = uniqueZh.isEmpty ? nil : uniqueZh.joined(separator: " / ")
-
+        let topVisionLabel = matchedLabels.first
         let resolved: String
-        if let hint, !hint.isEmpty, let topVisionLabel {
-            resolved = "\(hint) · 2D特征：\(topVisionLabel)"
+        if let hint, !hint.isEmpty, let topVisionLabel, !hint.contains(topVisionLabel) && !topVisionLabel.contains(hint) {
+            resolved = "\(hint)，\(topVisionLabel)"
         } else if let topVisionLabel {
             resolved = topVisionLabel
         } else if let hint, !hint.isEmpty {
             resolved = hint
         } else {
-            resolved = "前方目标物体"
+            resolved = "前方物体"
         }
 
         handler.onResult(
@@ -166,7 +153,7 @@ final class IOSVisionLocalBackend: NSObject, IosPlatformAsyncRecognitionBackend 
                 requestId: request.requestId,
                 stamp: request.stamp,
                 task: .objectIdentify,
-                summaryText: "识别物体：\(resolved)",
+                summaryText: resolved,
                 confidence: 0.88,
                 backendId: "ios-vision-classify",
                 isError: false
@@ -305,8 +292,8 @@ final class IOSCloudVLMBackend: NSObject, IosPlatformAsyncRecognitionBackend {
         }
 
         let prompt = (request.task == .textOcr)
-            ? "你是视障读字助手，请直接输出图片中的文字，不要多余解释。"
-            : "你是视障识物助手，请用不超过18个汉字简明描述主体物品名称与关键外观特征。"
+            ? "你是视障读字助手，请直接准确输出图片中的文字，禁止添加前缀与解释。"
+            : "你是视障识物助手，请仅用2到6个汉字直接输出主体物品简称，禁止客套、句子与标点解释。"
 
         let base64 = pngData.base64EncodedString()
         let body: [String: Any] = [
@@ -357,13 +344,12 @@ final class IOSCloudVLMBackend: NSObject, IosPlatformAsyncRecognitionBackend {
                 return
             }
 
-            let prefix = (request.task == .textOcr) ? "云端读字：" : "云端识物："
             handler.onResult(
                 result: RecognitionResult(
                     requestId: request.requestId,
                     stamp: request.stamp,
                     task: request.task,
-                    summaryText: "\(prefix)\(content)",
+                    summaryText: content,
                     confidence: 0.95,
                     backendId: "ios-cloud-vlm",
                     isError: false

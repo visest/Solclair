@@ -73,9 +73,9 @@ object VisualFrameProcessor {
         val crispRatio = crispPairs.toFloat() / pairs.coerceAtLeast(1)
         val isBlurry = sharpness < 4.5f && (sharpness < 1.6f || crispRatio < 0.008f)
         val issue = when {
-            ratio > 0.40f -> "画面反光严重，请调整角度"
-            mean < 22f -> "画面过暗，请增加照明后重试"
-            isBlurry -> "画面模糊，请靠近并保持稳定后重试"
+            ratio > 0.40f -> "反光，偏转"
+            mean < 22f -> "过暗，补光"
+            isBlurry -> "模糊，靠近"
             else -> null
         }
         return ImageQualityReport(mean, ratio, sharpness, issue == null, issue)

@@ -21,9 +21,7 @@ class Visual2DSignRecognitionBackend(override val priority: Int = 58) : Recognit
             requestId = request.requestId,
             stamp = request.stamp,
             task = request.task,
-            summaryText = if (top != null) {
-                "识别标识：${top.category.displayNameZh}，${top.category.defaultAnnouncementZh}。"
-            } else "未识别到明确标识",
+            summaryText = top?.formatAnnouncementZh() ?: "无标识",
             confidence = top?.confidence ?: 0f,
             backendId = backendId,
             isError = top == null,

@@ -127,9 +127,9 @@ class OpenAiCompatibleCloudVlmBackend(
                 val base64Png = ImageFrameBitmapConverter.toPngBase64(cropped)
                 val prompt = when (request.task) {
                     RecognitionTask.TEXT_OCR ->
-                        "你是视障辅助读屏助手。请直接准确提取图片中的全部可见文字，不要添加多余解释；若无清晰文字请回复“未识别到清晰文字”。"
+                        "你是视障读字助手。请直接准确输出图片中的全部可见文字，禁止添加前缀与解释；若无清晰文字回复“无文字”。"
                     else ->
-                        "你是视障辅助识物助手。请用不超过18个汉字简明描述手指指向区域的主体物品名称与关键特征（如颜色或用途）。"
+                        "你是视障识物助手。请仅用2到6个汉字直接输出主体物品简称，禁止客套、句子与标点解释。"
                 }
 
                 val payload = JSONObject().apply {
@@ -192,12 +192,11 @@ class OpenAiCompatibleCloudVlmBackend(
                     if (content.isEmpty()) {
                         throw IllegalStateException("Empty VLM response")
                     }
-                    val prefix = if (request.task == RecognitionTask.TEXT_OCR) "云端读字：" else "云端识物："
                     RecognitionResult(
                         requestId = request.requestId,
                         stamp = request.stamp,
                         task = request.task,
-                        summaryText = "$prefix$content",
+                        summaryText = content,
                         confidence = 0.95f,
                         backendId = backendId,
                         isError = false,

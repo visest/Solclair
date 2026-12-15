@@ -104,6 +104,7 @@ class DepthSpaceProjectorTest {
         val dist = assertNotNull(enriched.single().estimatedDistanceM)
         // Radial distance from (0, 1.6, 0) to off-axis lamp at Z = 5.20 m is ~5.4-5.7 m
         assertTrue(dist in 5.15f..5.85f, "Unexpected radial distance: $dist")
-        assertTrue(enriched.single().formatAnnouncementZh().startsWith("前方5."))
+        val prompt = enriched.single().formatAnnouncementZh()
+        assertTrue(prompt == "红灯停，5米" || prompt == "红灯停，6米", "Unexpected terse prompt: $prompt")
     }
 }

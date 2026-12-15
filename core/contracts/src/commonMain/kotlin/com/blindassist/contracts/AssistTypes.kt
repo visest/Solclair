@@ -1,5 +1,13 @@
 package com.blindassist.contracts
 
+import kotlin.math.roundToInt
+
+fun formatTerseDistanceZh(distanceM: Float): String = when {
+    !distanceM.isFinite() || distanceM < 0.75f -> "半米"
+    distanceM < 1.50f -> "1米"
+    else -> "${distanceM.roundToInt()}米"
+}
+
 enum class DisplayViewerMode(val displayNameZh: String) {
     TESTER_TRANSLUCENT("测试者半透明副屏"),
     LOW_VISION_CONTOUR("弱视无干扰轮廓态"),
@@ -17,14 +25,14 @@ enum class VisualSignCategory(
     val defaultAnnouncementZh: String,
     val isTrafficSignal: Boolean = false,
 ) {
-    TRAFFIC_LIGHT_RED("红灯信号", "前方红灯，请停步等待", isTrafficSignal = true),
-    TRAFFIC_LIGHT_GREEN("绿灯信号", "绿灯亮，确认左右安全后通行", isTrafficSignal = true),
-    TRAFFIC_LIGHT_YELLOW("黄灯信号", "黄灯闪烁，请勿抢行", isTrafficSignal = true),
-    ZEBRA_CROSSING("斑马线人行横道", "前方斑马线人行横道"),
-    SIGN_EMERGENCY_EXIT("安全出口标识", "前方安全出口标识"),
-    SIGN_ACCESSIBLE("无障碍通道标识", "无障碍设施通道"),
-    SIGN_NO_ENTRY("禁止通行标识", "前方禁止通行标识"),
-    SIGN_CAUTION_HAZARD("施工或注意安全警示", "前方施工注意安全警示"),
+    TRAFFIC_LIGHT_RED("红灯信号", "红灯停", isTrafficSignal = true),
+    TRAFFIC_LIGHT_GREEN("绿灯信号", "绿灯行", isTrafficSignal = true),
+    TRAFFIC_LIGHT_YELLOW("黄灯信号", "黄灯等", isTrafficSignal = true),
+    ZEBRA_CROSSING("斑马线人行横道", "斑马线"),
+    SIGN_EMERGENCY_EXIT("安全出口标识", "安全出口"),
+    SIGN_ACCESSIBLE("无障碍通道标识", "无障碍通道"),
+    SIGN_NO_ENTRY("禁止通行标识", "禁行"),
+    SIGN_CAUTION_HAZARD("施工或注意安全警示", "小心施工"),
 }
 
 data class Salient2DDetection(
@@ -38,16 +46,16 @@ data class Salient2DDetection(
     fun formatAnnouncementZh(): String {
         val d = estimatedDistanceM?.takeIf { it.isFinite() && it in 0.4f..18.0f }
             ?: return category.defaultAnnouncementZh
-        val distText = "${((d * 10f).toInt()) / 10f}米"
+        val distText = formatTerseDistanceZh(d)
         return when (category) {
-            VisualSignCategory.TRAFFIC_LIGHT_RED -> "前方${distText}红灯，请停步等待"
-            VisualSignCategory.TRAFFIC_LIGHT_GREEN -> "前方${distText}绿灯亮，确认左右安全后通行"
-            VisualSignCategory.TRAFFIC_LIGHT_YELLOW -> "前方${distText}黄灯闪烁，请勿抢行"
-            VisualSignCategory.ZEBRA_CROSSING -> "前方${distText}斑马线人行横道"
-            VisualSignCategory.SIGN_EMERGENCY_EXIT -> "前方${distText}安全出口标识"
-            VisualSignCategory.SIGN_ACCESSIBLE -> "前方${distText}无障碍设施通道"
-            VisualSignCategory.SIGN_NO_ENTRY -> "前方${distText}禁止通行标识"
-            VisualSignCategory.SIGN_CAUTION_HAZARD -> "前方${distText}施工注意安全警示"
+            VisualSignCategory.TRAFFIC_LIGHT_RED -> "红灯停，$distText"
+            VisualSignCategory.TRAFFIC_LIGHT_GREEN -> "绿灯，$distText"
+            VisualSignCategory.TRAFFIC_LIGHT_YELLOW -> "黄灯，$distText"
+            VisualSignCategory.ZEBRA_CROSSING -> "斑马线，$distText"
+            VisualSignCategory.SIGN_EMERGENCY_EXIT -> "安全出口，$distText"
+            VisualSignCategory.SIGN_ACCESSIBLE -> "无障碍，$distText"
+            VisualSignCategory.SIGN_NO_ENTRY -> "禁行，$distText"
+            VisualSignCategory.SIGN_CAUTION_HAZARD -> "施工，$distText"
         }
     }
 }

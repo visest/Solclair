@@ -29,7 +29,7 @@ class DefaultRecognitionRouter(
             if (!quality.isUsable) {
                 return RecognitionResult(
                     request.requestId, request.stamp, request.task,
-                    summaryText = quality.issueMessageZh ?: "画面不清晰，请靠近重试",
+                    summaryText = quality.issueMessageZh ?: "模糊，靠近",
                     confidence = 0f,
                     backendId = "quality-gate",
                     isError = true,
@@ -55,7 +55,7 @@ class DefaultRecognitionRouter(
                 requestId = request.requestId,
                 stamp = request.stamp,
                 task = request.task,
-                summaryText = "识别超时，请保持稳定重试",
+                summaryText = "识别超时",
                 confidence = 0f,
                 backendId = backend.backendId,
                 isError = true,
@@ -66,7 +66,7 @@ class DefaultRecognitionRouter(
             requestId = request.requestId,
             stamp = request.stamp,
             task = request.task,
-            summaryText = "当前未启用可用的识别引擎",
+            summaryText = "无可用识别",
             confidence = 0f,
             backendId = "none",
             isError = true,

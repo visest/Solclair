@@ -191,7 +191,7 @@ class DefaultRecognitionRouterTest {
             val result = router.infer(request)
             assertEquals("quality-gate", result.backendId)
             assertTrue(result.isError)
-            assertTrue(result.summaryText.contains("请"))
+            assertTrue(result.summaryText.isNotBlank() && result.summaryText.length <= 6, result.summaryText)
             assertEquals(0f, result.confidence)
             assertEquals(stamp, result.stamp)
         }
