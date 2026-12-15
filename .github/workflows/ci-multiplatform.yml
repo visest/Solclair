@@ -86,6 +86,20 @@ jobs:
                      CODE_SIGNING_ALLOWED=NO \
                      build
 
+      - name: Package Unsigned .ipa for Direct Windows Sideloading (Sideloadly / AltStore)
+        run: |
+          rm -rf iosApp/DerivedData/Payload iosApp/DerivedData/BlindAssistPad-unsigned.ipa
+          mkdir -p iosApp/DerivedData/Payload
+          cp -R iosApp/DerivedData/Build/Products/Debug-iphoneos/BlindAssistPad.app iosApp/DerivedData/Payload/
+          chmod +x iosApp/DerivedData/Payload/BlindAssistPad.app/BlindAssistPad
+          (cd iosApp/DerivedData && ditto -c -k --sequesterRsrc --keepParent Payload BlindAssistPad-unsigned.ipa)
+
+      - name: Upload Unsigned iPadOS .ipa (Ready for Sideloadly / AltStore on Windows)
+        uses: actions/upload-artifact@v4
+        with:
+          name: BlindAssistPad-ipados-unsigned-ipa
+          path: iosApp/DerivedData/BlindAssistPad-unsigned.ipa
+
       - name: Upload iPadOS Build Artifacts & Generated Xcode Project
         uses: actions/upload-artifact@v4
         with:

@@ -1,86 +1,95 @@
-# Spatial Blind & Multi-Tier Low-Vision Assist System (PICO MR + iPadOS KMP)
+# Solclair — 跨平台 MR 导盲与多层级弱视视觉增强系统 (PICO + iPadOS KMP)
+
+**[简体中文](#中文说明) | [独立的中文文档 (README.zh-CN.md)](README.zh-CN.md) | [English](#english-documentation) | [iPadOS 编译与安装指南](iosApp/README.md)**
+
+---
+
+<a id="中文说明"></a>
+
+## 中文说明
+
+**Solclair** 是一个基于 **Kotlin Multiplatform (KMP)** 构建的开源、模块化**混合现实（MR）导盲与多层级弱视视觉增强系统**。通过单一纯 Kotlin 共享业务核心（`11` 个跨平台模块），同时驱动 **PICO Spatial SDK 6.3（`DefaultStage` 混合现实实景透视态）** 与 **iPadOS 17+（`SwiftUI + ARKit + LiDAR + Apple Vision`）** 双端应用。
+
+### 核心能力概览
+1. **行进间三维避障、原始 Z-Depth 深度点云聚类与多模态引导**
+   - 纯 KMP 针孔毫米级 Z-Depth 三维反投影与连通域障碍物/行人聚类（`DepthSpaceProjector`，打通 iPad Pro `ARFrame.sceneDepth` LiDAR 与 PICO 深度流，零预置空间网格依赖），结合跨帧相对速度 **`CPA` / `TTC` 人群碰撞过滤**（自动抑制同向渐远与侧道安全擦肩行人误警，仅对迎面碰撞行人提前预警）及定位丢失 Fail-Closed 保护。
+   - **4 档中频泛音 3D 雷达提示音 + 3–6 字极简电报体 TTS**：在安全中频段（`440 / 587 / 784 / 1046 Hz` 四度音阶）随距离靠近逐档升调并加快脉冲节拍（`< 0.8 m` 双短音，含 `0.12 m` 迟滞防抖、停步自动消音与 TTS 播报期 `-9 dB` 压低避让）；行进语音统一精简至 `3–6` 字（`< 0.8 s`，如 `"红灯停，5米"`、`"前1米，来人"`、`"人多，靠右"`），同时支持双/单手柄空间方位震动编码。
+2. **三轨制弱视 MR 视觉增强与三态 UI**
+   - **三轨增强**：① 真实空间网格三维边缘线框叠加（路径 B）；② 平面标识框定与防眩晕**局部 `3×3` Sobel 电子放大视窗**；③ 极重度弱视 **`5×3` 微光感知区块矩阵**（`3 Hz` 安全慢脉冲，严禁 `10–25 Hz` 光敏频段）及 17 字节 `0xA5` 外接 LED 导盲眼镜协议。
+   - **三态界面**：**态 1（测试者半透明副屏）** -> **态 2（弱视无干扰轮廓态，自动收起全部副屏）** -> **态 3（重度弱视 `88%` 压暗高亮态，压暗实景眩光背景、实心自发光高亮前景障碍）**。
+3. **双模指向识物与离线/云端中文 OCR 朗读**
+   - 支持手柄射线、裸手食指 `400 ms` 驻留+捏合、iPad 屏幕点选；前置防幻觉画质门控（拦截反光/过暗/模糊）；内置 100% 离线中文 OCR（ML Kit / Apple Vision）与离线 2D 神经网络日常物体识别，可选接入 OpenAI 兼容多模态云端 VLM（无网自动回退本地，读字模式完整保留原文）。
+4. **实时 2D 红绿灯/公共标识米制测距识别 + Blender Cycles 真实街景验证 + 手机高德步行伴侣**
+   - `< 1 ms` 实时检测红/黄/绿灯、横/纵向斑马线、安全出口、无障碍、禁行与施工警示并融合深度图测距（`MAE ≈ 0.10–0.12 m`），针对药房绿十字、餐饮招牌、机动车双红刹车灯、积水倒影与行人衣物专项抗干扰硬化；内置 **Blender 5.0.1 Cycles** 物理光追真实街景视频与毫米级 `.depth` 传感器流；支持局域网手机浏览器高德步行导航伴侣（`:8765`）。
+
+### 快速编译与 iOS 云端打包指南
+- **PICO Spatial APK 与单元测试（Windows / macOS / Linux，JDK 21）**：
+  ```bash
+  ./gradlew jvmTest testDebugUnitTest assembleDebug
+  ```
+- **iOS / iPadOS（`BlindAssistPad`）如何编译与安装到真机 iPad**：
+  1. **云端自动编译（无需 Mac 电脑）**：仓库已配置 [.github/workflows/ci-multiplatform.yml](.github/workflows/ci-multiplatform.yml)。每次推送到 `main` 分支（或在 GitHub 仓库顶部点击 **Actions -> Multiplatform CI (PICO Spatial + iPadOS KMP) -> Run workflow**），GitHub 云端 `macos-15` 服务器会自动编译 KMP iOS 静态框架与 Xcode 工程，产出未签名安装包 **`BlindAssistPad-ipados-unsigned-ipa`**。
+  2. **在 Windows 上签名刷入 iPad**：从 GitHub Actions 运行页面的 **Artifacts** 下载 `BlindAssistPad-ipados-unsigned-ipa`（解压得到 `BlindAssistPad-unsigned.ipa`），在 Windows 上使用 **Sideloadly**（配合普通免费 Apple ID 与 USB 数据线）即可一键重签名并安装到真机 iPad。
+  3. **在 Mac 上本地编译**：若有 Mac 电脑，直接按 [iosApp/README.md](iosApp/README.md) 执行 `xcodegen generate` 后用 Xcode 打开连接 iPad 运行即可。
+
+---
+
+<a id="english-documentation"></a>
+
+## English Documentation
 
 An open-source, modular **Mixed-Reality Blind Guidance & Low-Vision Visual Enhancement System** built on **Kotlin Multiplatform (KMP)**, targeting **PICO Spatial SDK 6.3 (`DefaultStage` Mixed Reality)** and **iPadOS 17+ (`SwiftUI + ARKit + Apple Vision`)** from a single shared pure-Kotlin domain core.
 
-## Core Capabilities
+### Core Capabilities
 
 1. **Walking Obstacle Perception, Raw Z-Depth 3D Clustering & Multi-Modal Guidance**
-   - 3D swept-body clearance, azimuth (`SpatialMath`), **pure-KMP 3D pinhole Z-Depth back-projection & connected-component obstacle/pedestrian clustering (`DepthSpaceProjector`, zero pre-baked mesh dependency, wired to live `ARFrame.sceneDepth` LiDAR on iPadOS and `.depth` streams on PICO)**, relative-velocity **Closest-Point-of-Approach (`CPA`) / `TTC` dynamic crowd filtering** (suppressing false alarms on receding same-direction and safe lateral passersby while promoting collision-course oncoming walkers early to `CRITICAL`), and Fail-Closed `UNKNOWN` on tracking loss.
+   - 3D swept-body clearance, azimuth (`SpatialMath`), **pure-KMP 3D pinhole Z-Depth back-projection & connected-component obstacle/pedestrian clustering (`DepthSpaceProjector`, zero pre-baked mesh dependency, wired to live `ARFrame.sceneDepth` LiDAR on iPadOS and `.depth` streams on PICO)**, relative-velocity **Closest-Point-of-Approach (`CPA`) / `TTC` dynamic crowd filtering**, and Fail-Closed `UNKNOWN` on tracking loss.
    - **3D Positional 4-Tier Harmonic Radar Audio & Terse Telegraph TTS**: PICO `ObjectAudioComponent` (`DistanceAttenuationMode.INVERSE_SQUARED`) + iOS `AVAudioEngine` stereo-panned warm marimba harmonic cues quantized across 4 safe mid-band musical tiers (`440 / 587 / 784 / 1046 Hz` with `0.12 m` hysteresis, `< 0.8 m` double-pip cadence, stationary silence, and `-9 dB` TTS ducking) + 3–6 character telegraph-style Chinese TTS (`< 0.8 s` walking callouts, while preserving full verbatim OCR readout).
    - **Directional Controller Haptics (`HapticPulsePlanner`)**: Dual-controller left/right/both spatial vibration pulses (`LocalHandControllerHaptic` on PICO; `CoreHaptics` on iPad) + single-controller cane-friendly cadence encoding with anti-desensitization duty cycle.
 
 2. **Three-Track Low-Vision MR Visual Enhancement**
    - **Track 1 — True 3D Surface & Obstacle Contours (Path B)**: Real-world spatial mesh wireframes (`MeshResource.loadFromMeshAnchor` + `PolygonFillMode.LINE` on PICO; `ARMeshAnchor` / `ARPlaneAnchor` on iPad) with automatic floor/ceiling filtering and instant hide-all on tracking loss.
-   - **Track 2 — Planar Target Framing & Anti-Nausea Localized Electronic Magnifier**: High-contrast 3D borders around flat visual targets (exit signs, screens, medicine labels) + localized **3×3 Sobel edge-enhanced viewport** (`VisualFrameProcessor.renderEdgeEnhancedMagnifier`, strictly localized to prevent vestibular motion sickness).
-   - **Track 3 — Ultra-Low-Vision `5×3` Light-Perception Block Matrix & External LED Array Port**: Dedicated optional mode for users with only faint light perception who cannot resolve thin contours. Maps hazards into 5 horizontal azimuth sectors × 3 vertical elevation bands (`Overhead`, `Torso`, `Ground/Drop-off`) with zero light bleed on safe sectors, steady luminance on `WARN`, and **safe `3 Hz` slow pulsing** on `CRITICAL` (strictly avoiding `10–25 Hz` photosensitive strobe frequencies). Synchronously drives both on-screen blocks and a 17-byte `0xA5` binary protocol via `PeripheralLightArrayPort` for future BLE/USB-Serial external LED array visors.
+   - **Track 2 — Planar Target Framing & Anti-Nausea Localized Electronic Magnifier**: High-contrast 3D borders around flat visual targets + localized **3×3 Sobel edge-enhanced viewport** (`VisualFrameProcessor.renderEdgeEnhancedMagnifier`).
+   - **Track 3 — Ultra-Low-Vision `5×3` Light-Perception Block Matrix & External LED Array Port**: Maps hazards into 5 horizontal azimuth sectors × 3 vertical elevation bands with zero light bleed on safe sectors, steady luminance on `WARN`, and **safe `3 Hz` slow pulsing** on `CRITICAL` (never `10–25 Hz`), driving both on-screen blocks and a 17-byte `0xA5` binary protocol (`PeripheralLightArrayPort`).
 
 3. **Dual-Mode Pointing Object Identification & Offline/Cloud Chinese OCR**
-   - Seamless switching between **6DoF Controller Ray** (`Trigger` = instant identify, `Grip` = instant OCR), **Bare-Hand Finger Tracking** (400 ms dwell lock + thumb-index pinch = OCR), and **iPad Touch Ray** (`TOUCH_RAY`).
-   - **Anti-Hallucination Image Quality Gate (`VisualFrameProcessor.assessQuality`)**: Rejects over-exposed glare, dark, or motion-blurred crops with actionable voice guidance before invoking AI/OCR.
-   - **100% Offline Bundled OCR + Optional Cloud VLM Fallback**: Bundled Google ML Kit Chinese OCR (`com.google.mlkit:text-recognition-chinese`) on PICO/Android and Apple `Vision` (`VNRecognizeTextRequest` `zh-Hans`/`en-US`) on iPadOS, plus pluggable OpenAI-compatible Multimodal Cloud VLM (`HYBRID_CLOUD` mode, uploading only cropped ROIs and automatically falling back to offline engines when unconfigured or offline).
+   - Supports **6DoF Controller Ray**, **Bare-Hand Finger Tracking** (`400 ms` dwell + pinch OCR), and **iPad Touch Ray** (`TOUCH_RAY`), gated by `VisualFrameProcessor.assessQuality`.
+   - **100% Offline Bundled OCR + Optional Cloud VLM Fallback**: Bundled Google ML Kit Chinese OCR on PICO/Android and Apple `Vision` on iPadOS, plus optional OpenAI-compatible Multimodal Cloud VLM (`HYBRID_CLOUD`, uploading only cropped ROIs).
 
 4. **Real-Time 2D Traffic-Light, Sign & Metric Distance Recognition + Blender Cycles Photorealistic Verification**
-   - Pure-KMP `Salient2DSceneAnalyzer` (`< 1 ms` per `480×360` RGBA frame, hardened against pharmacy green LED crosses, cluttered restaurant signage, hanging lanterns, vehicle brake taillights, wet-road specular reflections, tree canopies, and pedestrian clothing) + `DepthSpaceProjector.enrichDetectionsWithDistance` measuring live 3D metric distance to every detected traffic light, crosswalk, caution board, and exit sign (`MAE ≈ 0.10–0.12 m`).
-   - Bundled 100% offline 2D neural object classification on both platforms (`MlKitOffline2DObjectBackend` via `com.google.mlkit:image-labeling` MobileNet on PICO/Android; `VNClassifyImageRequest` with Chinese semantic mapping on iPadOS) identifying everyday 2D objects (chairs, desks/tables, vehicles/cars, bicycles, doors, stairs, screens, bottles/cups) with zero network or GMS dependency.
-   - Eight bundled `.mp4` test videos — highlighted by **Blender 5.0.1 (`bpy`) Cycles path-traced real-street-photo scenes paired with raw noisy `80×60` millimeter Z-Depth streams** (`scene7_blender_photoreal_street.{mp4,depth}` & `scene8_blender_photoreal_crowd.{mp4,depth}`, running with `meshSnapshot = null` so 100% of 3D obstacles, moving pedestrians, and sign distances are computed live from sensor data) alongside `scene1`–`scene6` on both PICO (`RenderedVideoSceneSensorInput`) and iPadOS (`IOSRenderedVideoSceneAdapter`).
+   - Pure-KMP `Salient2DSceneAnalyzer` (`< 1 ms` per `480×360` RGBA frame) + `DepthSpaceProjector.enrichDetectionsWithDistance` measuring live 3D metric distance (`MAE ≈ 0.10–0.12 m`) to traffic lights, crosswalks, caution boards, and exit signs, hardened against urban commercial clutter, brake taillights, and wet-road glare.
+   - Bundled offline 2D neural object classification (`MlKitOffline2DObjectBackend` MobileNet on PICO/Android; `VNClassifyImageRequest` on iPadOS) + 8 bundled test streams including **Blender 5.0.1 (`bpy`) Cycles** photorealistic street & crowd `.mp4` + noisy millimeter `.depth` sensor streams.
 
-5. **Translucent Passthrough-First 3-State UI & Severe Low-Vision 88% Dark Isolation**
-   - **State 1 (`TESTER_TRANSLUCENT`)**: Frosted translucent bottom AR-HUD + detachable right 3-tab testing sub-panel (true-color RGB + 2D sign/ROI overlay vs 3×3 Sobel magnifier, AMap companion pairing, 3D video switcher).
-   - **State 2 (`LOW_VISION_CONTOUR`)**: Automatically collapses all side testing panels so 90%+ of the field remains unobstructed for 3D obstacle contours and floating target callout cards.
-   - **State 3 (`SEVERE_DARK_ISOLATION`)**: Collapses side panels and darkens the background by `88%` (`70%–96%` adjustable `BackgroundDimmerDome` / dark camera curtain) to eliminate bright wall/window glare while rendering foreground obstacles as solid self-luminous high-contrast volumes with pure-white rims.
+5. **Translucent Passthrough-First 3-State UI & Scheme A Phone Companion Navigation (AMap)**
+   - **State 1 (`TESTER_TRANSLUCENT`)**, **State 2 (`LOW_VISION_CONTOUR`)**, and **State 3 (`SEVERE_DARK_ISOLATION` 88% background dimming)**.
+   - Zero-install LAN mobile browser companion (`http://<headset-ip>:8765`, `AmapCompanionNavigationGateway`) + iPadOS `IOSNavigationAdapter` (AMap / OSRM / Apple MapKit + simulated walking replay).
 
-6. **Scheme A Phone Companion Walking Navigation (AMap / 高德开放平台) & Acoustic Anti-Clutter Policy**
-   - Zero-install LAN mobile browser companion (`http://<headset-ip>:8765`, `AmapCompanionNavigationGateway`) + iPadOS `IOSNavigationAdapter` supporting AMap Web Service POI/Walking Direction (`WGS-84 -> GCJ-02` alignment), automatic OSRM / Apple MapKit zero-key fallback, and 1-tap indoor simulated walking replay.
-   - **Strict Acoustic Hygiene (`QUIET_EDGE_ONLY`)**: Unchanged traffic signals announce once per state transition, while stationary obstacles suppress repeats for extended quiet intervals (`>= 18 s` on `WARN`, `>= 6.5 s` on stationary `CRITICAL`); `WARN` radar beeps mute automatically when controller haptics are active or while TTS speech is playing; macro-navigation speaks only at discrete `Start / 30m / 10m / Arrived` milestones and suspends when GPS accuracy degrades (`> 22m`).
-
-## Architecture & Strict Module Isolation
+### Architecture & Module Isolation
 
 ```text
-├── core/
-│   ├── contracts/      # KMP (commonMain): Spatial types, LightPerceptionGrid, 6 module ports, PeripheralLightArrayPort, NavigationPort
-│   ├── geometry/       # KMP (commonMain): Right-handed 3D math + Sobel magnifier, ROI crop & image quality gate
-│   └── orchestrator/   # KMP (commonMain): Dual-loop coordinator (Fast Safety Loop + Slow Single-Flight Semantic Loop)
-├── feature/            # 6 Decoupled KMP Business Modules (ZERO cross-feature dependencies, ZERO platform imports)
-│   ├── input/          # Velocity estimation, worldEpoch reset, stale-mesh downgrade
-│   ├── obstacle/       # Swept-body clearance, TTC, Fail-Closed UNKNOWN on tracking loss
-│   ├── enhancement/    # 3D mesh/box/planar DrawCommands + independent 5x3 LightPerceptionGrid planner
-│   ├── pointing/       # Ray-AABB hit, bare-hand 400ms dwell vs instant controller/touch trigger
-│   ├── recognition/    # Quality-gated, privacy-aware priority router with automatic cloud->offline fallback
-│   └── feedback/       # CRITICAL audio preemption, cooldown dedup, directional HapticPulsePlanner
+├── core/               # KMP (commonMain): contracts, geometry (3D math, Z-depth clustering, 2D signs), orchestrator
+├── feature/            # 6 Decoupled KMP Business Modules (input, obstacle, enhancement, pointing, recognition, feedback)
 ├── shared/ios-kit/     # Exports static BlindAssistShared.framework (IosAssistFacade) for iPadOS
 ├── testing/fakes/      # Deterministic SimulatedRoomSensorInput & synthetic frame fixtures
-├── adapter/
-│   ├── pico/           # PICO Spatial SDK 6.3 sensing, Path B mesh wireframe renderer, 3D ObjectAudio, 17-byte LED telemetry
-│   └── ai-android/     # Offline ML Kit Chinese OCR, offline spatial-color object classifier, optional Cloud VLM
+├── adapter/            # PICO Spatial SDK 6.3 (:adapter:pico) & Offline AI / AMap / Blender streams (:adapter:ai-android)
 ├── app/                # PICO Full Space DefaultStage(Mixed) SpatialUI frontend
-└── iosApp/             # iPadOS 17+ SwiftUI + ARKit + Apple Vision + CoreHaptics application (XcodeGen)
+└── iosApp/             # iPadOS 17+ SwiftUI + ARKit (LiDAR) + Apple Vision + CoreHaptics application (XcodeGen)
 ```
 
-## Privacy & Open-Source Security
+### Build & Verification
 
-- **Zero Tracked Secrets or Personal Paths**: `local.properties`, `.pico-env.json`, `secrets.properties`, `.env*`, and IDE/agent local files are git-ignored.
-- **Optional Cloud VLM Configuration**:
-  - Copy [secrets.properties.example](secrets.properties.example) to app-private storage (`files/secrets.properties`) on PICO or configure via the in-app **Cloud VLM Settings** sheet on iPadOS.
-  - Without any API key, all obstacle perception, 3D/Sobel/Light-Block enhancements, and offline Chinese OCR work out of the box.
-
-## Build & Verification
-
-### PICO Spatial APK & KMP Unit Tests (Windows / macOS / Linux, JDK 21)
 ```bash
+# PICO Spatial APK & KMP Unit Tests (JDK 21)
 ./gradlew jvmTest testDebugUnitTest assembleDebug
-```
 
-### Run on PICO Emulator (`6.3.1+`) or PICO 4 Ultra Headset
-```bash
+# Run on PICO Emulator (6.3.1+) or PICO 4 Ultra Headset
 pico-cli emulator start --avd PicoSpatial_AVD
-pico-cli emulator config set background livingroom_day
 pico-cli app install app/build/outputs/apk/debug/app-debug.apk --device emulator-5554
 pico-cli app launch com.example.picospatialstarter.p2026a1b2 --device emulator-5554
 ```
 
-### iPadOS Build (`BlindAssistPad`)
-See [iosApp/README.md](iosApp/README.md) for local macOS XcodeGen instructions or automated Windows-to-iPad builds via [.github/workflows/ci-multiplatform.yml](.github/workflows/ci-multiplatform.yml).
+For **iPadOS (`BlindAssistPad`)** cloud `.ipa` builds on GitHub Actions and Windows sideloading / macOS Xcode instructions, see [iosApp/README.md](iosApp/README.md).
 
-## License
+### License
 
 Licensed under the [MIT License](LICENSE).
