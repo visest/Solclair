@@ -32,7 +32,25 @@ data class Salient2DDetection(
     val roi: Roi,
     val confidence: Float,
     val stamp: Stamp,
-)
+    /** Optional metric distance in meters measured from [DepthFrame] or calibrated ground-plane geometry. */
+    val estimatedDistanceM: Float? = null,
+) {
+    fun formatAnnouncementZh(): String {
+        val d = estimatedDistanceM?.takeIf { it.isFinite() && it in 0.4f..18.0f }
+            ?: return category.defaultAnnouncementZh
+        val distText = "${((d * 10f).toInt()) / 10f}米"
+        return when (category) {
+            VisualSignCategory.TRAFFIC_LIGHT_RED -> "前方${distText}红灯，请停步等待"
+            VisualSignCategory.TRAFFIC_LIGHT_GREEN -> "前方${distText}绿灯亮，确认左右安全后通行"
+            VisualSignCategory.TRAFFIC_LIGHT_YELLOW -> "前方${distText}黄灯闪烁，请勿抢行"
+            VisualSignCategory.ZEBRA_CROSSING -> "前方${distText}斑马线人行横道"
+            VisualSignCategory.SIGN_EMERGENCY_EXIT -> "前方${distText}安全出口标识"
+            VisualSignCategory.SIGN_ACCESSIBLE -> "前方${distText}无障碍设施通道"
+            VisualSignCategory.SIGN_NO_ENTRY -> "前方${distText}禁止通行标识"
+            VisualSignCategory.SIGN_CAUTION_HAZARD -> "前方${distText}施工注意安全警示"
+        }
+    }
+}
 
 enum class PointingSource(val displayNameZh: String) {
     NONE("无"), BARE_HAND("裸手追踪"), CONTROLLER("手柄射线"), TOUCH_RAY("屏幕点选"),

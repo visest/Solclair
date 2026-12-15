@@ -4,6 +4,7 @@ import com.blindassist.contracts.AcousticProfile
 import com.blindassist.contracts.CapturedImageFrame
 import com.blindassist.contracts.ContrastPreset
 import com.blindassist.contracts.ControllerMode
+import com.blindassist.contracts.DepthFrame
 import com.blindassist.contracts.DisplayViewerMode
 import com.blindassist.contracts.DrawCommand
 import com.blindassist.contracts.EnhancementConfig
@@ -23,6 +24,7 @@ import com.blindassist.contracts.PeripheralLightArrayPort
 import com.blindassist.contracts.PointingLocatorEngine
 import com.blindassist.contracts.PointingSource
 import com.blindassist.contracts.PointingTarget
+import com.blindassist.contracts.Pose
 import com.blindassist.contracts.PrivacyPolicy
 import com.blindassist.contracts.RecognitionMode
 import com.blindassist.contracts.RecognitionResult
@@ -38,6 +40,7 @@ import com.blindassist.contracts.Stamp
 import com.blindassist.contracts.TrackingHealth
 import com.blindassist.contracts.VisualSignCategory
 import com.blindassist.feature.feedback.HapticPulsePlanner
+import com.blindassist.geometry.DepthSpaceProjector
 import com.blindassist.geometry.Salient2DSceneAnalyzer
 import com.blindassist.geometry.VisualFrameProcessor
 import kotlin.time.TimeSource
@@ -459,7 +462,7 @@ class BlindAssistOrchestrator(
                 triggerRecognition(scope, frame, pointing, image)
             }
         }
-        if (image != null) scanSigns(scope, image, frame.stamp)
+        if (image != null) scanSigns(scope, image, frame.stamp, frame.depthFrame, frame.headPose)
         if (showViewport) updateViewport(scope, image, pointing, config)
     }
 
@@ -671,12 +674,21 @@ class BlindAssistOrchestrator(
         lastSignSeenNs = 0L
     }
 
-    private fun scanSigns(scope: CoroutineScope, image: CapturedImageFrame, stamp: Stamp) {
+    private fun scanSigns(
+        scope: CoroutineScope,
+        image: CapturedImageFrame,
+        stamp: Stamp,
+        depthFrame: DepthFrame?,
+        headPose: Pose,
+    ) {
         val last = lastSalientScanNs
         if (salientScanJob?.isActive == true || last != null && stamp.timeNs - last in 0 until 350_000_000L) return
         lastSalientScanNs = stamp.timeNs
         salientScanJob = scope.launch {
-            val detections = withContext(imageDispatcher) { Salient2DSceneAnalyzer.detectAll(image) }
+            val detections = withContext(imageDispatcher) {
+                val raw = Salient2DSceneAnalyzer.detectAll(image)
+                DepthSpaceProjector.enrichDetectionsWithDistance(raw, depthFrame, headPose)
+            }
             if (!isActive || stamp.worldEpoch != currentWorldEpoch) return@launch
             _uiState.update { it.copy(salient2DDetections = detections) }
             if (detections.any { it.category == lastAnnouncedSignCategory }) {
@@ -684,20 +696,22 @@ class BlindAssistOrchestrator(
             } else if (stamp.timeNs - lastSignSeenNs > 4_500_000_000L) {
                 lastAnnouncedSignCategory = null
             }
-            val top = detections.firstOrNull { it.confidence >= 0.70f }?.category ?: return@launch
+            val topDet = detections.firstOrNull { it.confidence >= 0.70f } ?: return@launch
+            val top = topDet.category
             if (top == lastAnnouncedSignCategory) return@launch
             if (!uiState.value.audioEnabled) return@launch
             val priority = if (top.isTrafficSignal || top == VisualSignCategory.SIGN_NO_ENTRY) {
                 FeedbackPriority.HIGH
             } else FeedbackPriority.NORMAL
             val key = "sign_${top.name}"
+            val spokenPrompt = topDet.formatAnnouncementZh()
             val accepted = feedbackArbiter.submitVoice(
-                FeedbackEvent.VoiceAnnouncement(key, priority, stamp, top.defaultAnnouncementZh, cooldownKey = key),
+                FeedbackEvent.VoiceAnnouncement(key, priority, stamp, spokenPrompt, cooldownKey = key),
             )
             if (accepted) {
                 lastAnnouncedSignCategory = top
                 lastSignSeenNs = stamp.timeNs
-                _uiState.update { it.copy(lastAnnouncement = top.defaultAnnouncementZh) }
+                _uiState.update { it.copy(lastAnnouncement = spokenPrompt) }
             }
         }
     }

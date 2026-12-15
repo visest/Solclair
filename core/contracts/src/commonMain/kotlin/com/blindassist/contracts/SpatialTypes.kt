@@ -164,7 +164,25 @@ data class DepthFrame(
     val height: Int,
     val minRangeM: Float,
     val maxRangeM: Float,
-)
+    /**
+     * Optional row-major unsigned 16-bit depth samples in millimeters (`0` = invalid / sky / specular dropout).
+     * Pure Kotlin [ShortArray] (`sample.toInt() and 0xFFFF`); length must equal `width * height` when non-null.
+     */
+    val depthMillimeters: ShortArray? = null,
+    val hfovDeg: Float = 66f,
+    val vfovDeg: Float = 52f,
+) {
+    init {
+        if (depthMillimeters != null) {
+            require(width > 0 && height > 0 && depthMillimeters.size == width * height) {
+                "Expected depthMillimeters size ${width * height}, got ${depthMillimeters.size}"
+            }
+        }
+    }
+
+    override fun toString(): String =
+        "DepthFrame(stamp=$stamp, ${width}x$height, range=${minRangeM}..${maxRangeM}m, samples=${depthMillimeters != null})"
+}
 
 data class PlatformCapabilities(
     val platformName: String,

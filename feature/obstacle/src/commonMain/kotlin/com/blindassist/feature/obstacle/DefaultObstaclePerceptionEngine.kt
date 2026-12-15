@@ -9,8 +9,10 @@ import com.blindassist.contracts.SensorFrame
 import com.blindassist.contracts.TrackedObject
 import com.blindassist.contracts.TrackingHealth
 import com.blindassist.contracts.Vec3
+import com.blindassist.geometry.DepthSpaceProjector
 import com.blindassist.geometry.SpatialMath
 import kotlin.math.abs
+import kotlin.math.hypot
 
 /**
  * Pure-Kotlin real-time obstacle & dynamic crowd perception engine.
@@ -38,16 +40,29 @@ class DefaultObstaclePerceptionEngine(
         val sampleCount: Int,
     )
 
+    private data class PersistentDepthTrack(
+        val id: String,
+        val center: Vec3,
+        val size: Vec3,
+        val semantic: SemanticClass,
+        val lastSeenNs: Long,
+        val hits: Int,
+    )
+
     private var trackedEpoch: Long = Long.MIN_VALUE
+    private var nextDepthTrackSeq: Long = 1L
     private val motionByBoxId = LinkedHashMap<String, TrackedMotion>()
+    private val depthTracks = ArrayList<PersistentDepthTrack>()
 
     override fun evaluate(
         frame: SensorFrame,
         semanticCache: List<TrackedObject>,
     ): List<Hazard> {
         val mesh = frame.meshSnapshot
-        if (frame.health == TrackingHealth.LOST || mesh == null) {
+        val depth = frame.depthFrame?.takeIf { it.depthMillimeters != null }
+        if (frame.health == TrackingHealth.LOST || (mesh == null && depth == null)) {
             motionByBoxId.clear()
+            depthTracks.clear()
             return listOf(
                 Hazard(
                     id = "tracking_unknown",
@@ -70,14 +85,28 @@ class DefaultObstaclePerceptionEngine(
 
         if (frame.stamp.worldEpoch != trackedEpoch) {
             motionByBoxId.clear()
+            depthTracks.clear()
             trackedEpoch = frame.stamp.worldEpoch
         }
         pruneStaleTracks(frame.stamp.timeNs)
 
+        val meshBoxes = mesh?.boxes.orEmpty()
+        val combinedBoxes = if (depth != null) {
+            val rawClusters = DepthSpaceProjector.extractObstaclesFromDepth(
+                depthFrame = depth,
+                headPose = frame.headPose,
+                maxClusterRangeM = maxDetectionRangeM + 0.35f,
+            )
+            val trackedDepthBoxes = associateDepthClusters(rawClusters, frame.stamp.timeNs)
+            mergeMeshAndDepthBoxes(meshBoxes, trackedDepthBoxes)
+        } else {
+            meshBoxes
+        }
+
         val travelDir = resolveTravelDirection(frame)
         val validSemantic = semanticCache.filter { it.stamp.worldEpoch == frame.stamp.worldEpoch }
 
-        return mesh.boxes
+        return combinedBoxes
             .asSequence()
             .filterNot { it.isPlanarSurfaceTarget }
             .filter { it.semantic != SemanticClass.FLOOR && it.semantic != SemanticClass.CEILING }
@@ -209,14 +238,114 @@ class DefaultObstaclePerceptionEngine(
     }
 
     private fun pruneStaleTracks(nowNs: Long) {
-        if (motionByBoxId.isEmpty()) return
-        val iter = motionByBoxId.entries.iterator()
-        while (iter.hasNext()) {
-            val entry = iter.next()
-            if (nowNs - entry.value.lastTimeNs > 1_500_000_000L) {
-                iter.remove()
+        if (motionByBoxId.isNotEmpty()) {
+            val iter = motionByBoxId.entries.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                if (nowNs - entry.value.lastTimeNs > 1_500_000_000L) {
+                    iter.remove()
+                }
             }
         }
+        if (depthTracks.isNotEmpty()) {
+            depthTracks.removeAll { nowNs - it.lastSeenNs > 900_000_000L }
+        }
+    }
+
+    /**
+     * Associates per-frame 3D depth clusters with persistent track IDs via horizontal nearest-neighbor
+     * gating + exponential box smoothing so moving pedestrians/vehicles extracted purely from raw depth
+     * obtain stable IDs, 3D relative velocity, and non-repeating voice/haptic guidance.
+     */
+    private fun associateDepthClusters(
+        clusters: List<MeshBoxSummary>,
+        nowNs: Long,
+    ): List<MeshBoxSummary> {
+        if (clusters.isEmpty()) return emptyList()
+        val matchedTrackIndices = HashSet<Int>()
+        val result = ArrayList<MeshBoxSummary>(clusters.size)
+
+        for (cluster in clusters) {
+            var bestIdx = -1
+            var bestDist = Float.POSITIVE_INFINITY
+            for (i in depthTracks.indices) {
+                if (i in matchedTrackIndices) continue
+                val trk = depthTracks[i]
+                val dtSec = ((nowNs - trk.lastSeenNs) / 1_000_000_000f).coerceIn(0.05f, 0.9f)
+                val gateM = (0.48f + 1.85f * dtSec).coerceAtMost(0.95f)
+                val dist = hypot(cluster.center.x - trk.center.x, cluster.center.z - trk.center.z)
+                if (dist <= gateM && dist < bestDist) {
+                    bestDist = dist
+                    bestIdx = i
+                }
+            }
+
+            if (bestIdx >= 0) {
+                matchedTrackIndices += bestIdx
+                val prev = depthTracks[bestIdx]
+                val smoothedCenter = Vec3(
+                    x = prev.center.x * 0.30f + cluster.center.x * 0.70f,
+                    y = prev.center.y * 0.35f + cluster.center.y * 0.65f,
+                    z = prev.center.z * 0.30f + cluster.center.z * 0.70f,
+                )
+                val smoothedSize = Vec3(
+                    x = prev.size.x * 0.45f + cluster.size.x * 0.55f,
+                    y = prev.size.y * 0.45f + cluster.size.y * 0.55f,
+                    z = prev.size.z * 0.45f + cluster.size.z * 0.55f,
+                )
+                val stableSemantic = if (prev.semantic == SemanticClass.HUMAN && cluster.size.y >= 0.90f) {
+                    SemanticClass.HUMAN
+                } else {
+                    cluster.semantic
+                }
+                val updated = PersistentDepthTrack(
+                    id = prev.id,
+                    center = smoothedCenter,
+                    size = smoothedSize,
+                    semantic = stableSemantic,
+                    lastSeenNs = nowNs,
+                    hits = (prev.hits + 1).coerceAtMost(64),
+                )
+                depthTracks[bestIdx] = updated
+                result += cluster.copy(
+                    id = updated.id,
+                    center = smoothedCenter,
+                    size = smoothedSize,
+                    semantic = stableSemantic,
+                    isDynamic = cluster.isDynamic || stableSemantic == SemanticClass.HUMAN,
+                )
+            } else {
+                val newId = "depth_trk_${nextDepthTrackSeq++}"
+                if (depthTracks.size >= 48) {
+                    depthTracks.removeAt(0)
+                }
+                depthTracks += PersistentDepthTrack(
+                    id = newId,
+                    center = cluster.center,
+                    size = cluster.size,
+                    semantic = cluster.semantic,
+                    lastSeenNs = nowNs,
+                    hits = 1,
+                )
+                result += cluster.copy(id = newId)
+            }
+        }
+        return result
+    }
+
+    private fun mergeMeshAndDepthBoxes(
+        meshBoxes: List<MeshBoxSummary>,
+        depthBoxes: List<MeshBoxSummary>,
+    ): List<MeshBoxSummary> {
+        if (meshBoxes.isEmpty()) return depthBoxes
+        if (depthBoxes.isEmpty()) return meshBoxes
+        val nonPlanarMesh = meshBoxes.filter { !it.isPlanarSurfaceTarget && it.semantic != SemanticClass.FLOOR && it.semantic != SemanticClass.CEILING }
+        val uniqueDepth = depthBoxes.filter { dBox ->
+            nonPlanarMesh.none { mBox ->
+                hypot(dBox.center.x - mBox.center.x, dBox.center.z - mBox.center.z) < 0.48f
+            }
+        }
+        return meshBoxes + uniqueDepth
     }
 
     private fun classifyPedestrianMotionLabel(

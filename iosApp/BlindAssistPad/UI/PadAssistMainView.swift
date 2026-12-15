@@ -225,7 +225,8 @@ struct PadAssistMainView: View {
                 return String(format: "紧急避障：%@ · %.1fm", h.label ?? h.semantic.displayNameZh, h.distanceM)
             }
             if let s = topSign {
-                return "\(s.category.displayNameZh) (\(Int((s.confidence * 100).rounded()))%)"
+                let dStr = s.estimatedDistanceM.map { String(format: " %.1fm", $0.floatValue) } ?? ""
+                return "\(s.category.displayNameZh)\(dStr) (\(Int((s.confidence * 100).rounded()))%)"
             }
             if let rec = vm.uiState?.lastRecognition, !rec.isError {
                 return "指向目标已锁定"
@@ -238,7 +239,7 @@ struct PadAssistMainView: View {
 
         let subtitle: String = {
             if hazard?.risk == .critical { return vm.uiState?.lastAnnouncement ?? "前方近身障碍，请立即停步" }
-            if let s = topSign { return s.category.defaultAnnouncementZh }
+            if let s = topSign { return s.formatAnnouncementZh() }
             if let rec = vm.uiState?.lastRecognition, !rec.isError { return rec.summaryText }
             return vm.uiState?.lastAnnouncement ?? "前方通行畅通"
         }()
@@ -319,7 +320,8 @@ struct PadAssistMainView: View {
                         .foregroundStyle(.red)
                         .lineLimit(1)
                 } else if let topSign {
-                    Text("2D标识 [\(topSign.category.displayNameZh) \(Int((topSign.confidence * 100).rounded()))%] · \(topSign.category.defaultAnnouncementZh)")
+                    let dStr = topSign.estimatedDistanceM.map { String(format: " %.1fm", $0.floatValue) } ?? ""
+                    Text("2D标识 [\(topSign.category.displayNameZh)\(dStr) \(Int((topSign.confidence * 100).rounded()))%] · \(topSign.formatAnnouncementZh())")
                         .font(.subheadline.bold())
                         .foregroundStyle(.yellow)
                         .lineLimit(1)
@@ -518,7 +520,10 @@ struct PadAssistMainView: View {
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.75))
             } else {
-                let text = detections.map { "\($0.category.displayNameZh)(\(Int(($0.confidence * 100).rounded()))%)" }.joined(separator: " | ")
+                let text = detections.map { d in
+                    let dStr = d.estimatedDistanceM.map { String(format: " %.1fm", $0.floatValue) } ?? ""
+                    return "\(d.category.displayNameZh)\(dStr)(\(Int((d.confidence * 100).rounded()))%)"
+                }.joined(separator: " | ")
                 Text("2D检出：\(text)")
                     .font(.caption.bold())
                     .foregroundStyle(.green)
@@ -732,7 +737,8 @@ private struct Salient2DBoundingBoxesOverlay: View {
                         RoundedRectangle(cornerRadius: 6)
                             .stroke(col, lineWidth: 3)
                             .frame(width: rect.width, height: rect.height)
-                        Text("\(det.category.displayNameZh) \(Int((det.confidence * 100).rounded()))%")
+                        let distTag = det.estimatedDistanceM.map { String(format: " %.1fm", $0.floatValue) } ?? ""
+                        Text("\(det.category.displayNameZh)\(distTag) \(Int((det.confidence * 100).rounded()))%")
                             .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(col)
                             .padding(.horizontal, 6)

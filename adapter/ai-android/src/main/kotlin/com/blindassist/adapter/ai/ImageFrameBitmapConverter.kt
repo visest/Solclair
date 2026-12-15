@@ -91,9 +91,12 @@ object ImageFrameBitmapConverter {
             )
             canvas.drawRoundRect(rect, 4f * scale, 4f * scale, strokePaint)
             val pct = (det.confidence * 100f).roundToInt()
-            val label = "${det.category.displayNameZh} $pct%"
+            val distSuffix = det.estimatedDistanceM?.takeIf { it.isFinite() && it > 0.3f }?.let {
+                " ${(it * 10f).roundToInt() / 10f}m"
+            }.orEmpty()
+            val label = "${det.category.displayNameZh}$distSuffix $pct%"
             val tagY = if (rect.top >= 18f * scale) rect.top - 3f * scale else (rect.bottom + 14f * scale).coerceAtMost(h - 4f)
-            drawTag(canvas, label, rect.left.coerceIn(2f, (w - 110f * scale).coerceAtLeast(2f)), tagY, Color.argb(225, 16, 18, 24), fillPaint, textPaint, scale, accent)
+            drawTag(canvas, label, rect.left.coerceIn(2f, (w - 135f * scale).coerceAtLeast(2f)), tagY, Color.argb(225, 16, 18, 24), fillPaint, textPaint, scale, accent)
         }
         return bitmap
     }

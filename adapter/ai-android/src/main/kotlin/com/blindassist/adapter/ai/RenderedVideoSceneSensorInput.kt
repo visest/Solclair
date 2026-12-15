@@ -5,8 +5,11 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.util.Log
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import com.blindassist.contracts.CapturedImageFrame
 import com.blindassist.contracts.ControllerMode
+import com.blindassist.contracts.DepthFrame
 import com.blindassist.contracts.FrameAccessDomain
 import com.blindassist.contracts.FrameRef
 import com.blindassist.contracts.MeshBoxSummary
@@ -14,6 +17,7 @@ import com.blindassist.contracts.MeshSnapshot
 import com.blindassist.contracts.PlatformCapabilities
 import com.blindassist.contracts.PointingSource
 import com.blindassist.contracts.Pose
+import com.blindassist.contracts.Quat
 import com.blindassist.contracts.Ray
 import com.blindassist.contracts.Roi
 import com.blindassist.contracts.SemanticClass
@@ -34,6 +38,7 @@ import kotlinx.coroutines.withContext
 enum class RenderedVideoScene(
     val assetPath: String,
     val titleZh: String,
+    val depthAssetPath: String? = null,
 ) {
     SCENE1_CROSSWALK_SIGNAL(
         assetPath = "test_videos/scene1_crosswalk_traffic_light.mp4",
@@ -59,6 +64,16 @@ enum class RenderedVideoScene(
         assetPath = "test_videos/scene6_dynamic_crowd_flow.mp4",
         titleZh = "3D动态6: 双向穿行人群避障与抗干扰",
     ),
+    SCENE7_BLENDER_STREET(
+        assetPath = "test_videos/scene7_blender_photoreal_street.mp4",
+        titleZh = "Blender实景7: 高干扰商业街路口与实测距离",
+        depthAssetPath = "test_videos/scene7_blender_photoreal_street.depth",
+    ),
+    SCENE8_BLENDER_CROWD(
+        assetPath = "test_videos/scene8_blender_photoreal_crowd.mp4",
+        titleZh = "Blender实景8: 真实人群穿行与深度点云避障",
+        depthAssetPath = "test_videos/scene8_blender_photoreal_crowd.depth",
+    ),
 }
 
 /**
@@ -78,8 +93,16 @@ class RenderedVideoSceneSensorInput(
         private const val TARGET_H = 360
     }
 
+    private data class RecordedDepthSample(
+        val headPose: Pose,
+        val width: Int,
+        val height: Int,
+        val millimeters: ShortArray,
+    )
+
     private val appContext = context.applicationContext
     private val decodedCache = HashMap<RenderedVideoScene, List<ByteArray>>()
+    private val depthCache = HashMap<RenderedVideoScene, List<RecordedDepthSample>>()
 
     @Volatile
     private var activeScene: RenderedVideoScene = initialScene
@@ -166,6 +189,8 @@ class RenderedVideoSceneSensorInput(
                 RenderedVideoScene.SCENE4_REAL_2D_OBJECTS -> 250L
                 RenderedVideoScene.SCENE5_DYNAMIC_DISTRACTORS,
                 RenderedVideoScene.SCENE6_DYNAMIC_CROWD,
+                RenderedVideoScene.SCENE7_BLENDER_STREET,
+                RenderedVideoScene.SCENE8_BLENDER_CROWD,
                 -> 200L
                 else -> frameIntervalMs
             }
@@ -192,7 +217,39 @@ class RenderedVideoSceneSensorInput(
                 )
             }
 
+            val depthSamples = if (scene.depthAssetPath != null) {
+                withContext(Dispatchers.IO) { getOrLoadDepthStream(scene) }
+            } else {
+                emptyList()
+            }
+            val depthRec = if (depthSamples.isNotEmpty()) {
+                depthSamples[currentIdx % depthSamples.size]
+            } else {
+                null
+            }
+            val depthFrame = depthRec?.let { rec ->
+                DepthFrame(
+                    stamp = stamp,
+                    width = rec.width,
+                    height = rec.height,
+                    minRangeM = 0.35f,
+                    maxRangeM = 11.5f,
+                    depthMillimeters = rec.millimeters,
+                    hfovDeg = 66.0f,
+                    vfovDeg = 51.85f,
+                )
+            }
             val boxes = buildSynchronized3DBoxes(scene, currentIdx)
+            val meshSnap = if (depthFrame != null && boxes.isEmpty()) {
+                null
+            } else {
+                MeshSnapshot(stamp = stamp, boxes = boxes)
+            }
+            val effectivePose = depthRec?.let {
+                // Keep horizontal origin centered on headset Stage while preserving true vertical bob & 3D IMU pitch/roll/yaw
+                Pose(Vec3(0f, it.headPose.position.y, 0f), it.headPose.rotation)
+            } ?: Pose(Vec3(0f, 1.60f, 0f))
+
             val pointReady = autoPointAtSign &&
                 (scene != RenderedVideoScene.SCENE3_INDOOR_SIGNS || currentFrames.isEmpty() || cursor >= currentFrames.size / 3)
             val ray = if (pointReady) buildScenePointingRay(scene) else null
@@ -200,8 +257,10 @@ class RenderedVideoSceneSensorInput(
             emit(
                 SensorFrame(
                     stamp = stamp,
-                    headPose = Pose(Vec3(0f, 1.60f, 0f)),
-                    meshSnapshot = MeshSnapshot(stamp = stamp, boxes = boxes),
+                    headPose = effectivePose,
+                    velocityHint = if (depthFrame != null) Vec3.ZERO else null,
+                    meshSnapshot = meshSnap,
+                    depthFrame = depthFrame,
                     pointingRay = ray,
                     pinchActive = pointReady && scene == RenderedVideoScene.SCENE3_INDOOR_SIGNS,
                     imageRef = captured?.let {
@@ -271,6 +330,52 @@ class RenderedVideoSceneSensorInput(
             decodedCache[scene] = frames
         }
         return frames
+    }
+
+    @Synchronized
+    private fun getOrLoadDepthStream(scene: RenderedVideoScene): List<RecordedDepthSample> {
+        depthCache[scene]?.let { return it }
+        val path = scene.depthAssetPath ?: return emptyList()
+        val out = ArrayList<RecordedDepthSample>()
+        try {
+            val bytes = appContext.assets.open(path).use { it.readBytes() }
+            if (bytes.size < 16) return emptyList()
+            val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            val magic = buf.int
+            val count = buf.int
+            val w = buf.int
+            val h = buf.int
+            if (magic != 0x42445031 || count <= 0 || w <= 0 || h <= 0) return emptyList()
+            val framePixels = w * h
+            val recordBytes = 28 + framePixels * 2
+            for (i in 0 until count) {
+                if (buf.remaining() < recordBytes) break
+                val hx = buf.float
+                val hy = buf.float
+                val hz = buf.float
+                val qx = buf.float
+                val qy = buf.float
+                val qz = buf.float
+                val qw = buf.float
+                val mm = ShortArray(framePixels)
+                for (p in 0 until framePixels) {
+                    mm[p] = buf.short
+                }
+                out += RecordedDepthSample(
+                    headPose = Pose(Vec3(hx, hy, hz), Quat(qx, qy, qz, qw)),
+                    width = w,
+                    height = h,
+                    millimeters = mm,
+                )
+            }
+            Log.i(TAG, "Loaded ${out.size} metric Z-depth frames (${w}x$h) from $path")
+        } catch (t: Throwable) {
+            Log.w(TAG, "Depth stream load error for $path: ${t.javaClass.simpleName}")
+        }
+        if (out.isNotEmpty()) {
+            depthCache[scene] = out
+        }
+        return out
     }
 
     private fun buildSynchronized3DBoxes(scene: RenderedVideoScene, frameIdx: Int): List<MeshBoxSummary> =
@@ -344,6 +449,11 @@ class RenderedVideoSceneSensorInput(
             }
             RenderedVideoScene.SCENE5_DYNAMIC_DISTRACTORS -> buildDynamicDistractorStreetBoxes(frameIdx)
             RenderedVideoScene.SCENE6_DYNAMIC_CROWD -> buildDynamicCrowdBoxes(frameIdx)
+            // Pure metric Z-depth + RGB scenes: ZERO hardcoded obstacle cheat boxes!
+            // All 3D obstacles, pedestrians, velocities, and distances are measured live from DepthFrame + RGB.
+            RenderedVideoScene.SCENE7_BLENDER_STREET,
+            RenderedVideoScene.SCENE8_BLENDER_CROWD,
+            -> emptyList()
         }
 
     private fun buildDynamicDistractorStreetBoxes(frameIdx: Int): List<MeshBoxSummary> {
@@ -449,5 +559,9 @@ class RenderedVideoSceneSensorInput(
             Ray(Vec3(0.1f, 1.35f, -0.2f), Vec3(1.08f, 1.03f, -3.35f))
         RenderedVideoScene.SCENE6_DYNAMIC_CROWD ->
             Ray(Vec3(0.0f, 1.35f, -0.2f), Vec3(0.0f, 1.37f, -4.10f))
+        RenderedVideoScene.SCENE7_BLENDER_STREET ->
+            Ray(Vec3(0.1f, 1.35f, -0.2f), Vec3(0.85f, -0.35f, -3.20f))
+        RenderedVideoScene.SCENE8_BLENDER_CROWD ->
+            Ray(Vec3(0.0f, 1.35f, -0.2f), Vec3(0.0f, 1.25f, -4.50f))
     }
 }

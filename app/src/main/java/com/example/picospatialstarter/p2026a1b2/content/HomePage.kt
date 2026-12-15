@@ -135,6 +135,9 @@ fun HomePage() {
         "video_distractors",
         "video_crowd",
         "video_crowd_dark",
+        "blender_street",
+        "blender_crowd",
+        "blender_crowd_dark",
         -> PicoInputSourceMode.VIDEO_3D_SCENE
         else -> PicoInputSourceMode.SIMULATED_ROOM
     }
@@ -144,11 +147,13 @@ fun HomePage() {
         "video_2d_objects" -> RenderedVideoScene.SCENE4_REAL_2D_OBJECTS
         "video_distractors" -> RenderedVideoScene.SCENE5_DYNAMIC_DISTRACTORS
         "video_crowd", "video_crowd_dark" -> RenderedVideoScene.SCENE6_DYNAMIC_CROWD
+        "blender_street" -> RenderedVideoScene.SCENE7_BLENDER_STREET
+        "blender_crowd", "blender_crowd_dark" -> RenderedVideoScene.SCENE8_BLENDER_CROWD
         else -> RenderedVideoScene.SCENE1_CROSSWALK_SIGNAL
     }
     val initialViewerMode = when (launchPreset) {
         "low_vision" -> DisplayViewerMode.LOW_VISION_CONTOUR
-        "dark_isolation", "video_crowd_dark" -> DisplayViewerMode.SEVERE_DARK_ISOLATION
+        "dark_isolation", "video_crowd_dark", "blender_crowd_dark" -> DisplayViewerMode.SEVERE_DARK_ISOLATION
         else -> DisplayViewerMode.TESTER_TRANSLUCENT
     }
 
@@ -641,7 +646,10 @@ private fun TranslucentBottomArHud(
                     }
                     topSign != null -> {
                         val pct = (topSign.confidence * 100f).roundToInt()
-                        "2D标识 [${topSign.category.displayNameZh} $pct%] · ${topSign.category.defaultAnnouncementZh}"
+                        val distTag = topSign.estimatedDistanceM?.takeIf { it > 0.3f }?.let {
+                            " ${(it * 10f).roundToInt() / 10f}m"
+                        }.orEmpty()
+                        "2D标识 [${topSign.category.displayNameZh}$distTag $pct%] · ${topSign.formatAnnouncementZh()}"
                     }
                     !state.hasFreshEnvironmentFrame -> "空间扫描预热中，请缓步观察"
                     state.primaryHazard != null -> {
@@ -1088,7 +1096,10 @@ private fun TranslucentTesterDrawer(
                             "当前画面无 2D 交通灯/标识牌（点击右上“播3D场景视频”测试红绿灯、斑马线、施工牌与安全出口识别）"
                         } else {
                             state.salient2DDetections.joinToString(" | ") { d ->
-                                "${d.category.displayNameZh}(${(d.confidence * 100f).roundToInt()}%)"
+                                val distTag = d.estimatedDistanceM?.takeIf { it > 0.3f }?.let {
+                                    " ${(it * 10f).roundToInt() / 10f}m"
+                                }.orEmpty()
+                                "${d.category.displayNameZh}$distTag(${(d.confidence * 100f).roundToInt()}%)"
                             }
                         }
                         Text(

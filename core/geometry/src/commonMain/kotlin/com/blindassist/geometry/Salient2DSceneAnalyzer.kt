@@ -31,6 +31,7 @@ object Salient2DSceneAnalyzer {
         g >= 135 && (r >= 175 && b <= 75 || r >= 185 && b <= 85 && r - b >= 110) -> AMBER
         r >= 152 && g >= 118 && b <= 58 && r >= g && r - b >= 100 && g - b >= 68 -> AMBER
         r >= 145 && r - g >= 65 && r - b >= 65 -> RED
+        r >= 118 && g <= 38 && b <= 42 && r - g >= 85 -> RED
         g >= 72 && g - r >= 22 && g - b >= 14 -> GREEN
         g >= 165 && g - r >= 48 && b <= g + 25 && (g - b >= 15 || b >= 110) -> GREEN
         b >= 130 && b - r >= 45 && b - g >= 18 -> BLUE
@@ -200,10 +201,11 @@ object Salient2DSceneAnalyzer {
         val areaFraction = box.area.toFloat() / (frame.width * frame.height)
         val centerY = (box.top + box.bottom) * 0.5f / frame.height
         val minLampDim = maxOf(6, minOf(frame.width, frame.height) / 48)
+        val maxLampCenterY = if (frame.height <= 64) 0.53f else 0.46f
         val lampShape = kind != BLUE &&
             box.width >= minLampDim && box.height >= minLampDim &&
             count >= maxOf(24, (minLampDim * minLampDim) / 2) &&
-            ratio in 0.72f..1.42f && centerY in 0.02f..0.53f &&
+            ratio in 0.72f..1.42f && centerY in 0.02f..maxLampCenterY &&
             count >= box.area * 0.44f
         val plaqueShape = when (kind) {
             GREEN -> areaFraction >= 0.0018f && ratio in 1.35f..5.5f
@@ -224,9 +226,12 @@ object Salient2DSceneAnalyzer {
         val middleBottom = box.bottom - box.height / 3
         val innerLeft = box.left + box.width / 3
         val innerRight = box.right - box.width / 3
+        val rimX = maxOf(1, box.width / 5)
+        val rimY = maxOf(1, box.height / 5)
         for (y in box.top until box.bottom) {
             var i = (y * frame.width + box.left) * 4
             val middle = y in middleTop until middleBottom
+            val inOuterY = y < box.top + rimY || y >= box.bottom - rimY
             for (x in box.left until box.right) {
                 val r = pixels.u(i)
                 val g = pixels.u(i + 1)
@@ -237,13 +242,13 @@ object Salient2DSceneAnalyzer {
                 ) {
                     white++
                     if (middle || x in innerLeft until innerRight) glyph++
-                    if (!middle || x !in innerLeft until innerRight) outerWhite++
-                } else if (luma(r, g, b) <= 58) {
+                    if (inOuterY || x < box.left + rimX || x >= box.right - rimX) outerWhite++
+                } else if (luma(r, g, b) <= (if (kind == AMBER) 82 else 58)) {
                     dark++
                 }
                 if (color(r, g, b) != kind) continue
                 when (kind) {
-                    RED -> if (r >= 175 && r - g >= 70 && r - b >= 70) hot++
+                    RED -> if (r >= 180 && r - g >= 92 && r - b >= 90) hot++
                     GREEN -> {
                         if (g >= 165 && g - r >= 48 && b <= g + 25 && (g - b >= 15 || b >= 110)) hot++
                         if (g - r >= 22 && g - b >= 14) plaqueColor++
@@ -288,8 +293,8 @@ object Salient2DSceneAnalyzer {
             }
         }
 
-        if (!lampShape || hot < count * 0.48f || outerWhite >= box.area * 0.18f) return null
-        if (surround < (if (kind == AMBER) 0.40f else 0.42f)) return null
+        if (!lampShape || hot < count * 0.42f || outerWhite >= box.area * 0.18f) return null
+        if (!hasSignalHousingSignature(frame, box, kind, surround)) return null
         if (kind == AMBER && hasOuterAmberPlate(frame, box)) return null
         val signal = when (kind) {
             RED -> VisualSignCategory.TRAFFIC_LIGHT_RED
@@ -297,6 +302,65 @@ object Salient2DSceneAnalyzer {
             else -> VisualSignCategory.TRAFFIC_LIGHT_YELLOW
         }
         return found(signal, 0.82f + 0.15f * surround)
+    }
+
+    /**
+     * Distinguishes a real narrow vertical traffic-signal housing (dark body extending below a RED lamp or
+     * above a GREEN lamp, isolated from wide background street/sky) from glowing bulbs, lanterns, or stickers
+     * sitting inside a wide dark storefront doorway or dark shop window.
+     */
+    private fun hasSignalHousingSignature(
+        frame: CapturedImageFrame,
+        box: Bounds,
+        kind: Int,
+        surround: Float,
+    ): Boolean {
+        val pixels = frame.rgbaBytes
+        val w = frame.width
+        val h = frame.height
+
+        fun rectDarkRatio(x0: Int, y0: Int, x1: Int, y1: Int): Float {
+            val cx0 = x0.coerceIn(0, w)
+            val cx1 = x1.coerceIn(cx0, w)
+            val cy0 = y0.coerceIn(0, h)
+            val cy1 = y1.coerceIn(cy0, h)
+            val total = (cx1 - cx0) * (cy1 - cy0)
+            if (total <= 0) return 0f
+            var dark = 0
+            for (y in cy0 until cy1) {
+                var i = (y * w + cx0) * 4
+                repeat(cx1 - cx0) {
+                    if (luma(pixels.u(i), pixels.u(i + 1), pixels.u(i + 2)) < 80) dark++
+                    i += 4
+                }
+            }
+            return dark.toFloat() / total
+        }
+
+        val belowDark = rectDarkRatio(box.left, box.bottom, box.right, box.bottom + maxOf(4, (box.height * 1.6f).toInt()))
+        val aboveDark = rectDarkRatio(box.left, box.top - maxOf(4, (box.height * 1.6f).toInt()), box.right, box.top)
+        val verticalHousingDark = when (kind) {
+            RED -> maxOf(belowDark, (aboveDark + belowDark) * 0.5f)
+            GREEN -> maxOf(aboveDark, (aboveDark + belowDark) * 0.5f)
+            else -> maxOf(aboveDark, belowDark)
+        }
+
+        // Sample 1.0x..1.5x lamp-width outside left & right to detect wide dark shop doorways/windows
+        val sideSpan = maxOf(2, box.width / 2)
+        val leftOuter = rectDarkRatio(box.left - box.width - sideSpan, box.top, box.left - box.width, box.bottom)
+        val rightOuter = rectDarkRatio(box.right + box.width, box.top, box.right + box.width + sideSpan, box.bottom)
+        val wideLateralDark = (leftOuter + rightOuter) * 0.5f
+
+        // Reject glowing shop-doorway lanterns/bulbs inside wide dark interiors
+        if (w > 64 && (wideLateralDark >= 0.52f || wideLateralDark >= 0.34f && verticalHousingDark < 0.62f)) {
+            return false
+        }
+        val minSurround = if (kind == AMBER) 0.40f else 0.42f
+        if (surround >= minSurround && verticalHousingDark >= 0.45f) {
+            return true
+        }
+        // Allow top-mounted outdoor hooded signals framed against bright sky when vertical signal body is clear
+        return surround >= 0.26f && verticalHousingDark >= 0.72f && wideLateralDark <= 0.32f
     }
 
     /** Count only the bezel outside the candidate, with extra height for a signal head. */
@@ -317,7 +381,7 @@ object Salient2DSceneAnalyzer {
                     continue
                 }
                 val i = (y * frame.width + x) * 4
-                if (luma(pixels.u(i), pixels.u(i + 1), pixels.u(i + 2)) < 68) dark++
+                if (luma(pixels.u(i), pixels.u(i + 1), pixels.u(i + 2)) < 80) dark++
                 x++
             }
         }
@@ -429,7 +493,7 @@ object Salient2DSceneAnalyzer {
             for (y in y0 until y1) {
                 var i = (y * frame.width + box.left) * 4
                 repeat(box.width) {
-                    if (luma(pixels.u(i), pixels.u(i + 1), pixels.u(i + 2)) <= 58) dark++
+                    if (luma(pixels.u(i), pixels.u(i + 1), pixels.u(i + 2)) <= 82) dark++
                     i += 4
                 }
             }
@@ -457,7 +521,7 @@ object Salient2DSceneAnalyzer {
                         ink += pending
                         pending = 0
                         yellowSeen = true
-                    } else if (yellowSeen && luma(r, g, b) <= 58) pending++
+                    } else if (yellowSeen && luma(r, g, b) <= 82) pending++
                     i += step * 4
                 }
                 if (ink >= box.area * 0.035f) return true
@@ -612,16 +676,22 @@ object Salient2DSceneAnalyzer {
         val pixels = frame.rgbaBytes
         val w = frame.width
         val minRun = maxOf(2, w / 120)
-        val maxGap = maxOf(1, w / 120)
+        val maxGap = maxOf(2, w / 55)
         var last = 0
         var transitions = 0
         var left = w
         var right = 0
         var whitePixels = 0
+        var whiteLumaSum = 0L
+        var darkPixels = 0
+        var darkLumaSum = 0L
         // A few thin furniture legs against a pale floor can produce many transitions.
         fun isBand(): Boolean {
             val span = right - left
-            return transitions >= 5 && span >= w * 0.28f &&
+            if (transitions < 4 || span < w * 0.25f || whitePixels < 4 || darkPixels < 4) return false
+            val whiteMean = whiteLumaSum / whitePixels
+            val darkMean = darkLumaSum / darkPixels
+            return whiteMean - darkMean >= 48 &&
                 whitePixels >= span * 0.15f && whitePixels <= span * 0.85f
         }
         var run = 0
@@ -633,10 +703,11 @@ object Salient2DSceneAnalyzer {
             val g = pixels.u(i + 1)
             val b = pixels.u(i + 2)
             val value = luma(r, g, b)
+            val chroma = maxOf(r, g, b) - minOf(r, g, b)
             val paint = when {
-                maxOf(r, g, b) - minOf(r, g, b) > 45 -> 0
-                value >= 168 -> 1
-                value in 22..112 -> -1
+                // Allow mild red/green traffic-light reflection tint on wet white road paint
+                value >= 176 && chroma <= 62 -> 1
+                value in 22..156 && chroma <= 48 -> -1
                 else -> 0
             }
             run = if (paint == previousPixel) run + 1 else 1
@@ -650,6 +721,9 @@ object Salient2DSceneAnalyzer {
                     left = w
                     right = 0
                     whitePixels = 0
+                    whiteLumaSum = 0L
+                    darkPixels = 0
+                    darkLumaSum = 0L
                 }
                 if (last != 0 && last != paint) transitions++
                 if (paint == 1) left = minOf(left, x + 1 - run)
@@ -658,7 +732,13 @@ object Salient2DSceneAnalyzer {
             lastEnd = x + 1
             if (paint == 1) {
                 right = lastEnd
-                whitePixels += if (run == minRun) run else 1
+                val added = if (run == minRun) run else 1
+                whitePixels += added
+                whiteLumaSum += value.toLong() * added
+            } else {
+                val added = if (run == minRun) run else 1
+                darkPixels += added
+                darkLumaSum += value.toLong() * added
             }
         }
         return if (isBand()) Bounds(left, y, right, y + 1) else null

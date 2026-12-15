@@ -11,6 +11,8 @@ enum IOSRenderedVideoScene: Int, CaseIterable {
     case real2DObjects = 3
     case dynamicDistractors = 4
     case dynamicCrowd = 5
+    case blenderPhotorealStreet = 6
+    case blenderPhotorealCrowd = 7
 
     var resourceName: String {
         switch self {
@@ -20,7 +22,13 @@ enum IOSRenderedVideoScene: Int, CaseIterable {
         case .real2DObjects: return "scene4_real_2d_objects"
         case .dynamicDistractors: return "scene5_dynamic_street_distractors"
         case .dynamicCrowd: return "scene6_dynamic_crowd_flow"
+        case .blenderPhotorealStreet: return "scene7_blender_photoreal_street"
+        case .blenderPhotorealCrowd: return "scene8_blender_photoreal_crowd"
         }
+    }
+
+    var hasDepthStream: Bool {
+        self == .blenderPhotorealStreet || self == .blenderPhotorealCrowd
     }
 
     var titleZh: String {
@@ -31,6 +39,8 @@ enum IOSRenderedVideoScene: Int, CaseIterable {
         case .real2DObjects: return "实景2D视频4：桌椅门廊与街景识别"
         case .dynamicDistractors: return "3D动态5：强干扰街景(车尾灯/倒影/红绿灯)"
         case .dynamicCrowd: return "3D动态6：双向穿行人群避障与抗干扰"
+        case .blenderPhotorealStreet: return "Blender实景7：高干扰商业街路口与测距"
+        case .blenderPhotorealCrowd: return "Blender实景8：真实人群穿行与深度避障"
         }
     }
 }
@@ -47,7 +57,15 @@ final class IOSRenderedVideoSceneAdapter {
     private var worldEpoch: Int64 = 200
     private var cursor: Int = 0
     private var playbackGeneration: Int = 0
+    private struct RecordedDepthSample {
+        let headPose: Pose
+        let width: Int32
+        let height: Int32
+        let millimeters: KotlinShortArray
+    }
+
     private var decodedCache: [IOSRenderedVideoScene: [CGImage]] = [:]
+    private var depthCache: [IOSRenderedVideoScene: [RecordedDepthSample]] = [:]
     private(set) var activeScene: IOSRenderedVideoScene = .crosswalkSignal
     var autoPointAtSign: Bool = false
 
@@ -62,9 +80,10 @@ final class IOSRenderedVideoSceneAdapter {
         decodeQueue.async { [weak self] in
             guard let self else { return }
             let images = self.loadOrDecodeOnSerialQueue(scene: targetScene)
+            let depths = self.loadDepthStreamOnSerialQueue(scene: targetScene)
             DispatchQueue.main.async {
                 guard self.playbackGeneration == expectedGen else { return }
-                self.beginPlaybackLoop(scene: targetScene, images: images)
+                self.beginPlaybackLoop(scene: targetScene, images: images, depths: depths)
             }
         }
     }
@@ -82,9 +101,9 @@ final class IOSRenderedVideoSceneAdapter {
         timer = nil
     }
 
-    private func beginPlaybackLoop(scene: IOSRenderedVideoScene, images: [CGImage]) {
+    private func beginPlaybackLoop(scene: IOSRenderedVideoScene, images: [CGImage], depths: [RecordedDepthSample]) {
         timer?.invalidate()
-        let stepSec: TimeInterval = (scene == .dynamicDistractors || scene == .dynamicCrowd) ? 0.20 : 0.16
+        let stepSec: TimeInterval = (scene == .dynamicDistractors || scene == .dynamicCrowd || scene.hasDepthStream) ? 0.20 : 0.16
         let stepNs = Int64(stepSec * 1_000_000_000)
         var simTimeNs: Int64 = 2_000_000_000
         timer = Timer.scheduledTimer(withTimeInterval: stepSec, repeats: true) { [weak self] _ in
@@ -102,17 +121,35 @@ final class IOSRenderedVideoSceneAdapter {
                 captured = KmpImageConverter.fromCGImage(cg, stamp: stamp, targetWidth: 480, targetHeight: 360)
             }
 
+            let depthSample: RecordedDepthSample? = depths.isEmpty ? nil : depths[currentIdx % depths.count]
+            let depthFrame: DepthFrame? = depthSample.map { rec in
+                DepthFrame(
+                    stamp: stamp,
+                    width: rec.width,
+                    height: rec.height,
+                    minRangeM: 0.35,
+                    maxRangeM: 11.5,
+                    depthMillimeters: rec.millimeters,
+                    hfovDeg: 66.0,
+                    vfovDeg: 51.85
+                )
+            }
+            let effectivePose: Pose = depthSample.map {
+                Pose(position: Vec3(x: 0, y: $0.headPose.position.y, z: 0), rotation: $0.headPose.rotation)
+            } ?? Pose(position: Vec3(x: 0, y: 1.60, z: 0), rotation: Quat.companion.IDENTITY)
+
             let boxes = self.buildBoxes(for: scene, frameIdx: currentIdx)
+            let meshSnap: MeshSnapshot? = (depthFrame != nil && boxes.isEmpty) ? nil : MeshSnapshot(stamp: stamp, boxes: boxes)
             let pointReady = self.autoPointAtSign &&
                 (scene != .indoorPublicSigns || images.isEmpty || self.cursor >= images.count / 3)
             let ray = pointReady ? self.buildRay(for: scene) : nil
 
             let frame = SensorFrame(
                 stamp: stamp,
-                headPose: Pose(position: Vec3(x: 0, y: 1.60, z: 0), rotation: Quat.companion.IDENTITY),
-                velocityHint: nil,
-                meshSnapshot: MeshSnapshot(stamp: stamp, boxes: boxes),
-                depthFrame: nil,
+                headPose: effectivePose,
+                velocityHint: depthFrame != nil ? Vec3.companion.ZERO : nil,
+                meshSnapshot: meshSnap,
+                depthFrame: depthFrame,
                 pointingRay: ray,
                 pinchActive: pointReady && scene == .indoorPublicSigns,
                 imageRef: captured.map {
@@ -166,6 +203,72 @@ final class IOSRenderedVideoSceneAdapter {
             decodedCache[scene] = frames
         }
         return frames
+    }
+
+    private func loadDepthStreamOnSerialQueue(scene: IOSRenderedVideoScene) -> [RecordedDepthSample] {
+        guard scene.hasDepthStream else { return [] }
+        if let cached = depthCache[scene] { return cached }
+        let url = Bundle.main.url(forResource: scene.resourceName, withExtension: "depth", subdirectory: "TestVideos")
+            ?? Bundle.main.url(forResource: scene.resourceName, withExtension: "depth", subdirectory: "Resources/TestVideos")
+            ?? Bundle.main.url(forResource: scene.resourceName, withExtension: "depth")
+        guard let url, let data = try? Data(contentsOf: url), data.count >= 16 else { return [] }
+
+        func readInt32(_ offset: Int) -> Int32 {
+            var val: Int32 = 0
+            _ = withUnsafeMutableBytes(of: &val) { data.copyBytes(to: $0, from: offset..<(offset + 4)) }
+            return Int32(littleEndian: val)
+        }
+        func readFloat32(_ offset: Int) -> Float {
+            var bits: UInt32 = 0
+            _ = withUnsafeMutableBytes(of: &bits) { data.copyBytes(to: $0, from: offset..<(offset + 4)) }
+            return Float(bitPattern: UInt32(littleEndian: bits))
+        }
+
+        let magic = readInt32(0)
+        let count = Int(readInt32(4))
+        let w = Int(readInt32(8))
+        let h = Int(readInt32(12))
+        guard magic == 0x42445031, count > 0, w > 0, h > 0 else { return [] }
+
+        let pixels = w * h
+        let recordBytes = 28 + pixels * 2
+        var samples: [RecordedDepthSample] = []
+        var cursor = 16
+        for _ in 0..<count {
+            guard cursor + recordBytes <= data.count else { break }
+            let hx = readFloat32(cursor)
+            let hy = readFloat32(cursor + 4)
+            let hz = readFloat32(cursor + 8)
+            let qx = readFloat32(cursor + 12)
+            let qy = readFloat32(cursor + 16)
+            let qz = readFloat32(cursor + 20)
+            let qw = readFloat32(cursor + 24)
+            cursor += 28
+
+            let arr = KotlinShortArray(size: Int32(pixels))
+            data.withUnsafeBytes { rawPtr in
+                let base = rawPtr.baseAddress!.advanced(by: cursor)
+                for p in 0..<pixels {
+                    let lo = UInt16(base.advanced(by: p * 2).load(as: UInt8.self))
+                    let hi = UInt16(base.advanced(by: p * 2 + 1).load(as: UInt8.self))
+                    let u16 = lo | (hi << 8)
+                    arr.set(index: Int32(p), value: Int16(bitPattern: u16))
+                }
+            }
+            cursor += pixels * 2
+            samples.append(
+                RecordedDepthSample(
+                    headPose: Pose(position: Vec3(x: hx, y: hy, z: hz), rotation: Quat(x: qx, y: qy, z: qz, w: qw)),
+                    width: Int32(w),
+                    height: Int32(h),
+                    millimeters: arr
+                )
+            )
+        }
+        if !samples.isEmpty {
+            depthCache[scene] = samples
+        }
+        return samples
     }
 
     private func buildBoxes(for scene: IOSRenderedVideoScene, frameIdx: Int) -> [MeshBoxSummary] {
@@ -372,6 +475,9 @@ final class IOSRenderedVideoSceneAdapter {
                     imageRoi: Roi(left: 0.35, top: 0.14, right: 0.65, bottom: 0.30)
                 )
             ]
+        case .blenderPhotorealStreet, .blenderPhotorealCrowd:
+            // Pure metric Z-depth + RGB stream: zero hardcoded obstacle cheat boxes
+            return []
         }
     }
 
@@ -389,6 +495,10 @@ final class IOSRenderedVideoSceneAdapter {
             return Ray(origin: Vec3(x: 0.1, y: 1.35, z: -0.2), direction: Vec3(x: 1.08, y: 1.03, z: -3.35))
         case .dynamicCrowd:
             return Ray(origin: Vec3(x: 0.0, y: 1.35, z: -0.2), direction: Vec3(x: 0.0, y: 1.37, z: -4.10))
+        case .blenderPhotorealStreet:
+            return Ray(origin: Vec3(x: 0.1, y: 1.35, z: -0.2), direction: Vec3(x: 0.85, y: -0.35, z: -3.20))
+        case .blenderPhotorealCrowd:
+            return Ray(origin: Vec3(x: 0.0, y: 1.35, z: -0.2), direction: Vec3(x: 0.0, y: 1.25, z: -4.50))
         }
     }
 }

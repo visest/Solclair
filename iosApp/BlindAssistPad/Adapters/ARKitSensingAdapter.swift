@@ -196,13 +196,16 @@ final class ARKitSensingAdapter: NSObject, ARSessionDelegate {
             pinchActive = handPinch
         }
 
+        // Extract real 80x60 LiDAR metric depth map (millimeters) when available on iPad Pro
+        let depthFrame = extractLiDARDepthFrame(from: frame.sceneDepth, stamp: stamp, camera: frame.camera)
+
         // Enable single-device tactile cadence on physical iPad (`singleRight`) so CoreHaptics / Impact feedback pulses live
         let sensorFrame = SensorFrame(
             stamp: stamp,
             headPose: headPose,
             velocityHint: nil,
             meshSnapshot: meshSnapshot,
-            depthFrame: nil,
+            depthFrame: depthFrame,
             pointingRay: pointingRay,
             pinchActive: pinchActive,
             imageRef: imageRef,
@@ -442,6 +445,58 @@ final class ARKitSensingAdapter: NSObject, ARSessionDelegate {
         let right = min(1.0, max(left + 0.10, cx + halfWidth))
         let bottom = min(1.0, max(top + 0.10, cy + halfHeight))
         return Roi(left: left, top: top, right: right, bottom: bottom)
+    }
+
+    private func extractLiDARDepthFrame(
+        from sceneDepth: ARDepthData?,
+        stamp: Stamp,
+        camera: ARCamera
+    ) -> DepthFrame? {
+        guard let depthMap = sceneDepth?.depthMap else { return nil }
+        guard CVPixelBufferGetPixelFormatType(depthMap) == kCVPixelFormatType_DepthFloat32 else { return nil }
+        CVPixelBufferLockBaseAddress(depthMap, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(depthMap, .readOnly) }
+
+        let srcW = CVPixelBufferGetWidth(depthMap)
+        let srcH = CVPixelBufferGetHeight(depthMap)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(depthMap)
+        guard srcW >= 16, srcH >= 16, let baseAddr = CVPixelBufferGetBaseAddress(depthMap) else { return nil }
+
+        let dstW = 80
+        let dstH = 60
+        let samples = KotlinShortArray(size: Int32(dstW * dstH))
+        for v in 0..<dstH {
+            let sy = min(srcH - 1, (v * srcH) / dstH)
+            let rowPtr = baseAddr.advanced(by: sy * bytesPerRow).assumingMemoryBound(to: Float32.self)
+            for u in 0..<dstW {
+                let sx = min(srcW - 1, (u * srcW) / dstW)
+                let meters = rowPtr[sx]
+                let mm: UInt16
+                if meters.isFinite && meters >= 0.25 && meters <= 12.0 {
+                    mm = UInt16(min(65535.0, (meters * 1000.0).rounded()))
+                } else {
+                    mm = 0
+                }
+                samples.set(index: Int32(v * dstW + u), value: Int16(bitPattern: mm))
+            }
+        }
+
+        let res = camera.imageResolution
+        let fx = max(1.0, camera.intrinsics.columns.0.x)
+        let fy = max(1.0, camera.intrinsics.columns.1.y)
+        let hfovDeg = Float(2.0 * atan(Double(res.width) * 0.5 / Double(fx)) * 180.0 / .pi)
+        let vfovDeg = Float(2.0 * atan(Double(res.height) * 0.5 / Double(fy)) * 180.0 / .pi)
+
+        return DepthFrame(
+            stamp: stamp,
+            width: Int32(dstW),
+            height: Int32(dstH),
+            minRangeM: 0.30,
+            maxRangeM: 8.0,
+            depthMillimeters: samples,
+            hfovDeg: hfovDeg.isFinite ? hfovDeg : 64.0,
+            vfovDeg: vfovDeg.isFinite ? vfovDeg : 50.0
+        )
     }
 
     private func buildCameraRay(normalizedScreenPoint: CGPoint, camera: ARCamera) -> Ray {

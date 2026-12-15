@@ -1,0 +1,109 @@
+package com.blindassist.geometry
+
+import com.blindassist.contracts.DepthFrame
+import com.blindassist.contracts.Pose
+import com.blindassist.contracts.Roi
+import com.blindassist.contracts.Salient2DDetection
+import com.blindassist.contracts.SemanticClass
+import com.blindassist.contracts.Stamp
+import com.blindassist.contracts.Vec3
+import com.blindassist.contracts.VisualSignCategory
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.tan
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+class DepthSpaceProjectorTest {
+
+    @Test
+    fun extractsDistinctPedestriansAndRejectsGroundAndIsolatedDepthSpikes() {
+        val w = 80
+        val h = 60
+        val hfov = 66f
+        val vfov = 52f
+        val tanH = tan(hfov * PI / 360.0).toFloat()
+        val tanV = tan(vfov * PI / 360.0).toFloat()
+        val eyeY = 1.60f
+        val samples = ShortArray(w * h)
+
+        // Fill ground plane (worldY = 0.0 m) + 2 distinct pedestrians:
+        //   Person A: dead-ahead at z = -1.65 m, x in [-0.22..+0.22], y in [0..1.72]
+        //   Person B: right lane at z = -3.10 m, x in [+1.25..+1.70], y in [0..1.70]
+        for (v in 0 until h) {
+            val ny = 1f - 2f * (v + 0.5f) / h
+            for (u in 0 until w) {
+                val nx = 2f * (u + 0.5f) / w - 1f
+                // Default ground intersection if looking below horizon
+                var zM = if (ny < -0.04f) (eyeY / (-ny * tanV)).coerceAtMost(12f) else 0f
+
+                // Check Person A at z = 1.65 m
+                val xAtA = nx * 1.65f * tanH
+                val yAtA = eyeY + ny * 1.65f * tanV
+                if (xAtA in -0.22f..0.22f && yAtA in 0.02f..1.72f) {
+                    zM = 1.65f
+                } else {
+                    // Check Person B at z = 3.10 m
+                    val xAtB = nx * 3.10f * tanH
+                    val yAtB = eyeY + ny * 3.10f * tanV
+                    if (xAtB in 1.25f..1.70f && yAtB in 0.02f..1.70f) {
+                        zM = 3.10f
+                    }
+                }
+                if (zM in 0.35f..10.0f) {
+                    samples[v * w + u] = (zM * 1000f).toInt().toShort()
+                }
+            }
+        }
+        // Inject isolated 1-pixel ToF flying-pixel noise spike at 0.85 m -> must be rejected!
+        samples[24 * w + 16] = 850.toShort()
+
+        val stamp = Stamp(1L, 1_000_000_000L)
+        val depthFrame = DepthFrame(stamp, w, h, 0.35f, 8.0f, samples, hfov, vfov)
+        val headPose = Pose(Vec3(0f, eyeY, 0f))
+
+        val clusters = DepthSpaceProjector.extractObstaclesFromDepth(depthFrame, headPose)
+        assertEquals(2, clusters.size, "Expected exactly 2 human clusters: $clusters")
+
+        val nearHuman = clusters.minBy { abs(it.center.z) }
+        val farHuman = clusters.maxBy { abs(it.center.z) }
+
+        assertEquals(SemanticClass.HUMAN, nearHuman.semantic)
+        assertTrue(abs(nearHuman.center.z - (-1.65f)) <= 0.14f, "Near z=${nearHuman.center.z}")
+        assertTrue(abs(nearHuman.center.x) <= 0.12f, "Near x=${nearHuman.center.x}")
+
+        assertEquals(SemanticClass.HUMAN, farHuman.semantic)
+        assertTrue(abs(farHuman.center.z - (-3.10f)) <= 0.18f, "Far z=${farHuman.center.z}")
+        assertTrue(abs(farHuman.center.x - 1.47f) <= 0.18f, "Far x=${farHuman.center.x}")
+    }
+
+    @Test
+    fun enriches2DSignDetectionsWithTrueMetricDepthAndFormatsDistancePrompt() {
+        val w = 80
+        val h = 60
+        val samples = ShortArray(w * h) // 0 = sky background
+        // Elevated traffic signal housing around u in [54..66], v in [8..22] at planar Z = 5.20 m
+        for (v in 8..22) {
+            for (u in 54..66) {
+                samples[v * w + u] = 5200.toShort()
+            }
+        }
+        val stamp = Stamp(2L, 2_000_000_000L)
+        val depthFrame = DepthFrame(stamp, w, h, 0.35f, 12.0f, samples, 66f, 52f)
+        val raw = listOf(
+            Salient2DDetection(
+                category = VisualSignCategory.TRAFFIC_LIGHT_RED,
+                roi = Roi(56 / 80f, 10 / 60f, 64 / 80f, 18 / 60f),
+                confidence = 0.94f,
+                stamp = stamp,
+            ),
+        )
+        val enriched = DepthSpaceProjector.enrichDetectionsWithDistance(raw, depthFrame, Pose(Vec3(0f, 1.6f, 0f)))
+        val dist = assertNotNull(enriched.single().estimatedDistanceM)
+        // Radial distance from (0, 1.6, 0) to off-axis lamp at Z = 5.20 m is ~5.4-5.7 m
+        assertTrue(dist in 5.15f..5.85f, "Unexpected radial distance: $dist")
+        assertTrue(enriched.single().formatAnnouncementZh().startsWith("前方5."))
+    }
+}
