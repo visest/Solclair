@@ -107,4 +107,53 @@ class DepthSpaceProjectorTest {
         val prompt = enriched.single().formatAnnouncementZh()
         assertTrue(prompt == "红灯停，5米" || prompt == "红灯停，6米", "Unexpected terse prompt: $prompt")
     }
+
+    @Test
+    fun measuresLaserRangeSlantClearanceZeroEchoAndTwoPointPassageWidth() {
+        val w = 80
+        val h = 60
+        val samples = ShortArray(w * h)
+        // Center sightline patch around (aimU=0.50 -> u=40, aimV=0.62 -> v=37) at 3.40 m (3400 mm), with one noisy 0 mm hole
+        for (v in 36..38) {
+            for (u in 39..41) {
+                samples[v * w + u] = 3400.toShort()
+            }
+        }
+        samples[37 * w + 40] = 0
+        val stamp = Stamp(3L, 3_000_000_000L)
+        val depthFrame = DepthFrame(stamp, w, h, 0.35f, 12.0f, samples, 74f, 58f)
+        val headPose = Pose(Vec3(0f, 1.6f, 0f))
+
+        val reading = DepthSpaceProjector.measureLaserRange(
+            enabled = true,
+            headPose = headPose,
+            depthFrame = depthFrame,
+            meshSnapshot = null,
+            pointingRay = null,
+            anchorA = Vec3(-0.95f, 0.4f, -3.0f),
+            anchorB = Vec3(0.90f, 0.4f, -3.0f),
+        )
+        assertTrue(reading.hasValidEcho)
+        val slant = assertNotNull(reading.slantDistanceM)
+        val clearance = assertNotNull(reading.horizontalClearanceM)
+        assertTrue(slant in 3.38f..3.45f, "Unexpected slant distance: $slant")
+        assertTrue(clearance in 3.05f..3.15f, "Unexpected horizontal body clearance: $clearance")
+        val span = assertNotNull(reading.measuredSpanM)
+        assertTrue(span in 1.84f..1.86f, "Unexpected 2-point span: $span")
+        assertTrue(reading.isSpanPassable == true)
+
+        // Aiming into a 0 mm specular puddle / sky void returns null slantDistanceM ("无深度回波")
+        val emptyFrame = DepthFrame(stamp, w, h, 0.35f, 12.0f, ShortArray(w * h), 74f, 58f)
+        val noEcho = DepthSpaceProjector.measureLaserRange(
+            enabled = true,
+            headPose = headPose,
+            depthFrame = emptyFrame,
+            meshSnapshot = null,
+            pointingRay = null,
+            anchorA = Vec3(-0.30f, 0f, -2f),
+            anchorB = Vec3(0.32f, 0f, -2f),
+        )
+        assertTrue(!noEcho.hasValidEcho)
+        assertTrue(noEcho.isSpanPassable == false)
+    }
 }

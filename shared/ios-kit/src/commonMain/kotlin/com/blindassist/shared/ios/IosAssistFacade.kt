@@ -312,6 +312,12 @@ class IosAssistFacade internal constructor(
 
     fun setVoiceMuted(muted: Boolean) = dispatch { assist.setVoiceMuted(muted) }
 
+    fun toggleRangefinder() = dispatch { assist.toggleRangefinder() }
+
+    fun markRangefinderWidthPoint() = dispatch { assist.markRangefinderWidthPoint() }
+
+    fun clearRangefinderWidthPoints() = dispatch { assist.clearRangefinderWidthPoints() }
+
     /** Releases Swift callbacks. Re-register them before starting another session. */
     fun stop() = dispatch {
         input = null

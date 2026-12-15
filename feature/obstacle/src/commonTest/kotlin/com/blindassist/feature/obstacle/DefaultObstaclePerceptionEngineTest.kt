@@ -114,4 +114,38 @@ class DefaultObstaclePerceptionEngineTest {
         assertEquals(RiskLevel.LOW, byId.getValue("ped_receding").risk)
         assertEquals(RiskLevel.LOW, byId.getValue("ped_lateral").risk)
     }
+
+    @Test
+    fun persistsPhysicalObstaclesAcrossMultiFrameDropoutsAndBoundaryOscillationWithoutFlicker() {
+        val engine = DefaultObstaclePerceptionEngine()
+        val headPose = Pose(Vec3(0f, 1.6f, 0f))
+
+        // Frame 1 (t = 1.0 s): bollard detected at clearance ~ 1.80 m (WARN)
+        val s1 = Stamp(1L, 1_000_000_000L)
+        val bollard = MeshBoxSummary("bollard_1", Vec3(0f, 0.5f, -2.25f), Vec3(0.30f, 1.0f, 0.30f), SemanticClass.CHAIR, "路桩")
+        val h1 = engine.evaluate(SensorFrame(s1, headPose, meshSnapshot = MeshSnapshot(s1, listOf(bollard))))
+        assertEquals(RiskLevel.WARN, h1.single().risk)
+
+        // Frames 2..4 (t = 1.2..1.6 s): sensor momentarily misses the bollard (empty mesh boxes),
+        // physical object must coast steadily without blinking off!
+        for (step in 1..3) {
+            val st = Stamp(1L + step, 1_000_000_000L + step * 200_000_000L)
+            val coasted = engine.evaluate(SensorFrame(st, headPose, meshSnapshot = MeshSnapshot(st, emptyList())))
+            assertEquals(1, coasted.size, "Marker blinked off at dropout step $step")
+            assertEquals("bollard_1", coasted.single().id)
+            assertEquals(RiskLevel.WARN, coasted.single().risk)
+        }
+
+        // Frame 5 (t = 1.8 s): bollard re-observed slightly past 2.00 m nominal cutoff (clearance ~ 2.18 m < 2.38 m hysteresis exit);
+        // Schmitt-trigger hysteresis must hold WARN steady instead of flickering WARN -> LOW -> WARN!
+        val s5 = Stamp(5L, 1_800_000_000L)
+        val slightlyFarther = bollard.copy(center = Vec3(0f, 0.5f, -2.63f))
+        val h5 = engine.evaluate(SensorFrame(s5, headPose, meshSnapshot = MeshSnapshot(s5, listOf(slightlyFarther))))
+        assertEquals(RiskLevel.WARN, h5.single().risk)
+
+        // Fail-Closed check: TrackingHealth.LOST must still clear persisted tracks in 0 ms
+        val sLost = Stamp(6L, 2_000_000_000L)
+        val lost = engine.evaluate(SensorFrame(sLost, headPose, meshSnapshot = MeshSnapshot(sLost, emptyList()), health = TrackingHealth.LOST))
+        assertEquals(RiskLevel.UNKNOWN, lost.single().risk)
+    }
 }

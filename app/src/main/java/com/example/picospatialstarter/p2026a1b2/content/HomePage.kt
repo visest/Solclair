@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -53,12 +54,14 @@ import com.blindassist.adapter.pico.PicoEnhancementRenderer
 import com.blindassist.adapter.pico.PicoSensingAdapter
 import com.blindassist.contracts.ControllerMode
 import com.blindassist.contracts.DisplayViewerMode
+import com.blindassist.contracts.FeedbackEvent
 import com.blindassist.contracts.HapticTarget
 import com.blindassist.contracts.LightPerceptionGrid
 import com.blindassist.contracts.NavigationConnectionState
 import com.blindassist.contracts.Pose
 import com.blindassist.contracts.PrivacyPolicy
 import com.blindassist.contracts.Quat
+import com.blindassist.contracts.RangefinderReading
 import com.blindassist.contracts.RecognitionMode
 import com.blindassist.contracts.RiskLevel
 import com.blindassist.contracts.TrackingHealth
@@ -128,42 +131,44 @@ fun HomePage() {
     }
 
     val initialSourceMode = when (launchPreset) {
-        "video_signal",
-        "video_workzone",
-        "video_signs_ocr",
-        "video_2d_objects",
-        "video_distractors",
-        "video_crowd",
-        "video_crowd_dark",
-        "blender_street",
-        "blender_crowd",
-        "blender_crowd_dark",
-        -> PicoInputSourceMode.VIDEO_3D_SCENE
-        else -> PicoInputSourceMode.SIMULATED_ROOM
+        "sim_room", "ocr_led" -> PicoInputSourceMode.SIMULATED_ROOM
+        "pico_hw" -> PicoInputSourceMode.PICO_HARDWARE
+        else -> PicoInputSourceMode.VIDEO_3D_SCENE
     }
     val initialVideoScene = when (launchPreset) {
+        "video_signal" -> RenderedVideoScene.SCENE1_CROSSWALK_SIGNAL
         "video_workzone" -> RenderedVideoScene.SCENE2_WORKZONE_NO_ENTRY
-        "video_signs_ocr" -> RenderedVideoScene.SCENE3_INDOOR_SIGNS
+        "video_signs_ocr", "low_vision" -> RenderedVideoScene.SCENE3_INDOOR_SIGNS
         "video_2d_objects" -> RenderedVideoScene.SCENE4_REAL_2D_OBJECTS
         "video_distractors" -> RenderedVideoScene.SCENE5_DYNAMIC_DISTRACTORS
         "video_crowd", "video_crowd_dark" -> RenderedVideoScene.SCENE6_DYNAMIC_CROWD
-        "blender_street" -> RenderedVideoScene.SCENE7_BLENDER_STREET
-        "blender_crowd", "blender_crowd_dark" -> RenderedVideoScene.SCENE8_BLENDER_CROWD
-        else -> RenderedVideoScene.SCENE1_CROSSWALK_SIGNAL
+        "blender_crowd", "blender_crowd_dark", "ultra_light_wings" -> RenderedVideoScene.SCENE8_BLENDER_CROWD
+        else -> RenderedVideoScene.SCENE7_BLENDER_STREET
     }
     val initialViewerMode = when (launchPreset) {
-        "low_vision" -> DisplayViewerMode.LOW_VISION_CONTOUR
-        "dark_isolation", "video_crowd_dark", "blender_crowd_dark" -> DisplayViewerMode.SEVERE_DARK_ISOLATION
+        "low_vision", "low_vision_minimal" -> DisplayViewerMode.LOW_VISION_CONTOUR
+        "dark_isolation", "video_crowd_dark", "blender_crowd_dark", "ultra_light_wings" -> DisplayViewerMode.SEVERE_DARK_ISOLATION
         else -> DisplayViewerMode.TESTER_TRANSLUCENT
     }
 
     var sourceMode by remember { mutableStateOf(initialSourceMode) }
     var activeVideoScene by remember { mutableStateOf(initialVideoScene) }
     var videoAutoPoint by remember {
-        mutableStateOf(launchPreset == "video_signs_ocr" || launchPreset == "video_2d_objects")
+        mutableStateOf(
+            launchPreset == "video_signs_ocr" ||
+                launchPreset == "video_2d_objects" ||
+                launchPreset == "low_vision",
+        )
     }
-    var drawerExpanded by remember { mutableStateOf(true) }
-    var activeTab by remember { mutableStateOf(TesterDrawerTab.VISION) }
+    // Right debugging sub-panel is 100% collapsed by default (0% right-side blind spot occlusion)
+    var drawerExpanded by remember {
+        mutableStateOf(launchPreset == "tester_amap" || launchPreset == "tester_drawer_open")
+    }
+    var activeTab by remember {
+        mutableStateOf(
+            if (launchPreset == "tester_amap") TesterDrawerTab.AMAP else TesterDrawerTab.VISION,
+        )
+    }
     var showColorAnnotatedPreview by remember { mutableStateOf(true) }
 
     var simPointingMode by remember {
@@ -242,9 +247,25 @@ fun HomePage() {
             navigationPort = navGateway,
         ).also { orch ->
             orch.setViewerMode(initialViewerMode)
-            if (launchPreset == "ocr_led" || launchPreset == "dark_isolation") {
-                orch.updateEnhancementConfig { it.copy(enableLightPerceptionBlocks = true) }
+            // Hide non-threatening LOW-risk background boxes by default for 95%+ clear field of view
+            orch.updateEnhancementConfig { cfg ->
+                cfg.copy(
+                    showLowRiskContours = false,
+                    enableLightPerceptionBlocks = launchPreset == "ocr_led" ||
+                        launchPreset == "dark_isolation" ||
+                        launchPreset == "ultra_light_wings",
+                )
             }
+        }
+    }
+
+    val uiStatePre by orchestrator.uiState.collectAsState()
+    LaunchedEffect(launchPreset, uiStatePre.rangefinder.hasValidEcho) {
+        if (launchPreset == "rangefinder_span" &&
+            uiStatePre.rangefinder.hasValidEcho &&
+            uiStatePre.rangefinder.anchorA == null
+        ) {
+            orchestrator.markRangefinderWidthPoint()
         }
     }
 
@@ -314,9 +335,13 @@ fun HomePage() {
     }
 
     val cameraAnchor = remember { AnchorEntity(AnchorTarget.createCameraTarget()) }
+    val sceneBackdropEntity = remember { Entity() }
     val bottomHudEntity = remember { Entity() }
     val rightDrawerEntity = remember { Entity() }
     val spatialCalloutEntity = remember { Entity() }
+    val rangefinderEntity = remember { Entity() }
+    val leftGlowWingEntity = remember { Entity() }
+    val rightGlowWingEntity = remember { Entity() }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -327,10 +352,20 @@ fun HomePage() {
             audioOutput.release()
             mlKit2DObjectBackend.close()
             mlKitOcrBackend.close()
+            runCatching { sceneBackdropEntity.destroy() }
             runCatching { bottomHudEntity.destroy() }
             runCatching { rightDrawerEntity.destroy() }
             runCatching { spatialCalloutEntity.destroy() }
+            runCatching { rangefinderEntity.destroy() }
+            runCatching { leftGlowWingEntity.destroy() }
+            runCatching { rightGlowWingEntity.destroy() }
             runCatching { cameraAnchor.destroy() }
+        }
+    }
+
+    val rawCameraBitmap: ImageBitmap? = remember(uiState.latestCameraFrame) {
+        uiState.latestCameraFrame?.let { frame ->
+            ImageFrameBitmapConverter.toBitmap(frame).asImageBitmap()
         }
     }
 
@@ -354,32 +389,125 @@ fun HomePage() {
         }
     }
 
+    val showSceneBackdrop = sourceMode != PicoInputSourceMode.PICO_HARDWARE
     // Automatic side-panel collapse in Low-Vision & Severe Dark-Isolation modes
     val showTesterDrawer = uiState.viewerMode == DisplayViewerMode.TESTER_TRANSLUCENT && drawerExpanded
+    val showRangefinderHud = uiState.viewerMode == DisplayViewerMode.TESTER_TRANSLUCENT &&
+        uiState.rangefinder.enabled
 
-    // Floating in-scene 3D target callout shown in Low-Vision / Severe Dark-Isolation modes (or when traffic signal detected)
+    // Borderless peripheral light-perception wings for Ultra-Low-Vision mode (0 center grid clutter)
+    val showPeripheralLightWings = uiState.viewerMode == DisplayViewerMode.SEVERE_DARK_ISOLATION &&
+        uiState.enhancementConfig.enableLightPerceptionBlocks
+
+    // On-demand floating 3D target callout with 1.80 s anti-flicker hold latch & 3D spatial anchor smoothing
     val topSign = uiState.salient2DDetections.firstOrNull()
-    val showSpatialCallout = uiState.viewerMode != DisplayViewerMode.TESTER_TRANSLUCENT ||
-        topSign?.category?.isTrafficSignal == true
+    val rawTriggerActive = uiState.trackingHealth != TrackingHealth.LOST && (
+        uiState.pointingTarget != null ||
+            uiState.primaryHazard?.risk == RiskLevel.CRITICAL ||
+            topSign?.category?.isTrafficSignal == true
+        )
+    var calloutHoldUntilMs by remember { mutableStateOf(0L) }
+    var latchedCalloutState by remember { mutableStateOf<AssistUiState?>(null) }
+    var smoothedCalloutPos by remember { mutableStateOf(Vec3(0f, 1.82f, -1.36f)) }
 
-    val bottomHudComponent = attachmentPanelComponent(size = panelSize(920.dp, 148.dp)) {
+    if (uiState.trackingHealth == TrackingHealth.LOST || showPeripheralLightWings) {
+        calloutHoldUntilMs = 0L
+        latchedCalloutState = null
+    } else if (rawTriggerActive) {
+        calloutHoldUntilMs = SystemClock.elapsedRealtime() + 1800L
+        latchedCalloutState = uiState
+    }
+    val nowElapsedMs = SystemClock.elapsedRealtime()
+    val showSpatialCallout = !showPeripheralLightWings &&
+        uiState.trackingHealth != TrackingHealth.LOST &&
+        (rawTriggerActive || (latchedCalloutState != null && nowElapsedMs < calloutHoldUntilMs))
+    val effectiveCalloutState = if (rawTriggerActive) uiState else (latchedCalloutState ?: uiState)
+
+    val sceneBackdropComponent = attachmentPanelComponent(size = panelSize(2360.dp, 1328.dp)) {
+        PicoTheme {
+            if (showSceneBackdrop && rawCameraBitmap != null) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Image(
+                        bitmap = rawCameraBitmap,
+                        contentDescription = "3D空间场景透视画面",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    if (uiState.viewerMode == DisplayViewerMode.SEVERE_DARK_ISOLATION) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    PicoTheme.colorScheme.labelPrimary.copy(
+                                        alpha = uiState.enhancementConfig.backgroundDimAlpha.coerceIn(0.70f, 0.96f),
+                                    ),
+                                ),
+                        )
+                    }
+                }
+            } else {
+                Spacer(modifier = Modifier.width(1.dp).height(1.dp))
+            }
+        }
+    }
+
+    val rangefinderComponent = attachmentPanelComponent(size = panelSize(440.dp, 82.dp)) {
+        PicoTheme {
+            if (showRangefinderHud) {
+                LaserRangefinderReticlePill(reading = uiState.rangefinder)
+            } else {
+                Spacer(modifier = Modifier.width(1.dp).height(1.dp))
+            }
+        }
+    }
+
+    val leftGlowWingComponent = attachmentPanelComponent(size = panelSize(128.dp, 460.dp)) {
+        PicoTheme {
+            if (showPeripheralLightWings) {
+                PeripheralLightGlowWing(
+                    grid = uiState.lightPerceptionGrid,
+                    isLeft = true,
+                    brightPhase = slowPulseBrightPhase,
+                )
+            } else {
+                Spacer(modifier = Modifier.width(1.dp).height(1.dp))
+            }
+        }
+    }
+
+    val rightGlowWingComponent = attachmentPanelComponent(size = panelSize(128.dp, 460.dp)) {
+        PicoTheme {
+            if (showPeripheralLightWings) {
+                PeripheralLightGlowWing(
+                    grid = uiState.lightPerceptionGrid,
+                    isLeft = false,
+                    brightPhase = slowPulseBrightPhase,
+                )
+            } else {
+                Spacer(modifier = Modifier.width(1.dp).height(1.dp))
+            }
+        }
+    }
+
+    val bottomHudComponent = attachmentPanelComponent(size = panelSize(900.dp, 76.dp)) {
         PicoTheme {
             TranslucentBottomArHud(
                 state = uiState,
                 drawerExpanded = showTesterDrawer,
                 onCycleViewerMode = {
                     orchestrator.cycleViewerMode()
-                    drawerExpanded = true
+                    drawerExpanded = false
                 },
                 onToggleDrawerOrReturnTester = {
                     if (uiState.viewerMode != DisplayViewerMode.TESTER_TRANSLUCENT) {
                         orchestrator.setViewerMode(DisplayViewerMode.TESTER_TRANSLUCENT)
-                        drawerExpanded = true
+                        drawerExpanded = false
                     } else {
                         drawerExpanded = !drawerExpanded
                     }
                 },
-                onToggleSimAmap = { navGateway.toggleSimulatedWalkingRoute() },
+                onToggleRangefinder = { orchestrator.toggleRangefinder() },
+                onMarkRangeWidth = { orchestrator.markRangefinderWidthPoint() },
                 onCycleDarkness = {
                     val cur = uiState.enhancementConfig.backgroundDimAlpha
                     val next = when {
@@ -423,7 +551,9 @@ fun HomePage() {
                     },
                     onSelectViewerMode = { mode ->
                         orchestrator.setViewerMode(mode)
-                        drawerExpanded = true
+                        if (mode != DisplayViewerMode.TESTER_TRANSLUCENT) {
+                            drawerExpanded = false
+                        }
                     },
                     onCycleAcousticProfile = { orchestrator.cycleAcousticProfile() },
                     onToggleMute = { orchestrator.setVoiceMuted(!uiState.voiceMuted) },
@@ -469,7 +599,7 @@ fun HomePage() {
         PicoTheme {
             if (showSpatialCallout) {
                 SpatialTargetCalloutCard(
-                    state = uiState,
+                    state = effectiveCalloutState,
                     magnifierBitmap = magnifierBitmap,
                     slowPulseBrightPhase = slowPulseBrightPhase,
                 )
@@ -496,26 +626,75 @@ fun HomePage() {
                 renderer.updateHeadCenter(headVec)
             }
 
-            // Hide right testing sub-panel completely when in Low-Vision / Severe Dark-Isolation mode
-            rightDrawerEntity.components[TransformComponent::class.java]?.apply {
-                if (showTesterDrawer) {
-                    setPosition(Vector3(0.45f, 1.48f, -1.18f))
-                    setQuaternion(com.pico.spatial.core.math.Quat(0f, -0.1219f, 0f, 0.9925f))
+            sceneBackdropEntity.components[TransformComponent::class.java]?.apply {
+                if (showSceneBackdrop) {
+                    setPosition(Vector3(0f, 1.60f, -2.55f))
+                    scaleVector = Vector3(5.65f, 5.65f, 1f)
                 } else {
                     setPosition(Vector3(0f, -40f, 8f))
                 }
             }
 
-            // Position floating 3D callout card near the detected sign / locked target / primary hazard
+            // Hide right testing sub-panel completely when collapsed or in Low-Vision / Severe Dark-Isolation mode
+            rightDrawerEntity.components[TransformComponent::class.java]?.apply {
+                if (showTesterDrawer) {
+                    setPosition(Vector3(0.64f, 1.64f, -1.22f))
+                    setQuaternion(com.pico.spatial.core.math.Quat(0f, -0.10f, 0f, 0.995f))
+                    scaleVector = Vector3(1.56f, 1.56f, 1f)
+                } else {
+                    setPosition(Vector3(0f, -40f, 8f))
+                }
+            }
+
+            // Center sightline Laser Rangefinder pill (Sighted Tester mode only)
+            rangefinderEntity.components[TransformComponent::class.java]?.apply {
+                if (showRangefinderHud) {
+                    val offsetX = ((uiState.rangefinder.aimU - 0.5f) * 0.75f).coerceIn(-0.32f, 0.32f)
+                    val offsetY = (1.46f - (uiState.rangefinder.aimV - 0.62f) * 0.45f).coerceIn(1.26f, 1.68f)
+                    setPosition(Vector3(offsetX, offsetY, -1.30f))
+                    scaleVector = Vector3(1.68f, 1.68f, 1f)
+                } else {
+                    setPosition(Vector3(0f, -40f, 8f))
+                }
+            }
+
+            // Borderless peripheral light-perception wings for Ultra-Low-Vision tier
+            leftGlowWingEntity.components[TransformComponent::class.java]?.apply {
+                if (showPeripheralLightWings) {
+                    setPosition(Vector3(-1.08f, 1.60f, -1.18f))
+                    setQuaternion(com.pico.spatial.core.math.Quat(0f, 0.12f, 0f, 0.9928f))
+                    scaleVector = Vector3(2.45f, 2.45f, 1f)
+                } else {
+                    setPosition(Vector3(0f, -40f, 8f))
+                }
+            }
+            rightGlowWingEntity.components[TransformComponent::class.java]?.apply {
+                if (showPeripheralLightWings) {
+                    setPosition(Vector3(1.08f, 1.60f, -1.18f))
+                    setQuaternion(com.pico.spatial.core.math.Quat(0f, -0.12f, 0f, 0.9928f))
+                    scaleVector = Vector3(2.45f, 2.45f, 1f)
+                } else {
+                    setPosition(Vector3(0f, -40f, 8f))
+                }
+            }
+
+            // Position floating 3D callout card near the detected sign / locked target / primary hazard with smooth 3D damping
             spatialCalloutEntity.components[TransformComponent::class.java]?.apply {
                 if (showSpatialCallout) {
-                    val anchorPos = uiState.pointingTarget?.worldHitPoint
-                        ?: uiState.primaryHazard?.worldPosition
-                        ?: Vec3(0f, 1.42f, -1.36f)
-                    val cx = anchorPos.x.coerceIn(-0.34f, 0.24f)
-                    val cy = (anchorPos.y + 0.16f).coerceIn(1.34f, 1.58f)
-                    val cz = anchorPos.z.coerceIn(-1.55f, -1.20f)
-                    setPosition(Vector3(cx, cy, cz))
+                    val anchorPos = effectiveCalloutState.pointingTarget?.worldHitPoint
+                        ?: effectiveCalloutState.primaryHazard?.worldPosition
+                        ?: Vec3(0f, 1.76f, -1.36f)
+                    val targetX = anchorPos.x.coerceIn(-0.38f, 0.28f)
+                    val targetY = (anchorPos.y + 0.26f).coerceIn(1.78f, 1.96f)
+                    val targetZ = anchorPos.z.coerceIn(-1.50f, -1.26f)
+                    val nextSmooth = Vec3(
+                        x = smoothedCalloutPos.x * 0.78f + targetX * 0.22f,
+                        y = smoothedCalloutPos.y * 0.78f + targetY * 0.22f,
+                        z = smoothedCalloutPos.z * 0.78f + targetZ * 0.22f,
+                    )
+                    smoothedCalloutPos = nextSmooth
+                    setPosition(Vector3(nextSmooth.x, nextSmooth.y, nextSmooth.z))
+                    scaleVector = Vector3(1.65f, 1.65f, 1f)
                 } else {
                     setPosition(Vector3(0f, -40f, 8f))
                 }
@@ -527,14 +706,41 @@ fun HomePage() {
         content.addEntity(audioOutput.audioBeaconEntity)
         audioOutput.attachSpatialAudioBeacon()
 
-        bottomHudEntity.components[TransformComponent::class.java]?.setPosition(
-            Vector3(0f, 1.06f, -1.24f),
-        )
+        sceneBackdropEntity.components[TransformComponent::class.java]?.apply {
+            setPosition(Vector3(0f, 1.60f, -2.55f))
+            scaleVector = Vector3(5.65f, 5.65f, 1f)
+        }
+        sceneBackdropEntity.components.set(sceneBackdropComponent)
+        content.addEntity(sceneBackdropEntity)
+
+        bottomHudEntity.components[TransformComponent::class.java]?.apply {
+            setPosition(Vector3(0f, 1.00f, -1.25f))
+            scaleVector = Vector3(1.68f, 1.68f, 1f)
+        }
         bottomHudEntity.components.set(bottomHudComponent)
         content.addEntity(bottomHudEntity)
 
+        rangefinderEntity.components[TransformComponent::class.java]?.apply {
+            setPosition(Vector3(0f, 1.46f, -1.30f))
+            scaleVector = Vector3(1.68f, 1.68f, 1f)
+        }
+        rangefinderEntity.components.set(rangefinderComponent)
+        content.addEntity(rangefinderEntity)
+
+        leftGlowWingEntity.components[TransformComponent::class.java]?.setPosition(
+            Vector3(0f, -40f, 8f),
+        )
+        leftGlowWingEntity.components.set(leftGlowWingComponent)
+        content.addEntity(leftGlowWingEntity)
+
+        rightGlowWingEntity.components[TransformComponent::class.java]?.setPosition(
+            Vector3(0f, -40f, 8f),
+        )
+        rightGlowWingEntity.components.set(rightGlowWingComponent)
+        content.addEntity(rightGlowWingEntity)
+
         rightDrawerEntity.components[TransformComponent::class.java]?.apply {
-            setPosition(Vector3(0.45f, 1.48f, -1.18f))
+            setPosition(Vector3(0f, -40f, 8f))
             setQuaternion(com.pico.spatial.core.math.Quat(0f, -0.1219f, 0f, 0.9925f))
         }
         rightDrawerEntity.components.set(rightDrawerComponent)
@@ -549,32 +755,165 @@ fun HomePage() {
 }
 
 @Composable
+private fun LaserRangefinderReticlePill(reading: RangefinderReading) {
+    val colors = PicoTheme.colorScheme
+    val typo = PicoTheme.typography
+
+    val slant = reading.slantDistanceM
+    val clearance = reading.horizontalClearanceM
+    val accent = when {
+        slant == null -> colors.labelPrimaryLight.copy(alpha = 0.65f)
+        slant < 1.25f -> colors.error
+        slant < 2.30f -> colors.alert
+        else -> colors.passable
+    }
+
+    val mainLine = if (slant != null && clearance != null) {
+        val sStr = "${(slant * 100f).roundToInt() / 100f} m"
+        val cStr = "${(clearance * 10f).roundToInt() / 10f} m"
+        val tag = reading.targetLabel?.let { " · $it" }.orEmpty()
+        "◎ 测距 $sStr  |  水平净空 $cStr$tag"
+    } else {
+        "◎ 无深度回波 (镜面/天空/超量程)"
+    }
+
+    val spanM = reading.measuredSpanM
+    val subLine = when {
+        spanM != null -> {
+            val wStr = "${(spanM * 100f).roundToInt() / 100f} m"
+            if (reading.isSpanPassable == true) {
+                "通道净宽 $wStr · 可通行 (>=0.75m)"
+            } else {
+                "通道净宽 $wStr · 窄道禁行 (<0.75m)"
+            }
+        }
+        reading.anchorA != null -> "已钉 A 点 -> 移至右侧边界再按 [测宽]"
+        else -> null
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.labelPrimary.copy(alpha = 0.42f), RoundedCornerShape(18.dp))
+            .border(1.dp, accent, RoundedCornerShape(18.dp))
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = mainLine,
+            style = typo.titleSmall,
+            color = accent,
+        )
+        if (subLine != null) {
+            Text(
+                text = subLine,
+                style = typo.labelSmall,
+                color = if (reading.isSpanPassable == false) colors.error else colors.labelPrimaryLight,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PeripheralLightGlowWing(
+    grid: LightPerceptionGrid?,
+    isLeft: Boolean,
+    brightPhase: Boolean,
+) {
+    val colors = PicoTheme.colorScheme
+    val colsToCheck = if (isLeft) listOf(0, 1, 2) else listOf(2, 3, 4)
+    var maxRisk = RiskLevel.LOW
+    var maxLum = 0f
+    var shouldPulse = false
+    for (r in 0..2) {
+        for (c in colsToCheck) {
+            val cell = grid?.cellAt(c, r) ?: continue
+            val weight = if (c == 2) 0.65f else 1.0f
+            val effLum = cell.luminance * weight
+            if (effLum > maxLum) maxLum = effLum
+            if (cell.risk.severity > maxRisk.severity) maxRisk = cell.risk
+            if (cell.pulseSlow3Hz) shouldPulse = true
+        }
+    }
+    if (maxLum <= 0.02f) {
+        // Pure dark zero-glare transparency when sector is safe
+        Spacer(modifier = Modifier.fillMaxSize())
+        return
+    }
+    val alpha = if (shouldPulse) {
+        if (brightPhase) 0.92f else 0.24f
+    } else {
+        maxLum.coerceIn(0.45f, 0.85f)
+    }
+    val glowColor = when (maxRisk) {
+        RiskLevel.CRITICAL -> colors.labelPrimaryLight.copy(alpha = alpha)
+        else -> colors.alert.copy(alpha = alpha)
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(glowColor, RoundedCornerShape(56.dp)),
+    )
+}
+
+@Composable
 private fun TranslucentBottomArHud(
     state: AssistUiState,
     drawerExpanded: Boolean,
     onCycleViewerMode: () -> Unit,
     onToggleDrawerOrReturnTester: () -> Unit,
-    onToggleSimAmap: () -> Unit,
+    onToggleRangefinder: () -> Unit,
+    onMarkRangeWidth: () -> Unit,
     onCycleDarkness: () -> Unit,
 ) {
     val colors = PicoTheme.colorScheme
     val typo = PicoTheme.typography
 
-    val isSevereDark = state.viewerMode == DisplayViewerMode.SEVERE_DARK_ISOLATION
-    val isWearerClean = state.viewerMode != DisplayViewerMode.TESTER_TRANSLUCENT
-    val backingAlpha = when (state.viewerMode) {
-        DisplayViewerMode.TESTER_TRANSLUCENT -> 0.48f
-        DisplayViewerMode.LOW_VISION_CONTOUR -> 0.54f
-        DisplayViewerMode.SEVERE_DARK_ISOLATION -> 0.86f
+    // In Low-Vision & Severe Dark-Isolation modes: ZERO persistent full-width bottom bar!
+    // Only a tiny unobtrusive bottom-right mode switcher pill so 97%+ of the field stays completely clear.
+    if (state.viewerMode != DisplayViewerMode.TESTER_TRANSLUCENT) {
+        val isSevere = state.viewerMode == DisplayViewerMode.SEVERE_DARK_ISOLATION
+        val dimPct = (state.enhancementConfig.backgroundDimAlpha * 100f).roundToInt()
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.CenterEnd,
+        ) {
+            Row(
+                modifier = Modifier
+                    .background(colors.labelPrimary.copy(alpha = 0.44f), RoundedCornerShape(18.dp))
+                    .border(1.dp, colors.dividerLine, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(onClick = onCycleViewerMode) {
+                    Text(
+                        text = if (isSevere) "态3:重度压暗" else "态2:弱视增强",
+                        style = typo.labelSmall,
+                    )
+                }
+                if (isSevere) {
+                    Button(onClick = onCycleDarkness) {
+                        Text(text = "$dimPct%", style = typo.labelSmall)
+                    }
+                }
+                Button(onClick = onToggleDrawerOrReturnTester) {
+                    Text(text = "回测试", style = typo.labelSmall)
+                }
+            }
+        }
+        return
     }
 
+    // Mode 1 (Sighted Tester): Ultra-slim single-row 95%-unobstructed micro-capsule bar
     val topSign = state.salient2DDetections.firstOrNull()
-    val criticalHazard = state.primaryHazard?.takeIf { it.risk == RiskLevel.CRITICAL }
+    val primary = state.primaryHazard
     val riskBorderColor = when {
-        criticalHazard != null -> colors.error
+        primary?.risk == RiskLevel.CRITICAL -> colors.error
         topSign?.category == VisualSignCategory.TRAFFIC_LIGHT_RED ||
             topSign?.category == VisualSignCategory.SIGN_NO_ENTRY -> colors.error
-        state.primaryHazard?.risk == RiskLevel.WARN ||
+        primary?.risk == RiskLevel.WARN ||
             topSign?.category == VisualSignCategory.TRAFFIC_LIGHT_YELLOW -> colors.alert
         else -> colors.passable
     }
@@ -582,187 +921,71 @@ private fun TranslucentBottomArHud(
     val nav = state.navigationTelemetry
     val navActive = nav.state == NavigationConnectionState.AMAP_ROUTING ||
         nav.state == NavigationConnectionState.SIMULATED_ROUTING
+    val pitchTag = primary?.let {
+        "${FeedbackEvent.SpatialBeep.defaultPitchForDistance(it.distanceM, it.risk)}Hz"
+    } ?: "静音待机"
+
+    val compactStatus = buildString {
+        if (navActive) {
+            append("${nav.maneuver.arrowSymbol}${nav.distanceToManeuverM}m${nav.maneuver.labelZh} · ")
+        }
+        append("播报:\"${state.lastAnnouncement}\"")
+        append(" · 声呐:$pitchTag")
+        val l = state.hapticTelemetry.leftLevel
+        val r = state.hapticTelemetry.rightLevel
+        if (l > 0 || r > 0) {
+            append(" · 震动L$l/R$r")
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.labelPrimary.copy(alpha = backingAlpha), RoundedCornerShape(22.dp))
-            .border(if (isSevereDark) 3.dp else 2.dp, riskBorderColor, RoundedCornerShape(22.dp))
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .background(colors.labelPrimary.copy(alpha = 0.44f), RoundedCornerShape(20.dp))
+            .border(1.dp, riskBorderColor, RoundedCornerShape(20.dp))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxSize(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Left Directional Haptic Bar
-            HapticVerticalMeter(label = "L", level = state.hapticTelemetry.leftLevel)
+            Text(
+                text = compactStatus,
+                style = typo.labelLarge,
+                color = colors.labelPrimaryLight,
+                modifier = Modifier.weight(1f),
+            )
 
-            // AMap Turn-by-Turn Navigation Capsule
-            Column(
-                modifier = Modifier
-                    .width(215.dp)
-                    .fillMaxHeight()
-                    .background(colors.fillSecondary.copy(alpha = 0.34f), RoundedCornerShape(14.dp))
-                    .border(1.dp, colors.dividerLine, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.SpaceBetween,
-            ) {
-                if (navActive) {
-                    Text(
-                        text = "${nav.maneuver.arrowSymbol} ${nav.distanceToManeuverM}m ${nav.maneuver.labelZh}",
-                        style = typo.titleMedium,
-                        color = colors.alert,
-                    )
-                    Text(
-                        text = "${nav.roadName ?: "步行路线"} · 终:${nav.destinationName ?: "目的地"}",
-                        style = typo.bodySmall,
-                        color = colors.labelPrimaryLight,
-                    )
-                } else {
-                    Text(
-                        text = "高德导航：${nav.state.labelZh}",
-                        style = typo.labelLarge,
-                        color = colors.labelPrimaryLight,
-                    )
-                    Button(onClick = onToggleSimAmap, modifier = Modifier.fillMaxWidth()) {
-                        Text(text = "一键体验高德步行路线", style = typo.labelMedium)
-                    }
-                }
-            }
-
-            // Center Primary Hazard / 2D Traffic Signal / Spoken Guidance Strip
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
-                verticalArrangement = Arrangement.SpaceEvenly,
-            ) {
-                val primaryHeadline = when {
-                    criticalHazard != null -> {
-                        val dir = SpatialMath.describeDirectionZh(criticalHazard.azimuthDeg)
-                        val dist = "${(criticalHazard.distanceM * 10f).roundToInt() / 10f}m"
-                        "紧急避障 [CRITICAL]：$dir $dist · ${criticalHazard.label ?: criticalHazard.semantic.displayNameZh}"
-                    }
-                    topSign != null -> {
-                        val pct = (topSign.confidence * 100f).roundToInt()
-                        val distTag = topSign.estimatedDistanceM?.takeIf { it > 0.3f }?.let {
-                            " ${(it * 10f).roundToInt() / 10f}m"
-                        }.orEmpty()
-                        "2D标识 [${topSign.category.displayNameZh}$distTag $pct%] · ${topSign.formatAnnouncementZh()}"
-                    }
-                    !state.hasFreshEnvironmentFrame -> "空间扫描预热中，请缓步观察"
-                    state.primaryHazard != null -> {
-                        val h = state.primaryHazard!!
-                        val dir = SpatialMath.describeDirectionZh(h.azimuthDeg)
-                        val dist = "${(h.distanceM * 10f).roundToInt() / 10f}m"
-                        "避障 [${h.risk.name}]：$dir $dist · ${h.label ?: h.semantic.displayNameZh}"
-                    }
-                    else -> "前方 4.5m 内通行畅通"
-                }
-
+            Button(onClick = onToggleRangefinder) {
                 Text(
-                    text = primaryHeadline,
-                    style = if (isWearerClean) typo.titleMedium else typo.titleSmall,
-                    color = if (isSevereDark) colors.alert else riskBorderColor,
-                )
-
-                val secondaryLine = state.lastRecognition?.let { rec ->
-                    "识别结果 [${rec.backendId}]：${rec.summaryText}"
-                } ?: "语音播报(${state.acousticProfile.displayNameZh})：${state.lastAnnouncement}"
-
-                Text(
-                    text = secondaryLine,
-                    style = if (isWearerClean) typo.bodyMedium else typo.bodySmall,
-                    color = colors.labelPrimaryLight,
+                    text = if (state.rangefinder.enabled) "测距:开" else "测距:关",
+                    style = typo.labelSmall,
                 )
             }
 
-            // Right Directional Haptic Bar
-            HapticVerticalMeter(label = "R", level = state.hapticTelemetry.rightLevel)
-
-            // Viewer Mode & Sub-Panel Collapse Controls
-            Column(
-                modifier = Modifier
-                    .width(148.dp)
-                    .fillMaxHeight(),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Button(onClick = onCycleViewerMode, modifier = Modifier.fillMaxWidth().weight(1f)) {
-                    val modeShort = when (state.viewerMode) {
-                        DisplayViewerMode.TESTER_TRANSLUCENT -> "态1:测试半透明"
-                        DisplayViewerMode.LOW_VISION_CONTOUR -> "态2:弱视无副屏"
-                        DisplayViewerMode.SEVERE_DARK_ISOLATION -> "态3:重度压暗高光"
+            if (state.rangefinder.enabled) {
+                Button(onClick = onMarkRangeWidth) {
+                    val widthBtn = when {
+                        state.rangefinder.measuredSpanM != null -> "重测宽"
+                        state.rangefinder.anchorA != null -> "钉B点"
+                        else -> "测宽"
                     }
-                    Text(text = modeShort, style = typo.labelMedium)
+                    Text(text = widthBtn, style = typo.labelSmall)
                 }
+            }
 
-                if (isSevereDark) {
-                    val dimPct = (state.enhancementConfig.backgroundDimAlpha * 100f).roundToInt()
-                    Row(
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Button(onClick = onCycleDarkness, modifier = Modifier.weight(1f).fillMaxHeight()) {
-                            Text(text = "压暗$dimPct%", style = typo.labelSmall)
-                        }
-                        Button(onClick = onToggleDrawerOrReturnTester, modifier = Modifier.weight(1f).fillMaxHeight()) {
-                            Text(text = "展开副屏", style = typo.labelSmall)
-                        }
-                    }
-                } else {
-                    Button(
-                        onClick = onToggleDrawerOrReturnTester,
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                    ) {
-                        val btnText = when {
-                            state.viewerMode != DisplayViewerMode.TESTER_TRANSLUCENT -> "展开测试副屏"
-                            drawerExpanded -> "收起测试副屏"
-                            else -> "展开测试副屏"
-                        }
-                        Text(text = btnText, style = typo.labelMedium)
-                    }
-                }
+            Button(onClick = onCycleViewerMode) {
+                Text(text = "切弱视态", style = typo.labelSmall)
+            }
+
+            Button(onClick = onToggleDrawerOrReturnTester) {
+                Text(
+                    text = if (drawerExpanded) "收起 ×" else "调试 >",
+                    style = typo.labelSmall,
+                )
             }
         }
-    }
-}
-
-@Composable
-private fun HapticVerticalMeter(
-    label: String,
-    level: Int,
-) {
-    val colors = PicoTheme.colorScheme
-    val typo = PicoTheme.typography
-    val active = level > 0
-    val barColor = when {
-        level >= 190 -> colors.error
-        level > 0 -> colors.alert
-        else -> colors.fillSecondary.copy(alpha = 0.25f)
-    }
-    Column(
-        modifier = Modifier
-            .width(26.dp)
-            .fillMaxHeight()
-            .background(colors.fillSecondary.copy(alpha = 0.24f), RoundedCornerShape(10.dp))
-            .border(1.dp, if (active) barColor else colors.dividerLine, RoundedCornerShape(10.dp))
-            .padding(vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(text = label, style = typo.labelSmall, color = colors.labelPrimaryLight)
-        Box(
-            modifier = Modifier
-                .width(12.dp)
-                .height(48.dp)
-                .background(barColor, RoundedCornerShape(6.dp)),
-        )
-        Text(
-            text = if (active) "$level" else "0",
-            style = typo.labelSmall,
-            color = if (active) colors.alert else colors.labelPrimaryLight.copy(alpha = 0.6f),
-        )
     }
 }
 

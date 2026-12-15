@@ -20,6 +20,7 @@ targets:
       - path: BlindAssistPad
         excludes:
           - "Resources/**"
+      - path: BlindAssistPad/Assets.xcassets
       - path: BlindAssistPad/Resources/TestVideos
         type: folder
         buildPhase: resources

@@ -42,9 +42,20 @@ struct PadAssistMainView: View {
 
             // 2. Floating Top Status & In-Place Low-Vision Callout Layer
             VStack(spacing: 0) {
-                topHeaderBar
-                    .padding(.horizontal, 18)
-                    .padding(.top, 12)
+                if viewerMode == .testerTranslucent {
+                    topHeaderBar
+                        .padding(.horizontal, 18)
+                        .padding(.top, 12)
+                }
+
+                Spacer()
+
+                if viewerMode == .testerTranslucent,
+                   let rf = vm.uiState?.rangefinder,
+                   rf.enabled {
+                    rangefinderCenterOverlay(rf)
+                        .padding(.bottom, 12)
+                }
 
                 Spacer()
 
@@ -93,11 +104,52 @@ struct PadAssistMainView: View {
     }
 
     private var shouldShowFloatingCallout: Bool {
-        if viewerMode != .testerTranslucent { return true }
+        if vm.uiState?.pointingTarget != nil { return true }
+        if vm.uiState?.primaryHazard?.risk == .critical { return true }
         if let topSign = vm.uiState?.salient2DDetections.first, topSign.category.isTrafficSignal {
             return true
         }
         return false
+    }
+
+    private func rangefinderCenterOverlay(_ rf: RangefinderReading) -> some View {
+        let slant = rf.slantDistanceM?.floatValue
+        let clr = rf.horizontalClearanceM?.floatValue
+        let accent: Color = {
+            guard let s = slant else { return .gray }
+            if s < 1.25 { return .red }
+            if s < 2.30 { return .yellow }
+            return .green
+        }()
+
+        let mainText: String = {
+            if let s = slant, let c = clr {
+                let tag = rf.targetLabel.map { " · \($0)" } ?? ""
+                return String(format: "◎ 测距 %.2f m  |  水平净空 %.1f m%@", s, c, tag)
+            }
+            return "◎ 无深度回波"
+        }()
+
+        return VStack(spacing: 4) {
+            Text(mainText)
+                .font(.subheadline.bold())
+                .foregroundStyle(accent)
+            if let span = rf.measuredSpanM?.floatValue {
+                let ok = rf.isSpanPassable?.boolValue == true
+                Text(String(format: "通道净宽 %.2f m · %@", span, ok ? "可通行" : "窄道禁行"))
+                    .font(.caption2.bold())
+                    .foregroundStyle(ok ? .green : .red)
+            } else if rf.anchorA != nil {
+                Text("已钉 A 点 -> 移至右侧边界再按 [测宽]")
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.9))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Color.black.opacity(0.46))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(accent, lineWidth: 1.5))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
     // MARK: - Full-Bleed Spatial Stage + 88% Severe Dark-Isolation Layer
@@ -364,6 +416,22 @@ struct PadAssistMainView: View {
                 .foregroundStyle(isSevereDark ? .black : .white)
 
                 HStack(spacing: 6) {
+                    if viewerMode == .testerTranslucent {
+                        Button(vm.uiState?.rangefinder.enabled == true ? "测距:开" : "测距:关") {
+                            vm.toggleRangefinder()
+                        }
+                        .font(.caption2.bold())
+                        .buttonStyle(.bordered)
+
+                        if vm.uiState?.rangefinder.enabled == true {
+                            Button(vm.uiState?.rangefinder.anchorA != nil && vm.uiState?.rangefinder.measuredSpanM == nil ? "钉B点" : "测宽") {
+                                vm.markRangefinderWidthPoint()
+                            }
+                            .font(.caption2.bold())
+                            .buttonStyle(.bordered)
+                        }
+                    }
+
                     if isSevereDark {
                         let pct = Int(((vm.uiState?.enhancementConfig.backgroundDimAlpha ?? 0.88) * 100).rounded())
                         Button("压暗\(pct)%") {
@@ -373,7 +441,7 @@ struct PadAssistMainView: View {
                         .buttonStyle(.bordered)
                     }
 
-                    Button(showTesterDrawer ? "收起副屏" : "展开副屏") {
+                    Button(showTesterDrawer ? "收起 ×" : "调试 >") {
                         vm.toggleDrawerOrReturnTester()
                     }
                     .font(.caption2.bold())

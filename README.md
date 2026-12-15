@@ -85,7 +85,7 @@ An open-source, modular **Mixed-Reality Blind Guidance & Low-Vision Visual Enhan
 # Run on PICO Emulator (6.3.1+) or PICO 4 Ultra Headset
 pico-cli emulator start --avd PicoSpatial_AVD
 pico-cli app install app/build/outputs/apk/debug/Solclair-pico-debug.apk --device emulator-5554
-pico-cli app launch com.example.picospatialstarter.p2026a1b2 --device emulator-5554
+pico-cli app launch com.visest.solclair --device emulator-5554
 ```
 
 For **iPadOS (`Solclair`)** cloud `.ipa` builds on GitHub Actions and Windows sideloading / macOS Xcode instructions, see [iosApp/README.md](iosApp/README.md).

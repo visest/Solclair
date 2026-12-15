@@ -35,7 +35,10 @@ iosApp/Pods/
 iosApp/Frameworks/*.xcframework
 
 # PICO & Agent local runtime state / secrets
-.pico-env.json
+/.pico-env.json
+/assets/
+/.vibelab/
+.vibelab/
 .agents/
 GEMINI.md
 PICO-SPATIAL-AGENTIC-TOOLS.AGENTS.md

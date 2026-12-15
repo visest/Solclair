@@ -26,11 +26,13 @@ import com.blindassist.contracts.PointingSource
 import com.blindassist.contracts.PointingTarget
 import com.blindassist.contracts.Pose
 import com.blindassist.contracts.PrivacyPolicy
+import com.blindassist.contracts.RangefinderReading
 import com.blindassist.contracts.RecognitionMode
 import com.blindassist.contracts.RecognitionResult
 import com.blindassist.contracts.RecognitionRouter
 import com.blindassist.contracts.RecognitionTask
 import com.blindassist.contracts.RgbaColor
+import com.blindassist.contracts.Roi
 import com.blindassist.contracts.Salient2DDetection
 import com.blindassist.contracts.SceneRenderPort
 import com.blindassist.contracts.SensorFrame
@@ -38,6 +40,7 @@ import com.blindassist.contracts.SensorInputNormalizer
 import com.blindassist.contracts.SensorInputPort
 import com.blindassist.contracts.Stamp
 import com.blindassist.contracts.TrackingHealth
+import com.blindassist.contracts.Vec3
 import com.blindassist.contracts.VisualSignCategory
 import com.blindassist.feature.feedback.HapticPulsePlanner
 import com.blindassist.geometry.DepthSpaceProjector
@@ -81,6 +84,7 @@ data class AssistUiState(
     val salient2DDetections: List<Salient2DDetection> = emptyList(),
     val latestCameraFrame: CapturedImageFrame? = null,
     val navigationTelemetry: NavigationTelemetry = NavigationTelemetry(),
+    val rangefinder: RangefinderReading = RangefinderReading(),
 )
 
 private val AssistUiState.audioEnabled: Boolean
@@ -143,6 +147,11 @@ class BlindAssistOrchestrator(
     private val _uiState = MutableStateFlow(AssistUiState(recognitionMode = initialMode))
     val uiState: StateFlow<AssistUiState> = _uiState.asStateFlow()
 
+    private data class PersistedSignEntry(
+        val detection: Salient2DDetection,
+        val lastObservedNs: Long,
+    )
+
     private val hazardAudio = HazardAudioPolicy(feedbackArbiter)
     private var capabilitiesJob: Job? = null
     private var navigationJob: Job? = null
@@ -152,6 +161,7 @@ class BlindAssistOrchestrator(
     private var lastSalientScanNs: Long? = null
     private var lastAnnouncedSignCategory: VisualSignCategory? = null
     private var lastSignSeenNs = 0L
+    private val persistedSigns = LinkedHashMap<VisualSignCategory, PersistedSignEntry>()
     private val hapticPlanner = HapticPulsePlanner()
     private var lastPulseNs: Long? = null
     private var pulseExpiry: Job? = null
@@ -169,6 +179,11 @@ class BlindAssistOrchestrator(
     private var lastTriggeredRequestId: Long = -1L
     private var lastTriggeredOcrMode: Boolean = false
     private var currentWorldEpoch: Long = 0L
+    private var rangefinderEnabled: Boolean = true
+    private var rangeAnchorA: Vec3? = null
+    private var rangeAnchorB: Vec3? = null
+    private var lastValidRangeReading: RangefinderReading? = null
+    private var lastValidRangeNs: Long = 0L
 
     fun start(
         scope: CoroutineScope,
@@ -236,6 +251,10 @@ class BlindAssistOrchestrator(
         domeClearedByLoss = false
         resetPulse()
         resetViewport()
+        rangeAnchorA = null
+        rangeAnchorB = null
+        lastValidRangeReading = null
+        lastValidRangeNs = 0L
         peripheralLightArray.clear()
         _uiState.update {
             AssistUiState(
@@ -243,6 +262,7 @@ class BlindAssistOrchestrator(
                 recognitionMode = it.recognitionMode,
                 voiceMuted = it.voiceMuted,
                 acousticProfile = it.acousticProfile,
+                rangefinder = RangefinderReading(enabled = rangefinderEnabled),
             )
         }
         inputNormalizer.reset()
@@ -323,6 +343,73 @@ class BlindAssistOrchestrator(
         if (muted) silenceAudio()
     }
 
+    fun setRangefinderEnabled(enabled: Boolean) {
+        rangefinderEnabled = enabled
+        if (!enabled) {
+            rangeAnchorA = null
+            rangeAnchorB = null
+            lastValidRangeReading = null
+            lastValidRangeNs = 0L
+        }
+        _uiState.update {
+            it.copy(
+                rangefinder = if (enabled) {
+                    it.rangefinder.copy(enabled = true)
+                } else {
+                    RangefinderReading(enabled = false)
+                },
+            )
+        }
+    }
+
+    fun toggleRangefinder() {
+        setRangefinderEnabled(!rangefinderEnabled)
+    }
+
+    fun markRangefinderWidthPoint() {
+        val hit = uiState.value.rangefinder.hitPointWorld ?: return
+        if (rangeAnchorA == null || rangeAnchorB != null) {
+            rangeAnchorA = hit
+            rangeAnchorB = null
+        } else {
+            rangeAnchorB = hit
+        }
+        val a = rangeAnchorA
+        val b = rangeAnchorB
+        val span = if (a != null && b != null) {
+            val dx = b.x - a.x
+            val dz = b.z - a.z
+            kotlin.math.sqrt(dx * dx + dz * dz)
+        } else {
+            null
+        }
+        _uiState.update {
+            it.copy(
+                rangefinder = it.rangefinder.copy(
+                    anchorA = a,
+                    anchorB = b,
+                    measuredSpanM = span,
+                    isSpanPassable = span?.let { s -> s >= 0.75f },
+                ),
+            )
+        }
+    }
+
+    fun clearRangefinderWidthPoints() {
+        rangeAnchorA = null
+        rangeAnchorB = null
+        _uiState.update {
+            it.copy(
+                rangefinder = it.rangefinder.copy(
+                    anchorA = null,
+                    anchorB = null,
+                    measuredSpanM = null,
+                    isSpanPassable = null,
+                ),
+            )
+        }
+    }
+
     private fun silenceAudio() {
         hazardAudio.reset()
         feedbackArbiter.resetAudio()
@@ -339,6 +426,9 @@ class BlindAssistOrchestrator(
         lastLightGridChangeNs = 0L
         resetPulse()
         resetViewport()
+        lastValidRangeReading = null
+        lastValidRangeNs = 0L
+        persistedSigns.clear()
         sceneRenderer.clear()
         peripheralLightArray.clear()
         _uiState.update {
@@ -353,6 +443,7 @@ class BlindAssistOrchestrator(
                 drawCommandCount = 0,
                 magnifierFrame = null,
                 lightPerceptionGrid = null,
+                rangefinder = RangefinderReading(enabled = rangefinderEnabled),
             )
         }
     }
@@ -381,12 +472,17 @@ class BlindAssistOrchestrator(
             domeClearedByLoss = false
             resetPulse()
             resetViewport()
+            rangeAnchorA = null
+            rangeAnchorB = null
+            lastValidRangeReading = null
+            lastValidRangeNs = 0L
             peripheralLightArray.clear()
             feedbackArbiter.reset()
             _uiState.update {
                 it.copy(
                     magnifierFrame = null, lightPerceptionGrid = null, lastRecognition = null,
                     latestCameraFrame = null, salient2DDetections = emptyList(),
+                    rangefinder = RangefinderReading(enabled = rangefinderEnabled),
                 )
             }
             currentWorldEpoch = frame.stamp.worldEpoch
@@ -428,10 +524,37 @@ class BlindAssistOrchestrator(
         }
         if (image == null) {
             cancelSignScan()
-            if (frame.stamp.timeNs - lastSignSeenNs > 4_500_000_000L) lastAnnouncedSignCategory = null
+            if (frame.health == TrackingHealth.LOST || privacyPolicy == PrivacyPolicy.LOCAL_SECURE_ONLY) {
+                resetSignWatch()
+            } else {
+                pruneExpiredSigns(frame.stamp.timeNs)
+                if (frame.stamp.timeNs - lastSignSeenNs > 4_500_000_000L) lastAnnouncedSignCategory = null
+            }
+        }
+        val activeSigns = if (frame.health == TrackingHealth.LOST || privacyPolicy == PrivacyPolicy.LOCAL_SECURE_ONLY) {
+            emptyList()
+        } else {
+            pruneExpiredSigns(frame.stamp.timeNs)
         }
         val hasFreshEnv = frame.health != TrackingHealth.LOST &&
             (frame.meshSnapshot != null || frame.depthFrame != null)
+        val rangeReading = if (frame.health == TrackingHealth.LOST) {
+            lastValidRangeReading = null
+            lastValidRangeNs = 0L
+            RangefinderReading(enabled = rangefinderEnabled)
+        } else {
+            val rawRange = DepthSpaceProjector.measureLaserRange(
+                enabled = rangefinderEnabled,
+                headPose = frame.headPose,
+                depthFrame = frame.depthFrame,
+                meshSnapshot = frame.meshSnapshot,
+                pointingRay = frame.pointingRay,
+                detections = activeSigns,
+                anchorA = rangeAnchorA,
+                anchorB = rangeAnchorB,
+            )
+            stabilizeRangefinderReading(rawRange, frame.stamp.timeNs)
+        }
         val showViewport = config.enabled && config.enableMagnifierViewport && image != null
         if (!showViewport) resetViewport()
         _uiState.update {
@@ -441,8 +564,8 @@ class BlindAssistOrchestrator(
                 primaryHazard = primaryHazard,
                 pointingTarget = pointing,
                 lastAnnouncement = announcement ?: it.lastAnnouncement,
-                latestCameraFrame = image,
-                salient2DDetections = if (image == null) emptyList() else it.salient2DDetections,
+                latestCameraFrame = image ?: if (frame.health == TrackingHealth.LOST) null else it.latestCameraFrame,
+                salient2DDetections = activeSigns,
                 drawCommandCount = drawCommands.size,
                 controllerMode = frame.controllerMode,
                 pointingSource = frame.pointingSource,
@@ -450,6 +573,7 @@ class BlindAssistOrchestrator(
                 magnifierFrame = if (showViewport) it.magnifierFrame else null,
                 lightPerceptionGrid = lightGrid,
                 hasFreshEnvironmentFrame = hasFreshEnv,
+                rangefinder = rangeReading,
             )
         }
 
@@ -664,8 +788,116 @@ class BlindAssistOrchestrator(
 
     private fun resetSignWatch() {
         cancelSignScan()
+        persistedSigns.clear()
         lastAnnouncedSignCategory = null
         lastSignSeenNs = 0L
+    }
+
+    private fun pruneExpiredSigns(nowNs: Long): List<Salient2DDetection> {
+        if (persistedSigns.isEmpty()) return emptyList()
+        val iter = persistedSigns.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next().value
+            if (nowNs - entry.lastObservedNs > 1_850_000_000L) {
+                iter.remove()
+            }
+        }
+        return persistedSigns.values
+            .sortedByDescending { it.detection.confidence }
+            .map { it.detection }
+    }
+
+    private fun mergeAndStabilizeSigns(
+        observed: List<Salient2DDetection>,
+        nowNs: Long,
+    ): List<Salient2DDetection> {
+        // If an active traffic signal phase is newly observed, immediately evict conflicting older signal colors
+        val freshSignal = observed
+            .filter { it.category.isTrafficSignal && it.confidence >= 0.65f }
+            .maxByOrNull { it.confidence }
+        if (freshSignal != null) {
+            val iter = persistedSigns.keys.iterator()
+            while (iter.hasNext()) {
+                val cat = iter.next()
+                if (cat.isTrafficSignal && cat != freshSignal.category) {
+                    iter.remove()
+                }
+            }
+        }
+
+        for (det in observed) {
+            val prev = persistedSigns[det.category]?.detection
+            val smoothedRoi = if (prev != null) {
+                Roi(
+                    left = (prev.roi.left * 0.42f + det.roi.left * 0.58f).coerceIn(0f, 1f),
+                    top = (prev.roi.top * 0.42f + det.roi.top * 0.58f).coerceIn(0f, 1f),
+                    right = (prev.roi.right * 0.42f + det.roi.right * 0.58f).coerceIn(0f, 1f),
+                    bottom = (prev.roi.bottom * 0.42f + det.roi.bottom * 0.58f).coerceIn(0f, 1f),
+                )
+            } else {
+                det.roi
+            }
+            val smoothedDist = when {
+                det.estimatedDistanceM != null && prev?.estimatedDistanceM != null ->
+                    prev.estimatedDistanceM!! * 0.45f + det.estimatedDistanceM!! * 0.55f
+                det.estimatedDistanceM != null -> det.estimatedDistanceM
+                else -> prev?.estimatedDistanceM
+            }
+            persistedSigns[det.category] = PersistedSignEntry(
+                detection = det.copy(
+                    roi = if (smoothedRoi.right > smoothedRoi.left && smoothedRoi.bottom > smoothedRoi.top) smoothedRoi else det.roi,
+                    estimatedDistanceM = smoothedDist,
+                ),
+                lastObservedNs = nowNs,
+            )
+        }
+        return pruneExpiredSigns(nowNs)
+    }
+
+    private fun stabilizeRangefinderReading(
+        raw: RangefinderReading,
+        nowNs: Long,
+    ): RangefinderReading {
+        if (!raw.enabled) {
+            lastValidRangeReading = null
+            lastValidRangeNs = 0L
+            return raw
+        }
+        val prev = lastValidRangeReading
+        if (raw.hasValidEcho) {
+            val rawSlant = raw.slantDistanceM!!
+            val rawClear = raw.horizontalClearanceM ?: rawSlant
+            val prevSlant = prev?.slantDistanceM
+            val prevClear = prev?.horizontalClearanceM
+            val smoothed = if (prevSlant != null && prevClear != null &&
+                nowNs - lastValidRangeNs in 0..900_000_000L &&
+                kotlin.math.abs(rawSlant - prevSlant) < 1.25f
+            ) {
+                raw.copy(
+                    slantDistanceM = prevSlant * 0.44f + rawSlant * 0.56f,
+                    horizontalClearanceM = prevClear * 0.44f + rawClear * 0.56f,
+                    targetLabel = raw.targetLabel ?: prev.targetLabel,
+                )
+            } else {
+                raw
+            }
+            lastValidRangeReading = smoothed
+            lastValidRangeNs = nowNs
+            return smoothed
+        }
+
+        // Hold last valid laser echo across transient < 750 ms speckle holes so rangefinder never blinks
+        if (prev != null && nowNs - lastValidRangeNs in 1..750_000_000L) {
+            return prev.copy(
+                aimU = raw.aimU,
+                aimV = raw.aimV,
+                anchorA = raw.anchorA,
+                anchorB = raw.anchorB,
+                measuredSpanM = raw.measuredSpanM,
+                isSpanPassable = raw.isSpanPassable,
+            )
+        }
+        return raw
     }
 
     private fun scanSigns(
@@ -679,18 +911,19 @@ class BlindAssistOrchestrator(
         if (salientScanJob?.isActive == true || last != null && stamp.timeNs - last in 0 until 350_000_000L) return
         lastSalientScanNs = stamp.timeNs
         salientScanJob = scope.launch {
-            val detections = withContext(imageDispatcher) {
+            val rawDetections = withContext(imageDispatcher) {
                 val raw = Salient2DSceneAnalyzer.detectAll(image)
                 DepthSpaceProjector.enrichDetectionsWithDistance(raw, depthFrame, headPose)
             }
             if (!isActive || stamp.worldEpoch != currentWorldEpoch) return@launch
+            val detections = mergeAndStabilizeSigns(rawDetections, stamp.timeNs)
             _uiState.update { it.copy(salient2DDetections = detections) }
-            if (detections.any { it.category == lastAnnouncedSignCategory }) {
+            if (rawDetections.any { it.category == lastAnnouncedSignCategory }) {
                 lastSignSeenNs = stamp.timeNs
             } else if (stamp.timeNs - lastSignSeenNs > 4_500_000_000L) {
                 lastAnnouncedSignCategory = null
             }
-            val topDet = detections.firstOrNull { it.confidence >= 0.70f } ?: return@launch
+            val topDet = rawDetections.firstOrNull { it.confidence >= 0.70f } ?: return@launch
             val top = topDet.category
             if (top == lastAnnouncedSignCategory) return@launch
             if (!uiState.value.audioEnabled) return@launch

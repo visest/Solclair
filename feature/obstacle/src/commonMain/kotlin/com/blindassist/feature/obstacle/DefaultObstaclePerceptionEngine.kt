@@ -4,6 +4,7 @@ import com.blindassist.contracts.Hazard
 import com.blindassist.contracts.MeshBoxSummary
 import com.blindassist.contracts.ObstaclePerceptionEngine
 import com.blindassist.contracts.RiskLevel
+import com.blindassist.contracts.Roi
 import com.blindassist.contracts.SemanticClass
 import com.blindassist.contracts.SensorFrame
 import com.blindassist.contracts.TrackedObject
@@ -15,14 +16,18 @@ import kotlin.math.abs
 import kotlin.math.hypot
 
 /**
- * Pure-Kotlin real-time obstacle & dynamic crowd perception engine.
- * - Uses swept-body clearance + horizontal travel direction (velocity fallback to gaze).
- * - Tracks per-object 3D velocity across frames to compute true relative-velocity Closest-Point-of-Approach
- *   (CPA) and Time-to-Collision (TTC) for moving crowds:
- *   - Promotes oncoming / cross-cutting collision-course pedestrians early (`TTC <= 1.2s`, `CPA <= 0.45m`).
- *   - Downgrades receding same-direction walkers and safe lateral passersby (`CPA > 0.65m`) in the WARN
- *     zone to `LOW` so normal sidewalk crowd flow does not trigger false alarms.
- * - Enforces Fail-Closed behavior (`RiskLevel.UNKNOWN`) when tracking is lost or spatial mesh is missing.
+ * Pure-Kotlin real-time obstacle & dynamic crowd perception engine hardened against marker flicker.
+ *
+ * Anti-flicker & High-Recall ("宁可错杀不可放过") guarantees:
+ * 1. **Temporal Coasting (Object Persistence)**: Physical obstacles cannot vanish in a single frame.
+ *    Unmatched 3D depth tracks coast kinematically for up to `1.35 s` (`DEPTH_COAST_NS`) and confirmed
+ *    mesh hazards coast for up to `1.20 s` (`MESH_COAST_NS`) across transient sensor/occlusion dropouts.
+ * 2. **Schmitt-Trigger Risk Hysteresis + Sticky Threat Latch**:
+ *    - Upgrades (`LOW -> WARN -> CRITICAL`) take effect in `0 ms`.
+ *    - Confirmed `WARN`/`CRITICAL` threats latch for `1.40 s` (`THREAT_HOLD_NS`) and require spatial
+ *      retreat margins (`+0.22 m` for `CRITICAL`, `+0.38 m` for `WARN`) before downgrading, eliminating
+ *      boundary blink while still disambiguating receding/safe-lateral crowd passersby.
+ * 3. **Fail-Closed Safety**: `TrackingHealth.LOST` or `worldEpoch` changes clear all state immediately (`0 ms`).
  */
 class DefaultObstaclePerceptionEngine(
     private val criticalDistanceM: Float = 0.90f,
@@ -33,18 +38,36 @@ class DefaultObstaclePerceptionEngine(
     private val forwardHalfFovDeg: Float = 80f,
 ) : ObstaclePerceptionEngine {
 
+    companion object {
+        private const val DEPTH_COAST_NS = 1_350_000_000L
+        private const val DEPTH_PRUNE_NS = 1_650_000_000L
+        private const val MESH_COAST_NS = 1_200_000_000L
+        private const val MOTION_PRUNE_NS = 2_000_000_000L
+        private const val THREAT_HOLD_NS = 1_400_000_000L
+        private const val CRITICAL_EXIT_MARGIN_M = 0.22f
+        private const val WARN_EXIT_MARGIN_M = 0.38f
+        private const val MAX_COAST_SHIFT_M = 0.36f
+    }
+
     private data class TrackedMotion(
+        val lastBox: MeshBoxSummary,
         val lastCenter: Vec3,
         val velocity: Vec3,
         val lastTimeNs: Long,
+        val lastObservedNs: Long,
         val sampleCount: Int,
+        val latchedRisk: RiskLevel = RiskLevel.LOW,
+        val riskHoldUntilNs: Long = 0L,
     )
 
     private data class PersistentDepthTrack(
         val id: String,
         val center: Vec3,
         val size: Vec3,
+        val velocity: Vec3,
         val semantic: SemanticClass,
+        val label: String?,
+        val imageRoi: Roi?,
         val lastSeenNs: Long,
         val hits: Int,
     )
@@ -88,19 +111,30 @@ class DefaultObstaclePerceptionEngine(
             depthTracks.clear()
             trackedEpoch = frame.stamp.worldEpoch
         }
-        pruneStaleTracks(frame.stamp.timeNs)
+        val nowNs = frame.stamp.timeNs
+        pruneStaleTracks(nowNs)
 
-        val meshBoxes = mesh?.boxes.orEmpty()
+        val observedMeshBoxes = mesh?.boxes.orEmpty()
+        val observedIds = HashSet<String>(observedMeshBoxes.size + 8)
+        observedMeshBoxes.forEach { observedIds += it.id }
+
+        val meshWithCoasted = if (mesh != null) {
+            coastMissingConfirmedMeshBoxes(observedMeshBoxes, observedIds, nowNs)
+        } else {
+            observedMeshBoxes
+        }
+
         val combinedBoxes = if (depth != null) {
             val rawClusters = DepthSpaceProjector.extractObstaclesFromDepth(
                 depthFrame = depth,
                 headPose = frame.headPose,
-                maxClusterRangeM = maxDetectionRangeM + 0.35f,
+                maxClusterRangeM = maxDetectionRangeM + 0.45f,
             )
-            val trackedDepthBoxes = associateDepthClusters(rawClusters, frame.stamp.timeNs)
-            mergeMeshAndDepthBoxes(meshBoxes, trackedDepthBoxes)
+            val (trackedDepthBoxes, directlyMatchedDepthIds) = associateAndCoastDepthClusters(rawClusters, nowNs)
+            observedIds.addAll(directlyMatchedDepthIds)
+            mergeMeshAndDepthBoxes(meshWithCoasted, trackedDepthBoxes)
         } else {
-            meshBoxes
+            meshWithCoasted
         }
 
         val travelDir = resolveTravelDirection(frame)
@@ -111,16 +145,25 @@ class DefaultObstaclePerceptionEngine(
             .filterNot { it.isPlanarSurfaceTarget }
             .filter { it.semantic != SemanticClass.FLOOR && it.semantic != SemanticClass.CEILING }
             .mapNotNull { box ->
-                val motion = updateBoxMotion(box, frame.stamp.timeNs)
+                val isDirectlyObserved = box.id in observedIds
+                val motion = updateBoxMotion(box, nowNs, isDirectlyObserved)
                 val clearanceM = SpatialMath.bodyClearanceDistanceM(frame.headPose.position, box)
-                if (clearanceM > maxDetectionRangeM) return@mapNotNull null
+                if (clearanceM > maxDetectionRangeM + WARN_EXIT_MARGIN_M) return@mapNotNull null
 
                 val azimuth = SpatialMath.horizontalAzimuthDeg(
                     forwardDir = travelDir,
                     fromPos = frame.headPose.position,
                     targetPos = box.center,
                 )
-                if (abs(azimuth) > forwardHalfFovDeg && clearanceM > criticalDistanceM) {
+                val fovAllowance = if (motion.latchedRisk.severity >= RiskLevel.WARN.severity) {
+                    forwardHalfFovDeg + 14f
+                } else {
+                    forwardHalfFovDeg
+                }
+                if (abs(azimuth) > fovAllowance && clearanceM > criticalDistanceM + CRITICAL_EXIT_MARGIN_M) {
+                    return@mapNotNull null
+                }
+                if (clearanceM > maxDetectionRangeM && motion.latchedRisk.severity < RiskLevel.WARN.severity) {
                     return@mapNotNull null
                 }
 
@@ -159,9 +202,9 @@ class DefaultObstaclePerceptionEngine(
                     (approach.closingSpeedMps <= 0.08f || approach.cpaClearanceM > 0.65f)
 
                 val isStairHazard = effectiveSemantic == SemanticClass.STAIRWAY && clearanceM <= warnDistanceM
-                val risk = when {
+                val rawRisk = when {
                     clearanceM <= criticalDistanceM -> RiskLevel.CRITICAL
-                    ttc != null && ttc <= criticalTtcSec && (!isMovingAgent || approach.cpaClearanceM <= 0.45f) -> RiskLevel.CRITICAL
+                    ttc != null && ttc <= criticalTtcSec && (!isMovingAgent || approach.cpaClearanceM <= 0.48f) -> RiskLevel.CRITICAL
                     isStairHazard -> RiskLevel.CRITICAL
                     safePassingPedestrian -> RiskLevel.LOW
                     clearanceM <= warnDistanceM -> RiskLevel.WARN
@@ -169,11 +212,24 @@ class DefaultObstaclePerceptionEngine(
                     else -> RiskLevel.LOW
                 }
 
+                val effectiveRisk = applyFailSafeRiskHysteresis(
+                    box = box,
+                    motion = motion,
+                    rawRisk = rawRisk,
+                    clearanceM = clearanceM,
+                    ttc = ttc,
+                    nowNs = nowNs,
+                )
+
                 val baseLabel = matchedSemantic?.label ?: box.label ?: effectiveSemantic.displayNameZh
                 val effectiveLabel = if (isMovingAgent && effectiveSemantic == SemanticClass.HUMAN &&
                     (box.label == null || box.label == SemanticClass.HUMAN.displayNameZh)
                 ) {
-                    classifyPedestrianMotionLabel(travelDir, motion.velocity, safePassingPedestrian)
+                    classifyPedestrianMotionLabel(
+                        travelDir = travelDir,
+                        obsVel = motion.velocity,
+                        safePassing = safePassingPedestrian && effectiveRisk == RiskLevel.LOW,
+                    )
                 } else {
                     baseLabel
                 }
@@ -188,27 +244,150 @@ class DefaultObstaclePerceptionEngine(
                     ttcSec = ttc,
                     semantic = effectiveSemantic,
                     label = effectiveLabel,
-                    confidence = matchedSemantic?.confidence ?: if (box.semantic != SemanticClass.UNKNOWN) 0.85f else 0.70f,
-                    risk = risk,
+                    confidence = matchedSemantic?.confidence ?: if (isDirectlyObserved) {
+                        if (box.semantic != SemanticClass.UNKNOWN) 0.88f else 0.75f
+                    } else {
+                        0.72f
+                    },
+                    risk = effectiveRisk,
                 )
             }
             .sortedWith(compareByDescending<Hazard> { it.risk.severity }.thenBy { it.distanceM })
             .toList()
     }
 
-    private fun updateBoxMotion(box: MeshBoxSummary, nowNs: Long): TrackedMotion {
+    private fun applyFailSafeRiskHysteresis(
+        box: MeshBoxSummary,
+        motion: TrackedMotion,
+        rawRisk: RiskLevel,
+        clearanceM: Float,
+        ttc: Float?,
+        nowNs: Long,
+    ): RiskLevel {
+        val prevRisk = motion.latchedRisk
+        val prevHold = motion.riskHoldUntilNs
+        val unconfirmedDynamicSeed = box.isDynamic && motion.sampleCount < 2
+
+        val chosenRisk: RiskLevel
+        var nextHold = prevHold
+
+        if (rawRisk.severity > prevRisk.severity) {
+            // 0 ms instant promotion ("不可放过")
+            chosenRisk = rawRisk
+            if (!unconfirmedDynamicSeed && rawRisk.severity >= RiskLevel.WARN.severity) {
+                nextHold = nowNs + THREAT_HOLD_NS
+            }
+        } else if (rawRisk == prevRisk) {
+            chosenRisk = rawRisk
+            if (!unconfirmedDynamicSeed && rawRisk.severity >= RiskLevel.WARN.severity) {
+                nextHold = nowNs + THREAT_HOLD_NS
+            }
+        } else {
+            // Candidate downgrade (rawRisk < prevRisk):
+            // Allow first-velocity-frame disambiguation for newly seeded dynamic pedestrians (sampleCount == 2 with no prior confirmed hold)
+            if (box.isDynamic && motion.sampleCount == 2 && prevHold == 0L) {
+                chosenRisk = rawRisk
+            } else {
+                val holdActive = nowNs < prevHold
+                chosenRisk = when (prevRisk) {
+                    RiskLevel.CRITICAL -> {
+                        val stayCritical = clearanceM <= criticalDistanceM + CRITICAL_EXIT_MARGIN_M ||
+                            (ttc != null && ttc <= criticalTtcSec + 0.45f) ||
+                            (holdActive && clearanceM <= criticalDistanceM + 0.35f)
+                        if (stayCritical) {
+                            RiskLevel.CRITICAL
+                        } else if (holdActive || clearanceM <= warnDistanceM + WARN_EXIT_MARGIN_M) {
+                            // Step down gracefully through WARN rather than blinking straight to LOW
+                            RiskLevel.WARN
+                        } else {
+                            rawRisk
+                        }
+                    }
+                    RiskLevel.WARN -> {
+                        val stayWarn = (holdActive && clearanceM <= warnDistanceM + 0.65f) ||
+                            clearanceM <= warnDistanceM + WARN_EXIT_MARGIN_M ||
+                            (ttc != null && ttc <= warnTtcSec + 0.55f)
+                        if (stayWarn) RiskLevel.WARN else rawRisk
+                    }
+                    else -> rawRisk
+                }
+            }
+        }
+
+        motionByBoxId[box.id] = motion.copy(
+            latchedRisk = chosenRisk,
+            riskHoldUntilNs = if (chosenRisk.severity >= RiskLevel.WARN.severity) nextHold else 0L,
+        )
+        return chosenRisk
+    }
+
+    private fun coastMissingConfirmedMeshBoxes(
+        observedBoxes: List<MeshBoxSummary>,
+        observedIds: Set<String>,
+        nowNs: Long,
+    ): List<MeshBoxSummary> {
+        if (motionByBoxId.isEmpty()) return observedBoxes
+        var extras: MutableList<MeshBoxSummary>? = null
+        for ((id, trk) in motionByBoxId) {
+            if (id in observedIds || id.startsWith("depth_trk_")) continue
+            if (trk.latchedRisk.severity < RiskLevel.WARN.severity) continue
+            val missedNs = nowNs - trk.lastObservedNs
+            if (missedNs !in 1..MESH_COAST_NS) continue
+            val dtTotalSec = (missedNs / 1_000_000_000f).coerceIn(0f, 1.2f)
+            val coastOffset = clampHorizontalShift(
+                Vec3(trk.velocity.x * dtTotalSec, 0f, trk.velocity.z * dtTotalSec),
+                MAX_COAST_SHIFT_M,
+            )
+            val coastedCenter = SpatialMath.add(trk.lastBox.center, coastOffset)
+            val overlapWithObserved = observedBoxes.any { obs ->
+                hypot(obs.center.x - coastedCenter.x, obs.center.z - coastedCenter.z) < 0.45f
+            }
+            if (!overlapWithObserved) {
+                if (extras == null) extras = ArrayList(4)
+                extras.add(trk.lastBox.copy(center = coastedCenter))
+            }
+        }
+        return if (extras == null) observedBoxes else observedBoxes + extras
+    }
+
+    private fun updateBoxMotion(
+        box: MeshBoxSummary,
+        nowNs: Long,
+        directlyObserved: Boolean,
+    ): TrackedMotion {
         val prev = motionByBoxId[box.id]
         if (prev == null) {
-            val init = TrackedMotion(box.center, Vec3.ZERO, nowNs, 1)
-            if (motionByBoxId.size >= 64) {
+            val init = TrackedMotion(
+                lastBox = box,
+                lastCenter = box.center,
+                velocity = Vec3.ZERO,
+                lastTimeNs = nowNs,
+                lastObservedNs = nowNs,
+                sampleCount = 1,
+            )
+            if (motionByBoxId.size >= 72) {
                 motionByBoxId.keys.firstOrNull()?.let { motionByBoxId.remove(it) }
             }
             motionByBoxId[box.id] = init
             return init
         }
-        val dtSec = (nowNs - prev.lastTimeNs) / 1_000_000_000f
-        if (dtSec !in 0.015f..0.85f) {
-            val reset = TrackedMotion(box.center, Vec3.ZERO, nowNs, 1)
+        if (!directlyObserved) {
+            val coasted = prev.copy(lastTimeNs = nowNs)
+            motionByBoxId[box.id] = coasted
+            return coasted
+        }
+        val dtSec = (nowNs - prev.lastObservedNs) / 1_000_000_000f
+        if (dtSec !in 0.015f..1.35f) {
+            val reset = TrackedMotion(
+                lastBox = box,
+                lastCenter = box.center,
+                velocity = Vec3.ZERO,
+                lastTimeNs = nowNs,
+                lastObservedNs = nowNs,
+                sampleCount = 1,
+                latchedRisk = prev.latchedRisk,
+                riskHoldUntilNs = prev.riskHoldUntilNs,
+            )
             motionByBoxId[box.id] = reset
             return reset
         }
@@ -217,9 +396,17 @@ class DefaultObstaclePerceptionEngine(
             y = (box.center.y - prev.lastCenter.y) / dtSec,
             z = (box.center.z - prev.lastCenter.z) / dtSec,
         )
-        // Reject impossible teleport jumps (> 8 m/s for indoor/sidewalk pedestrian tracking)
         if (SpatialMath.length(rawVel) > 8.0f) {
-            val reset = TrackedMotion(box.center, Vec3.ZERO, nowNs, 1)
+            val reset = TrackedMotion(
+                lastBox = box,
+                lastCenter = box.center,
+                velocity = Vec3.ZERO,
+                lastTimeNs = nowNs,
+                lastObservedNs = nowNs,
+                sampleCount = 1,
+                latchedRisk = prev.latchedRisk,
+                riskHoldUntilNs = prev.riskHoldUntilNs,
+            )
             motionByBoxId[box.id] = reset
             return reset
         }
@@ -227,12 +414,21 @@ class DefaultObstaclePerceptionEngine(
             rawVel
         } else {
             Vec3(
-                x = prev.velocity.x * 0.45f + rawVel.x * 0.55f,
-                y = prev.velocity.y * 0.45f + rawVel.y * 0.55f,
-                z = prev.velocity.z * 0.45f + rawVel.z * 0.55f,
+                x = prev.velocity.x * 0.50f + rawVel.x * 0.50f,
+                y = prev.velocity.y * 0.50f + rawVel.y * 0.50f,
+                z = prev.velocity.z * 0.50f + rawVel.z * 0.50f,
             )
         }
-        val next = TrackedMotion(box.center, smoothed, nowNs, (prev.sampleCount + 1).coerceAtMost(32))
+        val next = TrackedMotion(
+            lastBox = box,
+            lastCenter = box.center,
+            velocity = smoothed,
+            lastTimeNs = nowNs,
+            lastObservedNs = nowNs,
+            sampleCount = (prev.sampleCount + 1).coerceAtMost(32),
+            latchedRisk = prev.latchedRisk,
+            riskHoldUntilNs = prev.riskHoldUntilNs,
+        )
         motionByBoxId[box.id] = next
         return next
     }
@@ -242,28 +438,27 @@ class DefaultObstaclePerceptionEngine(
             val iter = motionByBoxId.entries.iterator()
             while (iter.hasNext()) {
                 val entry = iter.next()
-                if (nowNs - entry.value.lastTimeNs > 1_500_000_000L) {
+                if (nowNs - entry.value.lastObservedNs > MOTION_PRUNE_NS) {
                     iter.remove()
                 }
             }
         }
         if (depthTracks.isNotEmpty()) {
-            depthTracks.removeAll { nowNs - it.lastSeenNs > 900_000_000L }
+            depthTracks.removeAll { nowNs - it.lastSeenNs > DEPTH_PRUNE_NS }
         }
     }
 
     /**
-     * Associates per-frame 3D depth clusters with persistent track IDs via horizontal nearest-neighbor
-     * gating + exponential box smoothing so moving pedestrians/vehicles extracted purely from raw depth
-     * obtain stable IDs, 3D relative velocity, and non-repeating voice/haptic guidance.
+     * Associates per-frame 3D depth clusters with persistent track IDs AND kinematically coasts
+     * unmatched tracks across up to `1.35 s` of transient dropouts so real-world obstacles never blink.
      */
-    private fun associateDepthClusters(
+    private fun associateAndCoastDepthClusters(
         clusters: List<MeshBoxSummary>,
         nowNs: Long,
-    ): List<MeshBoxSummary> {
-        if (clusters.isEmpty()) return emptyList()
+    ): Pair<List<MeshBoxSummary>, Set<String>> {
         val matchedTrackIndices = HashSet<Int>()
-        val result = ArrayList<MeshBoxSummary>(clusters.size)
+        val directlyMatchedIds = HashSet<String>()
+        val result = ArrayList<MeshBoxSummary>(clusters.size + depthTracks.size)
 
         for (cluster in clusters) {
             var bestIdx = -1
@@ -271,9 +466,14 @@ class DefaultObstaclePerceptionEngine(
             for (i in depthTracks.indices) {
                 if (i in matchedTrackIndices) continue
                 val trk = depthTracks[i]
-                val dtSec = ((nowNs - trk.lastSeenNs) / 1_000_000_000f).coerceIn(0.05f, 0.9f)
-                val gateM = (0.48f + 1.85f * dtSec).coerceAtMost(0.95f)
-                val dist = hypot(cluster.center.x - trk.center.x, cluster.center.z - trk.center.z)
+                val dtSec = ((nowNs - trk.lastSeenNs) / 1_000_000_000f).coerceIn(0.05f, 1.35f)
+                val predX = trk.center.x + (trk.velocity.x * dtSec).coerceIn(-0.45f, 0.45f)
+                val predZ = trk.center.z + (trk.velocity.z * dtSec).coerceIn(-0.45f, 0.45f)
+                val gateM = (0.62f + 1.95f * dtSec).coerceAtMost(1.18f)
+                val dist = minOf(
+                    hypot(cluster.center.x - predX, cluster.center.z - predZ),
+                    hypot(cluster.center.x - trk.center.x, cluster.center.z - trk.center.z),
+                )
                 if (dist <= gateM && dist < bestDist) {
                     bestDist = dist
                     bestIdx = i
@@ -283,54 +483,111 @@ class DefaultObstaclePerceptionEngine(
             if (bestIdx >= 0) {
                 matchedTrackIndices += bestIdx
                 val prev = depthTracks[bestIdx]
+                val dtSec = ((nowNs - prev.lastSeenNs) / 1_000_000_000f).coerceIn(0.04f, 1.35f)
+                // Stronger spatial damping (0.45 prev + 0.55 new) prevents bounding-box edge shimmer
                 val smoothedCenter = Vec3(
-                    x = prev.center.x * 0.30f + cluster.center.x * 0.70f,
-                    y = prev.center.y * 0.35f + cluster.center.y * 0.65f,
-                    z = prev.center.z * 0.30f + cluster.center.z * 0.70f,
+                    x = prev.center.x * 0.45f + cluster.center.x * 0.55f,
+                    y = prev.center.y * 0.48f + cluster.center.y * 0.52f,
+                    z = prev.center.z * 0.45f + cluster.center.z * 0.55f,
                 )
                 val smoothedSize = Vec3(
-                    x = prev.size.x * 0.45f + cluster.size.x * 0.55f,
-                    y = prev.size.y * 0.45f + cluster.size.y * 0.55f,
-                    z = prev.size.z * 0.45f + cluster.size.z * 0.55f,
+                    x = prev.size.x * 0.58f + cluster.size.x * 0.42f,
+                    y = prev.size.y * 0.58f + cluster.size.y * 0.42f,
+                    z = prev.size.z * 0.58f + cluster.size.z * 0.42f,
                 )
-                val stableSemantic = if (prev.semantic == SemanticClass.HUMAN && cluster.size.y >= 0.90f) {
+                val instVel = Vec3(
+                    x = ((smoothedCenter.x - prev.center.x) / dtSec).coerceIn(-3.5f, 3.5f),
+                    y = 0f,
+                    z = ((smoothedCenter.z - prev.center.z) / dtSec).coerceIn(-3.5f, 3.5f),
+                )
+                val trkVel = if (prev.hits <= 1) {
+                    instVel
+                } else {
+                    Vec3(
+                        x = prev.velocity.x * 0.55f + instVel.x * 0.45f,
+                        y = 0f,
+                        z = prev.velocity.z * 0.55f + instVel.z * 0.45f,
+                    )
+                }
+                val stableSemantic = if (prev.semantic == SemanticClass.HUMAN && cluster.size.y >= 0.78f) {
                     SemanticClass.HUMAN
                 } else {
                     cluster.semantic
                 }
+                val stableLabel = if (stableSemantic == SemanticClass.HUMAN) "行人" else cluster.label ?: prev.label
                 val updated = PersistentDepthTrack(
                     id = prev.id,
                     center = smoothedCenter,
                     size = smoothedSize,
+                    velocity = trkVel,
                     semantic = stableSemantic,
+                    label = stableLabel,
+                    imageRoi = cluster.imageRoi ?: prev.imageRoi,
                     lastSeenNs = nowNs,
                     hits = (prev.hits + 1).coerceAtMost(64),
                 )
                 depthTracks[bestIdx] = updated
+                directlyMatchedIds += updated.id
                 result += cluster.copy(
                     id = updated.id,
                     center = smoothedCenter,
                     size = smoothedSize,
                     semantic = stableSemantic,
+                    label = stableLabel,
                     isDynamic = cluster.isDynamic || stableSemantic == SemanticClass.HUMAN,
                 )
             } else {
                 val newId = "depth_trk_${nextDepthTrackSeq++}"
-                if (depthTracks.size >= 48) {
+                if (depthTracks.size >= 56) {
                     depthTracks.removeAt(0)
                 }
                 depthTracks += PersistentDepthTrack(
                     id = newId,
                     center = cluster.center,
                     size = cluster.size,
+                    velocity = Vec3.ZERO,
                     semantic = cluster.semantic,
+                    label = cluster.label,
+                    imageRoi = cluster.imageRoi,
                     lastSeenNs = nowNs,
                     hits = 1,
                 )
+                directlyMatchedIds += newId
                 result += cluster.copy(id = newId)
             }
         }
-        return result
+
+        // Coast unmatched existing physical obstacles across up to 1.35 s of sensor dropouts
+        for (i in depthTracks.indices) {
+            if (i in matchedTrackIndices) continue
+            val trk = depthTracks[i]
+            val missedNs = nowNs - trk.lastSeenNs
+            if (missedNs !in 1..DEPTH_COAST_NS) continue
+            val dtSec = (missedNs / 1_000_000_000f).coerceIn(0f, 1.35f)
+            val shift = clampHorizontalShift(
+                Vec3(trk.velocity.x * dtSec, 0f, trk.velocity.z * dtSec),
+                MAX_COAST_SHIFT_M,
+            )
+            val coastedCenter = SpatialMath.add(trk.center, shift)
+            result += MeshBoxSummary(
+                id = trk.id,
+                center = coastedCenter,
+                size = trk.size,
+                semantic = trk.semantic,
+                label = trk.label,
+                isDynamic = trk.semantic == SemanticClass.HUMAN,
+                imageRoi = trk.imageRoi,
+            )
+        }
+
+        return result to directlyMatchedIds
+    }
+
+    private fun clampHorizontalShift(offset: Vec3, maxShiftM: Float): Vec3 {
+        val len = hypot(offset.x, offset.z)
+        if (len <= maxShiftM || len < 1e-5f) return offset
+        val scale = maxShiftM / len
+        return Vec3(offset.x * scale, 0f, offset.z * scale)
     }
 
     private fun mergeMeshAndDepthBoxes(
@@ -339,10 +596,12 @@ class DefaultObstaclePerceptionEngine(
     ): List<MeshBoxSummary> {
         if (meshBoxes.isEmpty()) return depthBoxes
         if (depthBoxes.isEmpty()) return meshBoxes
-        val nonPlanarMesh = meshBoxes.filter { !it.isPlanarSurfaceTarget && it.semantic != SemanticClass.FLOOR && it.semantic != SemanticClass.CEILING }
+        val nonPlanarMesh = meshBoxes.filter {
+            !it.isPlanarSurfaceTarget && it.semantic != SemanticClass.FLOOR && it.semantic != SemanticClass.CEILING
+        }
         val uniqueDepth = depthBoxes.filter { dBox ->
             nonPlanarMesh.none { mBox ->
-                hypot(dBox.center.x - mBox.center.x, dBox.center.z - mBox.center.z) < 0.48f
+                hypot(dBox.center.x - mBox.center.x, mBox.center.z - mBox.center.z) < 0.48f
             }
         }
         return meshBoxes + uniqueDepth

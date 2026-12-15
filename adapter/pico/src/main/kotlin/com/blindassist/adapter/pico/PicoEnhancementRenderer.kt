@@ -2,6 +2,7 @@ package com.blindassist.adapter.pico
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import com.blindassist.contracts.DrawCommand
 import com.blindassist.contracts.Quat
@@ -80,7 +81,10 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
         val material: UnlitMaterial,
         val rimEntity: ModelEntity,
         val rimMaterial: UnlitMaterial,
+        var lastPos: Vector3,
         var lastSize: Vector3,
+        val isWireframeFootprint: Boolean,
+        var lastSeenMs: Long,
     )
 
     private data class ReticleNode(
@@ -223,7 +227,13 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
             reconcileDimmerDome(dimmerCmd)
             reconcileMeshSurfacePolicy(meshPolicy)
 
-            val staleIds = activeBoxes.keys.filter { it !in seenBoxIds }
+            val nowMs = SystemClock.elapsedRealtime()
+            val forceImmediateClear = commands.isEmpty()
+            val staleIds = activeBoxes.entries
+                .filter { (id, node) ->
+                    id !in seenBoxIds && (forceImmediateClear || nowMs - node.lastSeenMs > 850L)
+                }
+                .map { it.key }
             for (staleId in staleIds) {
                 activeBoxes.remove(staleId)?.let {
                     it.rimEntity.destroy()
@@ -276,6 +286,18 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
                 components[TransformComponent::class.java]?.setPosition(pos)
                 container.addChild(this)
             }
+        }.toMutableList()
+
+        // Minimalist emerald-green ground safe-corridor rails inside 88% dark-isolation dome
+        val railMat = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+            setBaseColor(Color4(0.12f, 0.96f, 0.54f, 0.72f))
+        }
+        for (railX in listOf(-0.44f, 0.44f)) {
+            val rail = ModelEntity(MeshResource.createBox(Vector3(0.032f, 0.012f, 2.25f)), railMat).apply {
+                components[TransformComponent::class.java]?.setPosition(Vector3(railX, -1.52f, -2.05f))
+                container.addChild(this)
+            }
+            slabs += rail
         }
         rootEntity.addChild(container)
         dimmerNode = DimmerDomeNode(container, slabs, mat, alpha)
@@ -403,46 +425,111 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
         rgba: RgbaColor,
         wireframe: Boolean,
     ) {
-        val targetSize = Vector3(size.x, size.y, size.z)
-        val rimSize = Vector3(size.x + 0.016f, size.y + 0.016f, size.z + 0.016f)
-        val color = Color4(rgba.r, rgba.g, rgba.b, 1.0f)
-        val fillMode = if (wireframe) PolygonFillMode.LINE else PolygonFillMode.FILL
-        // In solid dark-isolation mode (!wireframe), add a pure-white crisp wireframe rim around the bright solid volume
-        val rimColor = if (wireframe) color else Color4(1f, 1f, 1f, 1f)
+        // Minimalist unobstructed rendering:
+        // - In wireframe mode (Sighted Tester & Low-Vision Contour), render a sleek ground-contact footprint pad
+        //   + low-profile perimeter collar at the base of the obstacle instead of a full-height diagonal-mesh cube,
+        //   leaving the upper 95% of the real person/chair/sign completely unobstructed.
+        // - In solid mode (Severe 88% Dark Isolation), render the full-height luminous obstacle volume + pure-white rim.
+        val baseThickness = size.y.coerceAtMost(0.048f).coerceAtLeast(0.024f)
+        val effectiveSize = if (wireframe) {
+            Vector3(size.x, baseThickness, size.z)
+        } else {
+            Vector3(size.x, size.y, size.z)
+        }
+        val rimSize = Vector3(
+            effectiveSize.x + 0.018f,
+            effectiveSize.y + if (wireframe) 0.008f else 0.016f,
+            effectiveSize.z + 0.018f,
+        )
+        val effectivePos = if (wireframe) {
+            Vector3(center.x, center.y - size.y * 0.5f + baseThickness * 0.5f, center.z)
+        } else {
+            Vector3(center.x, center.y, center.z)
+        }
+
+        val bodyColor = if (wireframe) {
+            Color4(rgba.r, rgba.g, rgba.b, 0.36f)
+        } else {
+            Color4(rgba.r, rgba.g, rgba.b, 1.0f)
+        }
+        val rimColor = if (wireframe) {
+            Color4(rgba.r, rgba.g, rgba.b, 0.96f)
+        } else {
+            Color4(1f, 1f, 1f, 1f)
+        }
 
         val existing = activeBoxes[id]
-        if (existing == null) {
-            val mesh = MeshResource.createBox(targetSize)
-            val material = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
-                setBaseColor(color)
-                setPolygonFillMode(fillMode)
+        if (existing != null && existing.isWireframeFootprint != wireframe) {
+            existing.rimEntity.destroy()
+            existing.entity.destroy()
+            activeBoxes.remove(id)
+        }
+
+        val nowMs = SystemClock.elapsedRealtime()
+        val current = activeBoxes[id]
+        if (current == null) {
+            val mesh = MeshResource.createBox(effectiveSize)
+            val blend = if (wireframe) BlendingMode.TRANSPARENT else BlendingMode.OPAQUE
+            val material = UnlitMaterial.create(blend).apply {
+                setBaseColor(bodyColor)
+                setPolygonFillMode(PolygonFillMode.FILL)
             }
-            val pos = Vector3(center.x, center.y, center.z)
             val entity = ModelEntity(mesh, material).apply {
-                components[TransformComponent::class.java]?.setPosition(pos)
+                components[TransformComponent::class.java]?.setPosition(effectivePos)
             }
             val rimMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
                 setBaseColor(rimColor)
                 setPolygonFillMode(PolygonFillMode.LINE)
             }
             val rimEntity = ModelEntity(MeshResource.createBox(rimSize), rimMat).apply {
-                components[TransformComponent::class.java]?.setPosition(pos)
+                components[TransformComponent::class.java]?.setPosition(effectivePos)
             }
             rootEntity.addChild(entity)
             rootEntity.addChild(rimEntity)
-            activeBoxes[id] = BoxNode(entity, material, rimEntity, rimMat, targetSize)
+            activeBoxes[id] = BoxNode(entity, material, rimEntity, rimMat, effectivePos, effectiveSize, wireframe, nowMs)
         } else {
-            existing.material.setBaseColor(color)
-            existing.material.setPolygonFillMode(fillMode)
-            existing.rimMaterial.setBaseColor(rimColor)
-            if (sizeChanged(existing.lastSize, targetSize)) {
-                existing.entity.components[ModelComponent::class.java]?.mesh = MeshResource.createBox(targetSize)
-                existing.rimEntity.components[ModelComponent::class.java]?.mesh = MeshResource.createBox(rimSize)
-                existing.lastSize = targetSize
+            current.lastSeenMs = nowMs
+            current.material.setBaseColor(bodyColor)
+            current.rimMaterial.setBaseColor(rimColor)
+
+            // Smooth small sub-voxel position & size jitter so 3D spatial markers never vibrate
+            val prevPos = current.lastPos
+            val dx = effectivePos.x - prevPos.x
+            val dy = effectivePos.y - prevPos.y
+            val dz = effectivePos.z - prevPos.z
+            val smoothedPos = if (dx * dx + dy * dy + dz * dz < 0.36f) {
+                Vector3(
+                    prevPos.x * 0.62f + effectivePos.x * 0.38f,
+                    prevPos.y * 0.62f + effectivePos.y * 0.38f,
+                    prevPos.z * 0.62f + effectivePos.z * 0.38f,
+                )
+            } else {
+                effectivePos
             }
-            val pos = Vector3(center.x, center.y, center.z)
-            existing.entity.components[TransformComponent::class.java]?.setPosition(pos)
-            existing.rimEntity.components[TransformComponent::class.java]?.setPosition(pos)
+            current.lastPos = smoothedPos
+
+            val prevSz = current.lastSize
+            val smoothedSize = if (abs(effectiveSize.x - prevSz.x) < 0.40f && abs(effectiveSize.z - prevSz.z) < 0.40f) {
+                Vector3(
+                    prevSz.x * 0.65f + effectiveSize.x * 0.35f,
+                    prevSz.y * 0.65f + effectiveSize.y * 0.35f,
+                    prevSz.z * 0.65f + effectiveSize.z * 0.35f,
+                )
+            } else {
+                effectiveSize
+            }
+            if (sizeChanged(current.lastSize, smoothedSize)) {
+                val smoothedRim = Vector3(
+                    smoothedSize.x + 0.018f,
+                    smoothedSize.y + if (wireframe) 0.008f else 0.016f,
+                    smoothedSize.z + 0.018f,
+                )
+                current.entity.components[ModelComponent::class.java]?.mesh = MeshResource.createBox(smoothedSize)
+                current.rimEntity.components[ModelComponent::class.java]?.mesh = MeshResource.createBox(smoothedRim)
+                current.lastSize = smoothedSize
+            }
+            current.entity.components[TransformComponent::class.java]?.setPosition(smoothedPos)
+            current.rimEntity.components[TransformComponent::class.java]?.setPosition(smoothedPos)
         }
     }
 

@@ -136,3 +136,24 @@ data class ImageQualityReport(
     val isUsable: Boolean,
     val issueMessageZh: String? = null,
 )
+
+/**
+ * Real-time laser rangefinder & optional two-point horizontal passage-width ruler
+ * for the Sighted Tester mode (`DisplayViewerMode.TESTER_TRANSLUCENT`).
+ */
+data class RangefinderReading(
+    val enabled: Boolean = true,
+    val aimU: Float = 0.5f,
+    val aimV: Float = 0.5f,
+    val slantDistanceM: Float? = null,
+    val horizontalClearanceM: Float? = null,
+    val hitPointWorld: Vec3? = null,
+    val targetLabel: String? = null,
+    val anchorA: Vec3? = null,
+    val anchorB: Vec3? = null,
+    val measuredSpanM: Float? = null,
+    val isSpanPassable: Boolean? = null,
+) {
+    val hasValidEcho: Boolean
+        get() = slantDistanceM != null && slantDistanceM.isFinite()
+}

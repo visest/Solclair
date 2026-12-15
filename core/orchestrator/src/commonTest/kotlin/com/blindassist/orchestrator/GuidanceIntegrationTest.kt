@@ -228,6 +228,9 @@ class GuidanceIntegrationTest {
             scan(349, 0x00ff28)
             assertEquals(red, state.salient2DDetections.single().category)
             scan(350, 0x00ff28)
+            // Transient 1-2 frame occlusion (750 ms & 1200 ms blank frames within 1.85 s hold window) must NOT blink sign off
+            scan(750, 0)
+            assertEquals(green, state.salient2DDetections.single().category)
             scan(1000, 0x00ff28)
             scan(6000, 0x00ff28)
             scan(10500, 0)

@@ -2,7 +2,7 @@
 
 ## Overview
 - **Project Name**: `Solclair` (MR Blind Guidance & Multi-Tier Low-Vision Assist System for PICO Spatial & iPadOS)
-- **PICO Application ID**: `com.example.picospatialstarter.p2026a1b2` (demo identity; replace before store submission)
+- **PICO Application ID**: `com.visest.solclair` (`V1.0.0`)
 - **PICO Container & SDK**: Full Space **`DefaultStage` (`pico.spatial.stage.style = 1` Mixed)**, PICO Spatial SDK BOM `6.3.4`, Android API 35, Kotlin `2.1.20` + SpatialUI Compose
 - **iPadOS Target**: `iosApp/` (`Solclair`, iPadOS 17.0+, SwiftUI + ARKit + Vision + CoreHaptics linking KMP static `BlindAssistShared.framework`)
 - **Design Baseline**: Multiplatform 4-layer architecture (`11` KMP `commonMain` shared modules + PICO Android adapters/app + iPadOS Swift adapters/app) with strict module decoupling and zero personal/secret leakage.
@@ -43,6 +43,6 @@
 # Launch PICO Emulator (6.3.1), install & launch prototype
 pico-cli.cmd emulator start --avd PicoSpatial_AVD
 pico-cli.cmd app install app\build\outputs\apk\debug\Solclair-pico-debug.apk --device emulator-5554
-pico-cli.cmd app launch com.example.picospatialstarter.p2026a1b2 --device emulator-5554
+pico-cli.cmd app launch com.visest.solclair --device emulator-5554
 pico-cli.cmd emulator stop --avd PicoSpatial_AVD
 ```

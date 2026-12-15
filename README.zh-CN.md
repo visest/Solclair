@@ -73,7 +73,7 @@
 ```powershell
 pico-cli emulator start --avd PicoSpatial_AVD
 pico-cli app install app\build\outputs\apk\debug\Solclair-pico-debug.apk --device emulator-5554
-pico-cli app launch com.example.picospatialstarter.p2026a1b2 --device emulator-5554
+pico-cli app launch com.visest.solclair --device emulator-5554
 ```
 
 ### 2. iOS / iPadOS 版本（`Solclair`）编译与真机安装

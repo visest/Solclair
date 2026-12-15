@@ -233,7 +233,7 @@ class RenderedVideoSceneSensorInput(
                     width = rec.width,
                     height = rec.height,
                     minRangeM = 0.35f,
-                    maxRangeM = 11.5f,
+                    maxRangeM = 18.5f,
                     depthMillimeters = rec.millimeters,
                     hfovDeg = 66.0f,
                     vfovDeg = 51.85f,

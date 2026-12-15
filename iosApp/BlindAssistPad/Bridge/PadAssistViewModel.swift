@@ -51,10 +51,10 @@ final class PadAssistViewModel: ObservableObject {
     @Published private(set) var drawCommands: [DrawCommand] = []
     @Published private(set) var cameraFrameImage: UIImage?
     @Published private(set) var magnifierImage: UIImage?
-    @Published private(set) var sourceMode: PadSensorSourceMode = .simulatedRoom
-    @Published private(set) var activeVideoScene: IOSRenderedVideoScene = .crosswalkSignal
+    @Published private(set) var sourceMode: PadSensorSourceMode = .rendered3DVideo
+    @Published private(set) var activeVideoScene: IOSRenderedVideoScene = .blenderPhotorealStreet
     @Published private(set) var videoAutoPointAtSign: Bool = false
-    @Published var drawerExpanded: Bool = true
+    @Published var drawerExpanded: Bool = false
     @Published var showColorAnnotatedPreview: Bool = true
     @Published private(set) var fullScreenLightVisor: Bool = false
     @Published private(set) var slowPulseBrightPhase: Bool = true
@@ -77,13 +77,25 @@ final class PadAssistViewModel: ObservableObject {
     private var pulseTimer: Timer?
     private var lastCameraStampId: Int64 = -1
     private var lastMagnifierStampId: Int64 = -1
+    private var lastNonEmptyDrawTime: TimeInterval = 0
 
     init() {
         audioHapticAdapter.onLedPacketUpdated = { [weak self] hex in
             self?.ledPacketHex = hex
         }
         renderBridge.onCommands = { [weak self] cmds in
-            self?.drawCommands = cmds
+            guard let self else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            let boxes = cmds.filter { $0 is DrawCommandHighlightBox || $0 is DrawCommandPlanarTargetHighlight }
+            if !boxes.isEmpty {
+                self.lastNonEmptyDrawTime = now
+                self.drawCommands = cmds
+            } else if self.uiState?.trackingHealth == .lost || self.uiState?.enhancementConfig.enabled == false {
+                self.lastNonEmptyDrawTime = 0
+                self.drawCommands = []
+            } else if now - self.lastNonEmptyDrawTime > 0.85 {
+                self.drawCommands = cmds
+            }
         }
         stateBridge.onState = { [weak self] state in
             self?.applyNewState(state)
@@ -269,6 +281,14 @@ final class PadAssistViewModel: ObservableObject {
     func toggleVoiceMute() {
         let currentlyMuted = uiState?.voiceMuted ?? false
         facade.setVoiceMuted(muted: !currentlyMuted)
+    }
+
+    func toggleRangefinder() {
+        facade.toggleRangefinder()
+    }
+
+    func markRangefinderWidthPoint() {
+        facade.markRangefinderWidthPoint()
     }
 
     func cycleSimulatedPointing() {

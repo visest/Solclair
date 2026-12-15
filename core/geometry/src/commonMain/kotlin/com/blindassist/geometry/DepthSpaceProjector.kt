@@ -2,7 +2,11 @@ package com.blindassist.geometry
 
 import com.blindassist.contracts.DepthFrame
 import com.blindassist.contracts.MeshBoxSummary
+import com.blindassist.contracts.MeshSnapshot
 import com.blindassist.contracts.Pose
+import com.blindassist.contracts.Quat
+import com.blindassist.contracts.RangefinderReading
+import com.blindassist.contracts.Ray
 import com.blindassist.contracts.Roi
 import com.blindassist.contracts.Salient2DDetection
 import com.blindassist.contracts.SemanticClass
@@ -96,7 +100,8 @@ object DepthSpaceProjector {
                 val worldY = headY + relWorld.y
 
                 // Filter road/curb ground plane, high tree branches/ceilings, and outer building walls
-                if (worldY < 0.24f || worldY > 2.05f) continue
+                // High-recall 0.20 m floor threshold catches low curbs, steps, and small luggage ("宁可错杀不可放过")
+                if (worldY < 0.20f || worldY > 2.08f) continue
                 if (abs(relWorld.x) > 2.25f) continue
                 if (relWorld.x !in GRID_MIN_X..GRID_MAX_X || relWorld.z !in GRID_MIN_Z..GRID_MAX_Z) continue
 
@@ -342,5 +347,168 @@ object DepthSpaceProjector {
         }
         val estZ = typicalRealHeightM / (2f * tanHalfV * boxHeightNorm)
         return estZ.takeIf { it in 0.6f..18.0f }
+    }
+
+    /**
+     * Evaluates the Sighted-Tester Laser Rangefinder along [pointingRay] (when active) or head-gaze center `(0.5, 0.5)`.
+     * - Primary source: 3×3 neighborhood median on millimeter [depthFrame] back-projected into 3D world space.
+     * - Fallback source: [SpatialMath.rayAabbIntersect] against [meshSnapshot] boxes when raw depth is absent.
+     * - Also computes horizontal body clearance (`max(0, horizDist - 0.30 m)`) and two-point passage width (`>= 0.75 m`).
+     */
+    fun measureLaserRange(
+        enabled: Boolean,
+        headPose: Pose,
+        depthFrame: DepthFrame?,
+        meshSnapshot: MeshSnapshot?,
+        pointingRay: Ray?,
+        detections: List<Salient2DDetection> = emptyList(),
+        anchorA: Vec3? = null,
+        anchorB: Vec3? = null,
+        bodyRadiusM: Float = 0.30f,
+        minPassableWidthM: Float = 0.75f,
+    ): RangefinderReading {
+        val spanM = if (anchorA != null && anchorB != null) {
+            val dx = anchorB.x - anchorA.x
+            val dz = anchorB.z - anchorA.z
+            sqrt(dx * dx + dz * dz)
+        } else {
+            null
+        }
+        val passable = spanM?.let { it >= minPassableWidthM }
+
+        if (!enabled) {
+            return RangefinderReading(
+                enabled = false,
+                anchorA = anchorA,
+                anchorB = anchorB,
+                measuredSpanM = spanM,
+                isSpanPassable = passable,
+            )
+        }
+
+        val hfov = depthFrame?.hfovDeg ?: 78f
+        val vfov = depthFrame?.vfovDeg ?: 62f
+        val tanHalfH = tan(hfov * PI / 360.0).toFloat().coerceAtLeast(1e-3f)
+        val tanHalfV = tan(vfov * PI / 360.0).toFloat().coerceAtLeast(1e-3f)
+
+        // Project pointingRay into head camera frame if active; otherwise default to natural walking sightline (0.50, 0.62)
+        var aimU = 0.5f
+        var aimV = 0.62f
+        if (pointingRay != null) {
+            val invRot = Quat(-headPose.rotation.x, -headPose.rotation.y, -headPose.rotation.z, headPose.rotation.w)
+            val localDir = SpatialMath.normalize(SpatialMath.rotate(invRot, pointingRay.direction))
+            if (localDir.z < -0.15f) {
+                val projX = localDir.x / (-localDir.z * tanHalfH)
+                val projY = localDir.y / (-localDir.z * tanHalfV)
+                aimU = ((projX + 1f) * 0.5f).coerceIn(0.06f, 0.94f)
+                aimV = ((1f - projY) * 0.5f).coerceIn(0.06f, 0.94f)
+            }
+        }
+
+        val signHit = detections.firstOrNull { d ->
+            aimU in d.roi.left..d.roi.right && aimV in d.roi.top..d.roi.bottom
+        }
+
+        // 1. Primary path: 3x3 neighborhood median on millimeter DepthFrame (with 5x5 micro-spot fallback)
+        val samples = depthFrame?.depthMillimeters
+        if (depthFrame != null && samples != null && samples.size == depthFrame.width * depthFrame.height) {
+            val w = depthFrame.width
+            val h = depthFrame.height
+            val cu = (aimU * w).toInt().coerceIn(0, w - 1)
+            val cv = (aimV * h).toInt().coerceIn(0, h - 1)
+            val window = FloatArray(25)
+            var count = 0
+            val maxValid = min(20.0f, depthFrame.maxRangeM)
+            for (radius in intArrayOf(1, 2)) {
+                count = 0
+                for (dv in -radius..radius) {
+                    val vv = (cv + dv).coerceIn(0, h - 1)
+                    for (du in -radius..radius) {
+                        val uu = (cu + du).coerceIn(0, w - 1)
+                        val mm = samples[vv * w + uu].toInt() and 0xFFFF
+                        if (mm <= 0) continue
+                        val zM = mm * 0.001f
+                        if (zM in depthFrame.minRangeM..maxValid) {
+                            window[count++] = zM
+                        }
+                    }
+                }
+                if (count >= 1) break
+            }
+            if (count >= 1) {
+                window.sort(0, count)
+                val planarZ = window[count / 2]
+                val nx = 2f * aimU - 1f
+                val ny = 1f - 2f * aimV
+                val camVec = Vec3(nx * planarZ * tanHalfH, ny * planarZ * tanHalfV, -planarZ)
+                val relWorld = SpatialMath.rotate(headPose.rotation, camVec)
+                val hitWorld = SpatialMath.add(headPose.position, relWorld)
+                val slantM = SpatialMath.length(camVec)
+                val horizM = max(0f, sqrt(relWorld.x * relWorld.x + relWorld.z * relWorld.z) - bodyRadiusM)
+                return RangefinderReading(
+                    enabled = true,
+                    aimU = aimU,
+                    aimV = aimV,
+                    slantDistanceM = slantM,
+                    horizontalClearanceM = horizM,
+                    hitPointWorld = hitWorld,
+                    targetLabel = signHit?.category?.displayNameZh,
+                    anchorA = anchorA,
+                    anchorB = anchorB,
+                    measuredSpanM = spanM,
+                    isSpanPassable = passable,
+                )
+            }
+        }
+
+        // 2. Fallback path: Raycast against 3D MeshSnapshot boxes (for SimulatedRoom or mesh-only sensors)
+        val worldRay = pointingRay ?: Ray(
+            origin = headPose.position,
+            direction = SpatialMath.normalize(SpatialMath.rotate(headPose.rotation, Vec3.FORWARD)),
+        )
+        var nearestT: Float? = null
+        var nearestBox: MeshBoxSummary? = null
+        for (box in meshSnapshot?.boxes.orEmpty()) {
+            val t = SpatialMath.rayAabbIntersect(worldRay, box, maxDistanceM = 16.0f) ?: continue
+            if (nearestT == null || t < nearestT) {
+                nearestT = t
+                nearestBox = box
+            }
+        }
+        if (nearestT != null && nearestBox != null) {
+            val dir = SpatialMath.normalize(worldRay.direction)
+            val hitWorld = SpatialMath.add(worldRay.origin, SpatialMath.scale(dir, nearestT))
+            val relFromHead = SpatialMath.subtract(hitWorld, headPose.position)
+            val slantM = SpatialMath.length(relFromHead)
+            val horizM = max(0f, sqrt(relFromHead.x * relFromHead.x + relFromHead.z * relFromHead.z) - bodyRadiusM)
+            return RangefinderReading(
+                enabled = true,
+                aimU = aimU,
+                aimV = aimV,
+                slantDistanceM = slantM,
+                horizontalClearanceM = horizM,
+                hitPointWorld = hitWorld,
+                targetLabel = signHit?.category?.displayNameZh ?: nearestBox.label ?: nearestBox.semantic.displayNameZh,
+                anchorA = anchorA,
+                anchorB = anchorB,
+                measuredSpanM = spanM,
+                isSpanPassable = passable,
+            )
+        }
+
+        // No valid depth or mesh echo (e.g. specular puddle, glass, sky void)
+        return RangefinderReading(
+            enabled = true,
+            aimU = aimU,
+            aimV = aimV,
+            slantDistanceM = null,
+            horizontalClearanceM = null,
+            hitPointWorld = null,
+            targetLabel = signHit?.category?.displayNameZh,
+            anchorA = anchorA,
+            anchorB = anchorB,
+            measuredSpanM = spanM,
+            isSpanPassable = passable,
+        )
     }
 }
