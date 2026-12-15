@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct BlindAssistPadApp: App {
+struct SolclairApp: App {
     var body: some Scene {
         WindowGroup {
             PadAssistMainView()

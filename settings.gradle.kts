@@ -27,7 +27,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "PicoSpatialStarter"
+rootProject.name = "Solclair"
 
 include(
     ":app",

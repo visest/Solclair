@@ -27,10 +27,10 @@
   ```bash
   ./gradlew jvmTest testDebugUnitTest assembleDebug
   ```
-- **iOS / iPadOS（`BlindAssistPad`）如何编译与安装到真机 iPad**：
-  1. **云端自动编译（无需 Mac 电脑）**：仓库已配置 [.github/workflows/ci-multiplatform.yml](.github/workflows/ci-multiplatform.yml)。每次推送到 `main` 分支（或在 GitHub 仓库顶部点击 **Actions -> Multiplatform CI (PICO Spatial + iPadOS KMP) -> Run workflow**），GitHub 云端 `macos-15` 服务器会自动编译 KMP iOS 静态框架与 Xcode 工程，产出未签名安装包 **`BlindAssistPad-ipados-unsigned-ipa`**。
-  2. **在 Windows 上签名刷入 iPad**：从 GitHub Actions 运行页面的 **Artifacts** 下载 `BlindAssistPad-ipados-unsigned-ipa`（解压得到 `BlindAssistPad-unsigned.ipa`），在 Windows 上使用 **Sideloadly**（配合普通免费 Apple ID 与 USB 数据线）即可一键重签名并安装到真机 iPad。
-  3. **在 Mac 上本地编译**：若有 Mac 电脑，直接按 [iosApp/README.md](iosApp/README.md) 执行 `xcodegen generate` 后用 Xcode 打开连接 iPad 运行即可。
+- **iOS / iPadOS（`Solclair`）如何编译与安装到真机 iPad**：
+  1. **云端自动编译（无需 Mac 电脑）**：仓库已配置 [.github/workflows/ci-multiplatform.yml](.github/workflows/ci-multiplatform.yml)。每次推送到 `main` 分支（或在 GitHub 仓库顶部点击 **Actions -> Solclair Multiplatform CI (PICO Spatial + iPadOS) -> Run workflow**），GitHub 云端 `macos-15-intel` 服务器会自动编译 KMP iOS 静态框架与 Xcode 工程，产出未签名安装包 **`Solclair-ipados-unsigned-ipa`**（PICO 端产物为 **`Solclair-pico-debug-apk`**）。
+  2. **在 Windows 上签名刷入 iPad**：从 GitHub Actions 运行页面的 **Artifacts** 下载 `Solclair-ipados-unsigned-ipa`（解压得到 `Solclair-ipados-unsigned.ipa`），在 Windows 上使用 **Sideloadly**（配合普通免费 Apple ID 与 USB 数据线）即可一键重签名并安装到真机 iPad。
+  3. **在 Mac 上本地编译**：若有 Mac 电脑，直接按 [iosApp/README.md](iosApp/README.md) 执行 `xcodegen generate` 后用 Xcode 打开 `Solclair.xcodeproj` 连接 iPad 运行即可。
 
 ---
 
@@ -84,11 +84,11 @@ An open-source, modular **Mixed-Reality Blind Guidance & Low-Vision Visual Enhan
 
 # Run on PICO Emulator (6.3.1+) or PICO 4 Ultra Headset
 pico-cli emulator start --avd PicoSpatial_AVD
-pico-cli app install app/build/outputs/apk/debug/app-debug.apk --device emulator-5554
+pico-cli app install app/build/outputs/apk/debug/Solclair-pico-debug.apk --device emulator-5554
 pico-cli app launch com.example.picospatialstarter.p2026a1b2 --device emulator-5554
 ```
 
-For **iPadOS (`BlindAssistPad`)** cloud `.ipa` builds on GitHub Actions and Windows sideloading / macOS Xcode instructions, see [iosApp/README.md](iosApp/README.md).
+For **iPadOS (`Solclair`)** cloud `.ipa` builds on GitHub Actions and Windows sideloading / macOS Xcode instructions, see [iosApp/README.md](iosApp/README.md).
 
 ### License
 

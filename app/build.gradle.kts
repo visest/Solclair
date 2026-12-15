@@ -7,6 +7,7 @@ plugins {
 android {
     namespace = "com.example.picospatialstarter.p2026a1b2"
     compileSdk = 35
+    base.archivesName.set("Solclair-pico")
 
     defaultConfig {
         applicationId = "com.example.picospatialstarter.p2026a1b2"

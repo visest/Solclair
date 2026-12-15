@@ -1,4 +1,4 @@
 <resources>
-    <string name="app_name">PicoSpatialStarter</string>
-    <string name="hello">Hello, Spatial SDK!</string>
+    <string name="app_name">Solclair</string>
+    <string name="hello">Solclair Spatial Assist</string>
 </resources>

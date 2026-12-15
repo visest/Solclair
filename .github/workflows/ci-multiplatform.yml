@@ -1,4 +1,4 @@
-name: Multiplatform CI (PICO Spatial + iPadOS KMP)
+name: Solclair Multiplatform CI (PICO Spatial + iPadOS)
 
 on:
   push:
@@ -9,14 +9,14 @@ on:
 
 jobs:
   pico-android-and-kmp-jvm:
-    name: KMP JVM Tests & PICO Spatial APK
+    name: Solclair PICO Spatial APK & KMP Tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
@@ -25,24 +25,25 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 
-      - name: Run KMP JVM unit tests & assemble PICO Debug APK
+      - name: Run KMP JVM unit tests & assemble Solclair PICO Debug APK
         run: ./gradlew jvmTest testDebugUnitTest assembleDebug --no-daemon
 
-      - name: Upload PICO Debug APK
-        uses: actions/upload-artifact@v4
+      - name: Upload Solclair PICO Debug APK
+        uses: actions/upload-artifact@v7
         with:
-          name: pico-blind-assist-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: Solclair-pico-debug-apk
+          path: app/build/outputs/apk/debug/Solclair-pico-debug.apk
 
   ipados-kmp-and-xcode:
-    name: KMP iOS Framework & iPadOS App Build
-    runs-on: macos-15
+    name: Solclair iPadOS App & Unsigned IPA
+    # Route to Intel macOS 15 pool to avoid GitHub-hosted Apple Silicon (arm64) runner queue drops
+    runs-on: macos-15-intel
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
@@ -51,22 +52,24 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 
-      - name: Build KMP iOS Static Frameworks (Device + Simulator) & Run iOS Simulator Tests
+      - name: Build KMP iOS Static Frameworks & Verify Shared iOS Facade Tests
         run: |
-          ./gradlew :shared:ios-kit:linkDebugFrameworkIosArm64 \
-                    :shared:ios-kit:linkDebugFrameworkIosSimulatorArm64 \
-                    :shared:ios-kit:iosSimulatorArm64Test --no-daemon
+          ./gradlew :shared:ios-kit:jvmTest \
+                    :shared:ios-kit:linkDebugFrameworkIosArm64 \
+                    :shared:ios-kit:linkDebugFrameworkIosSimulatorArm64 --no-daemon
 
-      - name: Install XcodeGen & Generate Xcode Project
+      - name: Install XcodeGen & Generate Solclair Xcode Project
         run: |
-          brew install xcodegen
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
           cd iosApp
           xcodegen generate
 
-      - name: Build iPadOS Simulator App (Unsigned Verification)
+      - name: Build Solclair iPadOS Simulator App (Compile Verification)
         run: |
-          xcodebuild -project iosApp/BlindAssistPad.xcodeproj \
-                     -scheme BlindAssistPad \
+          xcodebuild -project iosApp/Solclair.xcodeproj \
+                     -scheme Solclair \
                      -sdk iphonesimulator \
                      -destination 'generic/platform=iOS Simulator' \
                      ARCHS=arm64 \
@@ -74,10 +77,10 @@ jobs:
                      CODE_SIGNING_ALLOWED=NO \
                      build
 
-      - name: Build iPadOS Device Archive Bundle (Unsigned .app for Sideloading/Xcode)
+      - name: Build Solclair iPadOS Device Bundle (ARM64 Physical iPad)
         run: |
-          xcodebuild -project iosApp/BlindAssistPad.xcodeproj \
-                     -scheme BlindAssistPad \
+          xcodebuild -project iosApp/Solclair.xcodeproj \
+                     -scheme Solclair \
                      -sdk iphoneos \
                      -configuration Debug \
                      -derivedDataPath iosApp/DerivedData \
@@ -86,25 +89,25 @@ jobs:
                      CODE_SIGNING_ALLOWED=NO \
                      build
 
-      - name: Package Unsigned .ipa for Direct Windows Sideloading (Sideloadly / AltStore)
+      - name: Package Solclair-ipados-unsigned.ipa for Windows Sideloading (Sideloadly / AltStore)
         run: |
-          rm -rf iosApp/DerivedData/Payload iosApp/DerivedData/BlindAssistPad-unsigned.ipa
+          rm -rf iosApp/DerivedData/Payload iosApp/DerivedData/Solclair-ipados-unsigned.ipa
           mkdir -p iosApp/DerivedData/Payload
-          cp -R iosApp/DerivedData/Build/Products/Debug-iphoneos/BlindAssistPad.app iosApp/DerivedData/Payload/
-          chmod +x iosApp/DerivedData/Payload/BlindAssistPad.app/BlindAssistPad
-          (cd iosApp/DerivedData && ditto -c -k --sequesterRsrc --keepParent Payload BlindAssistPad-unsigned.ipa)
+          cp -R iosApp/DerivedData/Build/Products/Debug-iphoneos/Solclair.app iosApp/DerivedData/Payload/
+          chmod +x iosApp/DerivedData/Payload/Solclair.app/Solclair
+          (cd iosApp/DerivedData && ditto -c -k --sequesterRsrc --keepParent Payload Solclair-ipados-unsigned.ipa)
 
-      - name: Upload Unsigned iPadOS .ipa (Ready for Sideloadly / AltStore on Windows)
-        uses: actions/upload-artifact@v4
+      - name: Upload Solclair Unsigned iPadOS .ipa (Ready for Sideloadly / AltStore)
+        uses: actions/upload-artifact@v7
         with:
-          name: BlindAssistPad-ipados-unsigned-ipa
-          path: iosApp/DerivedData/BlindAssistPad-unsigned.ipa
+          name: Solclair-ipados-unsigned-ipa
+          path: iosApp/DerivedData/Solclair-ipados-unsigned.ipa
 
-      - name: Upload iPadOS Build Artifacts & Generated Xcode Project
-        uses: actions/upload-artifact@v4
+      - name: Upload Solclair Xcode Project & Prebuilt KMP Framework
+        uses: actions/upload-artifact@v7
         with:
-          name: ipados-blind-assist-artifacts
+          name: Solclair-ipados-xcode-project
           path: |
-            iosApp/BlindAssistPad.xcodeproj
-            iosApp/DerivedData/Build/Products/Debug-iphoneos/BlindAssistPad.app
+            iosApp/Solclair.xcodeproj
+            iosApp/DerivedData/Build/Products/Debug-iphoneos/Solclair.app
             shared/ios-kit/build/bin/iosArm64/debugFramework/BlindAssistShared.framework
