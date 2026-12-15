@@ -1,11 +1,15 @@
 package com.blindassist.geometry
 
+import com.blindassist.contracts.BiopticFilterMode
 import com.blindassist.contracts.CapturedImageFrame
+import com.blindassist.contracts.ClinicalColorProfile
 import com.blindassist.contracts.ImageQualityReport
 import com.blindassist.contracts.RgbaColor
 import com.blindassist.contracts.Roi
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 object VisualFrameProcessor {
@@ -24,7 +28,6 @@ object VisualFrameProcessor {
         val h = ys.count().coerceAtLeast(4)
         val pixels = ByteArray(w * h * 4)
         for (y in 0 until h) {
-            // Extend the last row/column only when the source itself is smaller than 4 px.
             val start = ((ys.first + y).coerceAtMost(ys.last) * frame.width + xs.first) * 4
             val end = start + xs.count() * 4
             frame.rgbaBytes.copyInto(pixels, y * w * 4, start, end)
@@ -129,5 +132,191 @@ object VisualFrameProcessor {
             }
         }
         return frame.copy(rgbaBytes = dst)
+    }
+
+    /**
+     * Clinical Bioptic Telescope localized magnifier (`2x`–`6x` zoom around [focusRoi]) while the global
+     * MR viewport stays strictly 1:1 unmagnified (preventing VOR vestibular motion sickness).
+     */
+    fun renderBiopticMagnifier(
+        sourceFrame: CapturedImageFrame,
+        focusRoi: Roi,
+        zoomFactor: Int = 4,
+        filterMode: BiopticFilterMode = BiopticFilterMode.ADAPTIVE_BINARIZED,
+        profile: ClinicalColorProfile = ClinicalColorProfile.YELLOW_ON_BLACK,
+        outWidth: Int = 180,
+        outHeight: Int = 128,
+    ): CapturedImageFrame {
+        val effZoom = zoomFactor.coerceIn(2, 8).toFloat()
+        val cx = ((focusRoi.left + focusRoi.right) * 0.5f).coerceIn(0.08f, 0.92f)
+        val cy = ((focusRoi.top + focusRoi.bottom) * 0.5f).coerceIn(0.08f, 0.92f)
+        val baseSpanW = max(focusRoi.right - focusRoi.left, 1f / effZoom)
+        val baseSpanH = max(focusRoi.bottom - focusRoi.top, 1f / effZoom)
+        val zoomedHalfW = (min(baseSpanW, 1f / (effZoom * 0.65f)) * 0.5f).coerceIn(0.045f, 0.45f)
+        val zoomedHalfH = (min(baseSpanH, 1f / (effZoom * 0.65f)) * 0.5f).coerceIn(0.045f, 0.45f)
+
+        val u0 = (cx - zoomedHalfW).coerceIn(0f, 0.92f)
+        val u1 = (cx + zoomedHalfW).coerceIn(u0 + 0.05f, 1f)
+        val v0 = (cy - zoomedHalfH).coerceIn(0f, 0.92f)
+        val v1 = (cy + zoomedHalfH).coerceIn(v0 + 0.05f, 1f)
+
+        val ow = outWidth.coerceIn(32, 360)
+        val oh = outHeight.coerceIn(24, 260)
+        val zoomedRgb = bilinearResampleSubRect(sourceFrame, Roi(u0, v0, u1, v1), ow, oh)
+
+        return when (filterMode) {
+            BiopticFilterMode.SOBEL_EDGE -> renderEdgeEnhancedMagnifier(
+                frame = zoomedRgb,
+                highlightRoi = null,
+                edgeColor = profile.biopticTextFgRgba,
+                threshold = 58,
+            )
+            BiopticFilterMode.HIGH_CONTRAST_COLOR -> stretchLocalContrast(zoomedRgb)
+            BiopticFilterMode.ADAPTIVE_BINARIZED -> adaptiveBinarizeDocument(
+                frame = zoomedRgb,
+                fgColor = profile.biopticTextFgRgba,
+                bgColor = profile.biopticTextBgRgba,
+            )
+        }
+    }
+
+    private fun bilinearResampleSubRect(
+        src: CapturedImageFrame,
+        roi: Roi,
+        outW: Int,
+        outH: Int,
+    ): CapturedImageFrame {
+        val sw = src.width
+        val sh = src.height
+        val sBytes = src.rgbaBytes
+        val out = ByteArray(outW * outH * 4)
+
+        val startX = roi.left * (sw - 1).coerceAtLeast(1)
+        val spanX = (roi.right - roi.left) * (sw - 1).coerceAtLeast(1)
+        val startY = roi.top * (sh - 1).coerceAtLeast(1)
+        val spanY = (roi.bottom - roi.top) * (sh - 1).coerceAtLeast(1)
+
+        var outIdx = 0
+        for (oy in 0 until outH) {
+            val fy = (startY + ((oy + 0.5f) / outH) * spanY).coerceIn(0f, (sh - 1).toFloat())
+            val y0 = fy.toInt().coerceIn(0, sh - 1)
+            val y1 = min(sh - 1, y0 + 1)
+            val wy = fy - y0
+
+            for (ox in 0 until outW) {
+                val fx = (startX + ((ox + 0.5f) / outW) * spanX).coerceIn(0f, (sw - 1).toFloat())
+                val x0 = fx.toInt().coerceIn(0, sw - 1)
+                val x1 = min(sw - 1, x0 + 1)
+                val wx = fx - x0
+
+                val i00 = (y0 * sw + x0) * 4
+                val i10 = (y0 * sw + x1) * 4
+                val i01 = (y1 * sw + x0) * 4
+                val i11 = (y1 * sw + x1) * 4
+
+                val w00 = (1f - wx) * (1f - wy)
+                val w10 = wx * (1f - wy)
+                val w01 = (1f - wx) * wy
+                val w11 = wx * wy
+
+                for (c in 0..2) {
+                    val v = sBytes.channel(i00 + c) * w00 +
+                        sBytes.channel(i10 + c) * w10 +
+                        sBytes.channel(i01 + c) * w01 +
+                        sBytes.channel(i11 + c) * w11
+                    out[outIdx + c] = v.roundToInt().coerceIn(0, 255).toByte()
+                }
+                out[outIdx + 3] = 0xFF.toByte()
+                outIdx += 4
+            }
+        }
+        return CapturedImageFrame(src.stamp, outW, outH, out)
+    }
+
+    private fun adaptiveBinarizeDocument(
+        frame: CapturedImageFrame,
+        fgColor: RgbaColor,
+        bgColor: RgbaColor,
+    ): CapturedImageFrame {
+        val w = frame.width
+        val h = frame.height
+        val src = frame.rgbaBytes
+        val luma = FloatArray(w * h)
+        val stride = w + 1
+        val integral = DoubleArray(stride * (h + 1))
+
+        for (y in 0 until h) {
+            var rowSum = 0.0
+            val lOff = y * w
+            val iCurr = (y + 1) * stride
+            val iPrev = y * stride
+            for (x in 0 until w) {
+                val lum = src.luminance((lOff + x) * 4)
+                luma[lOff + x] = lum
+                rowSum += lum.toDouble()
+                integral[iCurr + x + 1] = integral[iPrev + x + 1] + rowSum
+            }
+        }
+
+        val globalMean = (integral[h * stride + w] / (w * h).coerceAtLeast(1)).toFloat()
+        val darkInkOnLightPaper = globalMean >= 118f
+        // Wide neighborhood + global anchor prevents hollowing inside 4x-6x magnified bold CJK strokes
+        val radius = max(12, min(w, h) / 3)
+        val contrastDelta = 8.0f
+
+        fun toByteCh(v: Float) = (v.coerceIn(0f, 1f) * 255f).roundToInt().toByte()
+        val fg = byteArrayOf(toByteCh(fgColor.r), toByteCh(fgColor.g), toByteCh(fgColor.b), 0xFF.toByte())
+        val bg = byteArrayOf(toByteCh(bgColor.r), toByteCh(bgColor.g), toByteCh(bgColor.b), 0xFF.toByte())
+        val mask = BooleanArray(w * h)
+        var trueCount = 0
+
+        for (y in 0 until h) {
+            val y0 = max(0, y - radius)
+            val y1 = min(h - 1, y + radius) + 1
+            for (x in 0 until w) {
+                val x0 = max(0, x - radius)
+                val x1 = min(w - 1, x + radius) + 1
+                val area = ((x1 - x0) * (y1 - y0)).coerceAtLeast(1)
+                val sum = integral[y1 * stride + x1] -
+                    integral[y0 * stride + x1] -
+                    integral[y1 * stride + x0] +
+                    integral[y0 * stride + x0]
+                val localMean = (sum / area).toFloat()
+                val hybridRef = localMean * 0.72f + globalMean * 0.28f
+                val pxLuma = luma[y * w + x]
+                val candidate = if (darkInkOnLightPaper) {
+                    pxLuma < hybridRef - contrastDelta
+                } else {
+                    pxLuma > hybridRef + contrastDelta
+                }
+                mask[y * w + x] = candidate
+                if (candidate) trueCount++
+            }
+        }
+
+        // Typography minority-area invariant: character strokes always occupy < 50% of the reading window,
+        // ensuring white-on-colored plaques and dark-on-light labels both normalize to fgColor text on bgColor!
+        val invertMask = trueCount * 2 > (w * h)
+        val out = ByteArray(w * h * 4)
+        for (idx in mask.indices) {
+            val isStroke = if (invertMask) !mask[idx] else mask[idx]
+            val chosen = if (isStroke) fg else bg
+            chosen.copyInto(out, idx * 4)
+        }
+        return CapturedImageFrame(frame.stamp, w, h, out)
+    }
+
+    private fun stretchLocalContrast(frame: CapturedImageFrame): CapturedImageFrame {
+        val src = frame.rgbaBytes
+        val out = ByteArray(src.size)
+        for (i in src.indices step 4) {
+            for (c in 0..2) {
+                val v = src.channel(i + c)
+                val stretched = (128f + (v - 128f) * 1.48f).roundToInt().coerceIn(0, 255)
+                out[i + c] = stretched.toByte()
+            }
+            out[i + 3] = 0xFF.toByte()
+        }
+        return frame.copy(rgbaBytes = out)
     }
 }

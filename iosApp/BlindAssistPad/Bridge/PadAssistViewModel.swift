@@ -68,6 +68,8 @@ final class PadAssistViewModel: ObservableObject {
     @Published private(set) var drawCommands: [DrawCommand] = []
     @Published private(set) var cameraFrameImage: UIImage?
     @Published private(set) var magnifierImage: UIImage?
+    @Published private(set) var biopticImage: UIImage?
+    @Published var biopticLensOpen: Bool = false
     @Published private(set) var sourceMode: PadSensorSourceMode = .rendered3DVideo
     @Published private(set) var activeVideoScene: IOSRenderedVideoScene = .blenderPhotorealStreet
     @Published private(set) var videoAutoPointAtSign: Bool = false
@@ -98,6 +100,7 @@ final class PadAssistViewModel: ObservableObject {
     private var breathTimer: Timer?
     private var lastCameraStampId: Int64 = -1
     private var lastMagnifierStampId: Int64 = -1
+    private var lastBiopticStampId: Int64 = -1
     private var lastNonEmptyDrawTime: TimeInterval = 0
     private var observedSceneCycleCounter: Int64 = 0
 
@@ -171,6 +174,8 @@ final class PadAssistViewModel: ObservableObject {
         facade.setNavigationCommandListener(listener: navCmdBridge)
         facade.setVoiceControlListener(listener: voiceAdapter)
         facade.addStateListener(listener: stateBridge)
+        // Default startup mode is Low-Vision Foam ("弱视泡沫") per clinical & user priority
+        facade.setUserTier(tier: .lowVision)
 
         applySourceMode(sourceMode)
     }
@@ -205,7 +210,20 @@ final class PadAssistViewModel: ObservableObject {
             lastMagnifierStampId = -1
             magnifierImage = nil
         }
-        syncSlowPulseTimer(active: state.enhancementConfig.enableLightPerceptionBlocks)
+        if let bioFrame = state.biopticFrame {
+            if bioFrame.stamp.frameId != lastBiopticStampId {
+                lastBiopticStampId = bioFrame.stamp.frameId
+                biopticImage = KmpImageConverter.toUIImage(bioFrame)
+            }
+        } else {
+            lastBiopticStampId = -1
+            biopticImage = nil
+        }
+
+        let needsPulse = state.userTier == .lowVision ||
+            state.userTier == .severeDark ||
+            state.enhancementConfig.enableLightPerceptionBlocks
+        syncSlowPulseTimer(active: needsPulse)
     }
 
     func selectSourceMode(_ mode: PadSensorSourceMode) {
@@ -299,7 +317,43 @@ final class PadAssistViewModel: ObservableObject {
     }
 
     func cycleContrast() {
-        facade.cycleContrastPreset()
+        facade.cycleClinicalColorProfile()
+    }
+
+    func cycleClinicalColor() {
+        facade.cycleClinicalColorProfile()
+    }
+
+    func cycleLowVisionSubType() {
+        facade.cycleLowVisionSubType()
+    }
+
+    func cycleTargetSearch() {
+        facade.cycleTargetSearchCategory()
+    }
+
+    func cycleVisionImpairmentSim() {
+        facade.cycleVisionImpairmentSim()
+    }
+
+    func toggleOrCycleBioptic() {
+        if !biopticLensOpen {
+            biopticLensOpen = true
+            if !videoAutoPointAtSign {
+                videoAutoPointAtSign = true
+                videoAdapter.autoPointAtSign = true
+            }
+        } else {
+            let z = Int(uiState?.enhancementConfig.biopticZoomFactor ?? 2)
+            if z < 6 {
+                facade.cycleBiopticZoomFactor()
+            } else {
+                facade.cycleBiopticZoomFactor()
+                biopticLensOpen = false
+                videoAutoPointAtSign = false
+                videoAdapter.autoPointAtSign = false
+            }
+        }
     }
 
     func toggleMagnifier() {

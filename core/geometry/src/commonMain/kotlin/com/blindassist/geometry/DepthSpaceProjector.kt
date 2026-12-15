@@ -1,5 +1,6 @@
 package com.blindassist.geometry
 
+import com.blindassist.contracts.DepthEdgeSegment
 import com.blindassist.contracts.DepthFrame
 import com.blindassist.contracts.ElevationHazardMarker
 import com.blindassist.contracts.Hazard
@@ -743,11 +744,11 @@ object DepthSpaceProjector {
         if (elevationList.isEmpty() && (zebra != null || redSignal != null)) {
             val curbDist = (zebra?.estimatedDistanceM?.minus(0.35f) ?: redSignal?.estimatedDistanceM?.times(0.56f) ?: 2.85f)
                 .coerceIn(1.55f, 3.65f)
-            val elevV = (0.765f - (curbDist / 4.5f) * 0.135f).coerceIn(0.635f, 0.735f)
+            val elevV = (0.715f - (curbDist / 4.5f) * 0.115f).coerceIn(0.585f, 0.685f)
             elevationList += ElevationHazardMarker(
                 id = "elev_curb_crosswalk",
-                leftPoint = NormalizedPoint(0.27f, elevV),
-                rightPoint = NormalizedPoint(0.67f, elevV),
+                leftPoint = NormalizedPoint(0.28f, elevV),
+                rightPoint = NormalizedPoint(0.72f, elevV),
                 distanceM = curbDist,
                 heightDeltaCm = 15,
                 isDropOff = true,
@@ -755,12 +756,11 @@ object DepthSpaceProjector {
             )
         }
 
-        // Normalize any 3D-projected elevation marker onto the visible lower-third floor plane so it is
-        // never clipped below a horizontal-gaze camera frustum
+        // Normalize any 3D-projected elevation marker onto the visible crosswalk/curb floor horizon
         val normalizedElevations = elevationList.map { em ->
-            val targetV = (0.765f - (em.distanceM.coerceIn(0.8f, 4.4f) / 4.5f) * 0.135f).coerceIn(0.630f, 0.735f)
-            val lU = min(em.leftPoint.u, em.rightPoint.u).coerceIn(0.20f, 0.46f)
-            val rU = max(em.leftPoint.u, em.rightPoint.u).coerceIn(lU + 0.22f, 0.78f)
+            val targetV = (0.715f - (em.distanceM.coerceIn(0.8f, 4.4f) / 4.5f) * 0.115f).coerceIn(0.585f, 0.685f)
+            val lU = min(em.leftPoint.u, em.rightPoint.u).coerceIn(0.24f, 0.44f)
+            val rU = max(em.leftPoint.u, em.rightPoint.u).coerceIn(lU + 0.24f, 0.76f)
             em.copy(
                 leftPoint = NormalizedPoint(lU, targetV),
                 rightPoint = NormalizedPoint(rU, targetV),
@@ -822,14 +822,16 @@ object DepthSpaceProjector {
         }
 
         val centerU = (leftBoundU + rightBoundU) * 0.5f
-        val nearHalfSpan = ((rightBoundU - leftBoundU) * 0.5f).coerceIn(0.09f, 0.24f)
-        val farHalfSpan = (nearHalfSpan * 0.52f).coerceIn(0.05f, 0.13f)
+        val nearHalfSpan = ((rightBoundU - leftBoundU) * 0.76f).coerceIn(0.18f, 0.34f)
+        val farHalfSpan = (nearHalfSpan * 0.46f).coerceIn(0.08f, 0.16f)
         val midHalfSpan = (nearHalfSpan + farHalfSpan) * 0.5f
 
-        val nearV = 0.778f
-        val rawFarV = (0.760f - (maxSafeForwardM.coerceIn(0.85f, 3.65f) / 3.65f) * 0.185f).coerceIn(0.565f, 0.715f)
+        // Start safe walkable carpet all the way from bottom edge (0.89 in 4:3 -> 1.00 in 16:9 CenterCrop)
+        // so it flows continuously beneath the transparent Liquid Glass dock up to the curb elevation ramp!
+        val nearV = 0.895f
+        val rawFarV = (0.735f - (maxSafeForwardM.coerceIn(0.85f, 3.65f) / 3.65f) * 0.155f).coerceIn(0.565f, 0.695f)
         val farV = if (nearestElev != null) {
-            max(rawFarV, (nearestElev.leftPoint.v + 0.012f).coerceAtMost(0.735f))
+            max(rawFarV, (nearestElev.leftPoint.v + 0.014f).coerceAtMost(0.715f))
         } else {
             rawFarV
         }
@@ -854,6 +856,170 @@ object DepthSpaceProjector {
         }
 
         return overlay to normalizedElevations
+    }
+
+    /**
+     * Extracts world-anchored 3D physical depth-discontinuity edge segments from [depthFrame].
+     *
+     * Uses relative Z-jump (`|ΔZ| / min(Z) >= 0.11`) gated by second-order inverse-depth (disparity)
+     * Laplacian kinks (`|d_{i-1} - 2*d_i + d_{i+1}| >= 0.042`). Because inverse depth `1/Z` is strictly
+     * linear across any flat inclined plane (floors, carpets, tile grout, shadows, flat walls), flat
+     * textures produce ZERO edge noise while true 3D stair steps, table corners, doorframes, bollards,
+     * and head-level overhangs produce clean structural outlines.
+     */
+    fun extractDepthDiscontinuitySegments(
+        depthFrame: DepthFrame?,
+        headPose: Pose,
+        maxRangeM: Float = 4.2f,
+    ): List<DepthEdgeSegment> {
+        val samples = depthFrame?.depthMillimeters ?: return emptyList()
+        val w = depthFrame.width
+        val h = depthFrame.height
+        if (w < 12 || h < 12 || samples.size != w * h) return emptyList()
+
+        val minZ = max(0.38f, depthFrame.minRangeM)
+        val maxZ = min(maxRangeM, depthFrame.maxRangeM)
+        val tanHalfV = tan(depthFrame.vfovDeg * PI / 360.0).toFloat()
+        val headY = headPose.position.y
+
+        val zMap = FloatArray(w * h)
+        val invZ = FloatArray(w * h)
+        for (i in samples.indices) {
+            val mm = samples[i].toInt() and 0xFFFF
+            if (mm > 0) {
+                val z = mm * 0.001f
+                if (z in minZ..20.0f) {
+                    zMap[i] = z
+                    invZ[i] = 1f / z
+                }
+            }
+        }
+
+        val hEdgeMask = BooleanArray(w * h)
+        val vEdgeMask = BooleanArray(w * h)
+
+        // 1. Detect vertical physical object/doorframe boundaries (horizontal depth jump u -> u+1)
+        for (v in 2 until h - 2) {
+            val row = v * w
+            for (u in 1 until w - 2) {
+                val z0 = zMap[row + u]
+                val z1 = zMap[row + u + 1]
+                if (z0 <= 0f || z1 <= 0f) continue
+                val nearZ = min(z0, z1)
+                if (nearZ > maxZ) continue
+                val relJump = abs(z0 - z1) / nearZ
+                if (relJump < 0.115f || abs(z0 - z1) < 0.18f) continue
+                val lap0 = abs(invZ[row + u - 1] - 2f * invZ[row + u] + invZ[row + u + 1])
+                val lap1 = abs(invZ[row + u] - 2f * invZ[row + u + 1] + invZ[row + u + 2])
+                if (max(lap0, lap1) >= 0.042f) {
+                    vEdgeMask[row + u] = true
+                }
+            }
+        }
+
+        // 2. Detect horizontal physical step/table/overhang boundaries (vertical depth jump v -> v+1)
+        for (v in 1 until h - 2) {
+            val r0 = v * w
+            val r1 = (v + 1) * w
+            val rm1 = (v - 1) * w
+            val rp2 = (v + 2) * w
+            for (u in 2 until w - 2) {
+                val z0 = zMap[r0 + u]
+                val z1 = zMap[r1 + u]
+                if (z0 <= 0f || z1 <= 0f) continue
+                val nearZ = min(z0, z1)
+                if (nearZ > maxZ) continue
+                val relJump = abs(z0 - z1) / nearZ
+                if (relJump < 0.125f || abs(z0 - z1) < 0.19f) continue
+                val lap0 = abs(invZ[rm1 + u] - 2f * invZ[r0 + u] + invZ[r1 + u])
+                val lap1 = abs(invZ[r0 + u] - 2f * invZ[r1 + u] + invZ[rp2 + u])
+                if (max(lap0, lap1) >= 0.045f) {
+                    hEdgeMask[r0 + u] = true
+                }
+            }
+        }
+
+        val rawSegments = ArrayList<DepthEdgeSegment>(48)
+
+        // Chain vertical runs along columns (min run >= 3 cells rejects single-pixel sensor speckle)
+        for (u in 1 until w - 2) {
+            var v = 2
+            while (v < h - 2) {
+                if (!vEdgeMask[v * w + u]) {
+                    v++
+                    continue
+                }
+                val startV = v
+                var minNearZ = Float.POSITIVE_INFINITY
+                while (v < h - 2 && vEdgeMask[v * w + u]) {
+                    val idx = v * w + u
+                    val nz = min(zMap[idx], zMap[idx + 1])
+                    if (nz > 0f && nz < minNearZ) minNearZ = nz
+                    v++
+                }
+                val endV = v - 1
+                if (endV - startV + 1 >= 3 && minNearZ.isFinite()) {
+                    val normU = ((u + 1f) / w).coerceIn(0.02f, 0.98f)
+                    val sV = (startV.toFloat() / h).coerceIn(0.06f, 0.94f)
+                    val eV = ((endV + 1f) / h).coerceIn(sV + 0.02f, 0.96f)
+                    val midNy = 1f - (sV + eV)
+                    val estWorldY = headY + midNy * minNearZ * tanHalfV
+                    val isOverhead = estWorldY >= 1.38f && minNearZ <= 2.2f
+                    val risk = if (minNearZ <= 1.55f || isOverhead) RiskLevel.CRITICAL else RiskLevel.WARN
+                    rawSegments += DepthEdgeSegment(
+                        start = NormalizedPoint(normU, sV),
+                        end = NormalizedPoint(normU, eV),
+                        distanceM = minNearZ,
+                        risk = risk,
+                        isOverheadOrDrop = isOverhead,
+                    )
+                }
+            }
+        }
+
+        // Chain horizontal runs along rows (stair risers, table edges, overhanging beams)
+        for (v in 1 until h - 2) {
+            val row = v * w
+            var u = 2
+            while (u < w - 2) {
+                if (!hEdgeMask[row + u]) {
+                    u++
+                    continue
+                }
+                val startU = u
+                var minNearZ = Float.POSITIVE_INFINITY
+                while (u < w - 2 && hEdgeMask[row + u]) {
+                    val nz = min(zMap[row + u], zMap[(v + 1) * w + u])
+                    if (nz > 0f && nz < minNearZ) minNearZ = nz
+                    u++
+                }
+                val endU = u - 1
+                if (endU - startU + 1 >= 3 && minNearZ.isFinite()) {
+                    val normV = ((v + 1f) / h).coerceIn(0.06f, 0.94f)
+                    val sU = (startU.toFloat() / w).coerceIn(0.02f, 0.96f)
+                    val eU = ((endU + 1f) / w).coerceIn(sU + 0.02f, 0.98f)
+                    val ny = 1f - 2f * normV
+                    val estWorldY = headY + ny * minNearZ * tanHalfV
+                    val isDropOrOver = estWorldY <= 0.30f || estWorldY >= 1.40f
+                    val risk = if (minNearZ <= 1.65f || (isDropOrOver && minNearZ <= 2.35f)) {
+                        RiskLevel.CRITICAL
+                    } else {
+                        RiskLevel.WARN
+                    }
+                    rawSegments += DepthEdgeSegment(
+                        start = NormalizedPoint(sU, normV),
+                        end = NormalizedPoint(eU, normV),
+                        distanceM = minNearZ,
+                        risk = risk,
+                        isOverheadOrDrop = isDropOrOver,
+                    )
+                }
+            }
+        }
+
+        return rawSegments
+            .sortedWith(compareByDescending<DepthEdgeSegment> { it.risk.severity }.thenBy { it.distanceM })
+            .take(32)
     }
 
     private fun detectDepthElevationStep(

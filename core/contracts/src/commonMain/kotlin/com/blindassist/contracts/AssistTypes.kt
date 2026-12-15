@@ -201,7 +201,7 @@ data class ElevationHazardMarker(
 )
 
 enum class VoiceListeningState(val labelZh: String) {
-    WAKE_ARMED("“澄明”唤醒待命"),
+    WAKE_ARMED("“见晴”唤醒待命"),
     COMMAND_WINDOW("请直接说指令..."),
     PTT_ACTIVE("按键聆听中..."),
     EXECUTED("语音指令已执行"),
@@ -224,7 +224,176 @@ data class VoiceUtteranceEvent(
 data class VoiceControlTelemetry(
     val enabled: Boolean = true,
     val state: VoiceListeningState = VoiceListeningState.WAKE_ARMED,
-    val wakeWordHintZh: String = "澄明",
+    val wakeWordHintZh: String = "见晴",
     val lastTranscript: String? = null,
     val lastActionSummaryZh: String? = null,
+)
+
+/**
+ * Five clinically validated High-Contrast Color Profiles for Low-Vision & Photophobia users.
+ *
+ * Strictly enforces Köllner's Rule & psychophysical redundancy:
+ * - Encodes ONLY 2 risk tiers (steady `WARN` physical structure vs 3 Hz double-bordered `CRITICAL` danger),
+ *   never multi-color object category legends.
+ * - Forbids low-luminance dark blue/purple foreground lines on dark backgrounds.
+ */
+enum class ClinicalColorProfile(
+    val labelZh: String,
+    val shortTagZh: String,
+    val isLightBackdrop: Boolean = false,
+) {
+    /** Clinical default: L+M cone peak luminance (#FFFF00), zero short-wave blue cataract scatter. */
+    YELLOW_ON_BLACK("黑底纯黄", "黑底黄"),
+
+    /** Pure luminance contrast for achromatopsia, severe rod-only vision, or combined R-G + B-Y CVD. */
+    WHITE_ON_BLACK("黑底纯白", "黑底白"),
+
+    /** 555 nm scotopic/mesopic sensitivity peak (#39FF14), paired with pure yellow/white CRITICAL. */
+    NEON_GREEN_ON_BLACK("黑底荧光绿", "黑底绿"),
+
+    /** Inverted light backdrop (#F4F4EE) + pure black (#050505) for dark-background pupil-dilation glare users. */
+    BLACK_ON_WHITE("白底纯黑", "白底黑", isLightBackdrop = true),
+
+    /** Deep navy backdrop (#06142E) + pure yellow (#FFFF00) foreground (never dark-blue foreground!). */
+    YELLOW_ON_NAVY("深蓝底纯黄", "蓝底黄"),
+    ;
+
+    val backdropRgba: RgbaColor
+        get() = when (this) {
+            YELLOW_ON_BLACK, WHITE_ON_BLACK, NEON_GREEN_ON_BLACK -> RgbaColor(0.02f, 0.03f, 0.05f, 1f)
+            BLACK_ON_WHITE -> RgbaColor(0.95f, 0.95f, 0.92f, 1f)
+            YELLOW_ON_NAVY -> RgbaColor(0.024f, 0.078f, 0.18f, 1f)
+        }
+
+    val warnRgba: RgbaColor
+        get() = when (this) {
+            YELLOW_ON_BLACK, YELLOW_ON_NAVY -> RgbaColor(1.0f, 1.0f, 0.0f, 1f) // #FFFF00
+            WHITE_ON_BLACK -> RgbaColor(0.92f, 0.94f, 0.96f, 1f)
+            NEON_GREEN_ON_BLACK -> RgbaColor(0.22f, 1.0f, 0.08f, 1f) // #39FF14
+            BLACK_ON_WHITE -> RgbaColor(0.03f, 0.03f, 0.04f, 1f) // #08080A
+        }
+
+    val criticalPrimaryRgba: RgbaColor
+        get() = when (this) {
+            YELLOW_ON_BLACK, YELLOW_ON_NAVY -> RgbaColor(1.0f, 0.23f, 0.10f, 1f) // #FF3B1A high-sat orange-red
+            WHITE_ON_BLACK -> RgbaColor(1.0f, 1.0f, 1.0f, 1f) // max luminance white + double border + 3Hz
+            NEON_GREEN_ON_BLACK -> RgbaColor(1.0f, 1.0f, 0.0f, 1f) // #FFFF00 avoids R-G equiluminant confusion
+            BLACK_ON_WHITE -> RgbaColor(0.76f, 0.0f, 0.0f, 1f) // deep high-contrast crimson on white
+        }
+
+    val criticalSecondaryRimRgba: RgbaColor
+        get() = when (this) {
+            BLACK_ON_WHITE -> RgbaColor(0.02f, 0.02f, 0.02f, 1f)
+            else -> RgbaColor(1.0f, 1.0f, 1.0f, 1f)
+        }
+
+    val biopticTextFgRgba: RgbaColor
+        get() = when (this) {
+            YELLOW_ON_BLACK, YELLOW_ON_NAVY -> RgbaColor(1.0f, 1.0f, 0.0f, 1f)
+            WHITE_ON_BLACK -> RgbaColor(1.0f, 1.0f, 1.0f, 1f)
+            NEON_GREEN_ON_BLACK -> RgbaColor(0.22f, 1.0f, 0.08f, 1f)
+            BLACK_ON_WHITE -> RgbaColor(0.02f, 0.02f, 0.02f, 1f)
+        }
+
+    val biopticTextBgRgba: RgbaColor
+        get() = when (this) {
+            YELLOW_ON_BLACK, WHITE_ON_BLACK, NEON_GREEN_ON_BLACK -> RgbaColor(0.0f, 0.0f, 0.0f, 1f)
+            BLACK_ON_WHITE -> RgbaColor(0.97f, 0.97f, 0.95f, 1f)
+            YELLOW_ON_NAVY -> RgbaColor(0.02f, 0.07f, 0.17f, 1f)
+        }
+}
+
+/**
+ * Three distinct clinical low-vision pathology sub-types requiring fundamentally different spatial mappings:
+ * - [CONTRAST_GLARE]: Cataract / DR — anti-glare dimming, depth-discontinuity 3D outlines, binarized Bioptic reader.
+ * - [CENTRAL_SCOTOMA_AMD]: Age-related Macular Degeneration — shifts Bioptic magnifier & primary callout off-center
+ *   (PRL eccentric locus) onto healthy para-central retina.
+ * - [TUNNEL_VISION_MINIFY]: Glaucoma / Retinitis Pigmentosa — disables zoom and compresses wide-angle 90° scene +
+ *   peripheral -60°..+60° hazard cues into a 0.42x central keyhole HUD inside surviving central vision.
+ */
+enum class LowVisionSubType(
+    val labelZh: String,
+    val shortTagZh: String,
+) {
+    CONTRAST_GLARE("对比下降/白内障", "强轮廓去眩"),
+    CENTRAL_SCOTOMA_AMD("黄斑中心缺损(AMD)", "偏心注视PRL"),
+    TUNNEL_VISION_MINIFY("管状视野(青光眼)", "中心广角微缩"),
+}
+
+enum class BiopticFilterMode(val labelZh: String) {
+    ADAPTIVE_BINARIZED("二值化反色字"),
+    SOBEL_EDGE("Sobel边缘"),
+    HIGH_CONTRAST_COLOR("高对比原色"),
+}
+
+/**
+ * On-device semantic target search filter ("找出口 / 找楼梯 / 找红绿灯 / 找斑马线 / 找行人"):
+ * suppresses unrelated scene clutter and highlights only matching targets with azimuth + distance guidance.
+ */
+enum class TargetSearchCategory(
+    val labelZh: String,
+) {
+    EXIT_OR_DOOR("出口或门"),
+    STAIRS_OR_STEP("楼梯与台阶"),
+    TRAFFIC_SIGNAL("红绿灯"),
+    CROSSWALK("斑马线"),
+    PEDESTRIAN("行人"),
+    CAUTION_OBSTACLE("路障与施工"),
+    SEAT_OR_TABLE("桌椅设施"),
+    ;
+
+    fun matchesHazard(semantic: SemanticClass, label: String?): Boolean {
+        val lbl = label.orEmpty()
+        return when (this) {
+            EXIT_OR_DOOR -> semantic == SemanticClass.DOOR || lbl.contains("门") || lbl.contains("出口")
+            STAIRS_OR_STEP -> semantic == SemanticClass.STAIRWAY || lbl.contains("台阶") || lbl.contains("楼梯")
+            TRAFFIC_SIGNAL -> lbl.contains("灯")
+            CROSSWALK -> lbl.contains("斑马线")
+            PEDESTRIAN -> semantic == SemanticClass.HUMAN || lbl.contains("人")
+            CAUTION_OBSTACLE -> semantic == SemanticClass.OBSTACLE_GENERIC || semantic == SemanticClass.COLUMN ||
+                lbl.contains("路障") || lbl.contains("施工") || lbl.contains("障碍")
+            SEAT_OR_TABLE -> semantic == SemanticClass.CHAIR || semantic == SemanticClass.SOFA ||
+                semantic == SemanticClass.TABLE || lbl.contains("椅") || lbl.contains("桌")
+        }
+    }
+
+    fun matchesSign(category: VisualSignCategory): Boolean = when (this) {
+        EXIT_OR_DOOR -> category == VisualSignCategory.SIGN_EMERGENCY_EXIT || category == VisualSignCategory.SIGN_ACCESSIBLE
+        STAIRS_OR_STEP -> category == VisualSignCategory.SIGN_ACCESSIBLE
+        TRAFFIC_SIGNAL -> category.isTrafficSignal
+        CROSSWALK -> category == VisualSignCategory.ZEBRA_CROSSING
+        PEDESTRIAN -> false
+        CAUTION_OBSTACLE -> category == VisualSignCategory.SIGN_CAUTION_HAZARD || category == VisualSignCategory.SIGN_NO_ENTRY
+        SEAT_OR_TABLE -> false
+    }
+
+    fun matchesElevationMarker(): Boolean = this == STAIRS_OR_STEP
+}
+
+/**
+ * Sighted-Developer Clinical Vision-Impairment Simulation Layer (OFF by default).
+ * Allows sighted engineers and reviewers inside the headset/iPad to experience macular scotoma,
+ * tunnel vision, cataract haze + blue-light loss, and total achromatopsia while testing enhancements.
+ */
+enum class VisionImpairmentSimMode(
+    val labelZh: String,
+    val shortTagZh: String,
+) {
+    OFF("正常裸眼", "仿真:关"),
+    MACULAR_SCOTOMA_AMD("仿真:黄斑变性中心盲斑", "仿真:黄斑盲"),
+    TUNNEL_GLAUCOMA("仿真:青光眼管状视野", "仿真:管状视"),
+    CATARACT_HAZE_BLUE_LOSS("仿真:白内障雾化吸蓝", "仿真:白内障"),
+    ACHROMATOPSIA_GRAY("仿真:全色盲纯灰阶畏光", "仿真:全色盲"),
+}
+
+/**
+ * 3D depth-discontinuity physical structure edge segment in normalized `[0, 1]` viewport coordinates.
+ * Computed purely from depth-jump & second-order disparity kinks so flat floor patterns/shadows produce zero noise.
+ */
+data class DepthEdgeSegment(
+    val start: NormalizedPoint,
+    val end: NormalizedPoint,
+    val distanceM: Float,
+    val risk: RiskLevel,
+    val isOverheadOrDrop: Boolean = false,
 )

@@ -27,7 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * Hands-free PICO / Android voice control adapter implementing [VoiceControlPort].
  *
  * Dual-trigger design:
- * 1. **Always-On Wake Word (`"澄明"` / `"你好澄明"` / `"Solclair"`)**:
+ * 1. **Always-On Wake Word (`"见晴"` / `"你好见晴"` / `"Solclair"`)**:
  *    Arms automatically upon entering the app (`startAlwaysOnWakeListening`) and recycles Android's
  *    `SpeechRecognizer` (`zh-CN`) with gentle backoff on silence/no-match and self-echo filtering.
  * 2. **Instant Push-To-Talk (`triggerPushToTalk`)**:

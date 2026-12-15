@@ -2,7 +2,12 @@ package com.blindassist.shared.ios
 
 import com.blindassist.contracts.AcousticProfile
 import com.blindassist.contracts.AssistUserTier
+import com.blindassist.contracts.BiopticFilterMode
+import com.blindassist.contracts.ClinicalColorProfile
 import com.blindassist.contracts.DisplayViewerMode
+import com.blindassist.contracts.LowVisionSubType
+import com.blindassist.contracts.TargetSearchCategory
+import com.blindassist.contracts.VisionImpairmentSimMode
 import com.blindassist.contracts.VoiceControlPort
 import com.blindassist.contracts.VoiceListeningState
 import com.blindassist.contracts.VoiceTriggerSource
@@ -334,6 +339,28 @@ class IosAssistFacade internal constructor(
     fun toggleEnhancement() = dispatch { assist.updateEnhancementConfig { it.copy(enabled = !it.enabled) } }
 
     fun cycleContrastPreset() = dispatch { assist.cycleContrastPreset() }
+
+    fun setClinicalColorProfile(profile: ClinicalColorProfile) = dispatch { assist.setClinicalColorProfile(profile) }
+
+    fun cycleClinicalColorProfile() = dispatch { assist.cycleClinicalColorProfile() }
+
+    fun setLowVisionSubType(subType: LowVisionSubType) = dispatch { assist.setLowVisionSubType(subType) }
+
+    fun cycleLowVisionSubType() = dispatch { assist.cycleLowVisionSubType() }
+
+    fun setBiopticFilterMode(mode: BiopticFilterMode) = dispatch { assist.setBiopticFilterMode(mode) }
+
+    fun cycleBiopticFilterMode() = dispatch { assist.cycleBiopticFilterMode() }
+
+    fun cycleBiopticZoomFactor() = dispatch { assist.cycleBiopticZoomFactor() }
+
+    fun setTargetSearchCategory(category: TargetSearchCategory?) = dispatch { assist.setTargetSearchCategory(category) }
+
+    fun cycleTargetSearchCategory() = dispatch { assist.cycleTargetSearchCategory() }
+
+    fun setVisionImpairmentSim(simMode: VisionImpairmentSimMode) = dispatch { assist.setVisionImpairmentSim(simMode) }
+
+    fun cycleVisionImpairmentSim() = dispatch { assist.cycleVisionImpairmentSim() }
 
     fun setViewerMode(mode: DisplayViewerMode) = dispatch { assist.setViewerMode(mode) }
 

@@ -148,7 +148,7 @@ interface NavigationPort {
 /**
  * Cross-platform Always-On Wake-Word + Controller/Screen Push-To-Talk (PTT) voice control port.
  * Starts automatically upon entering the application so blind and low-vision users can operate
- * every feature 100% hands-free via wake word ("澄明" / "Solclair") or controller PTT button.
+ * every feature 100% hands-free via wake word ("见晴" / "Solclair") or controller PTT button.
  */
 interface VoiceControlPort {
     val utterances: Flow<VoiceUtteranceEvent>

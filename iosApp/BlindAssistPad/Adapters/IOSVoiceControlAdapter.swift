@@ -6,7 +6,7 @@ import BlindAssistShared
 /// Hands-free iPadOS voice control adapter using `SFSpeechRecognizer` (`zh-CN`) + `AVAudioEngine`.
 ///
 /// Synchronized 1:1 with PICO Android (`AndroidSpeechVoiceControlAdapter`):
-/// 1. **Always-On Wake Word (`"澄明"` / `"你好澄明"` / `"Solclair"`)**: Automatically arms upon app entry,
+/// 1. **Always-On Wake Word (`"见晴"` / `"你好见晴"` / `"小晴"` / `"Solclair"`)**: Automatically arms upon app entry,
 ///    streaming microphone audio with a 1.15 s pause finalizer and seamless 50 s session rotation.
 /// 2. **Instant Push-To-Talk**: Triggered via the Liquid Glass `🎙 语音` droplet or a two-finger blind
 ///    double-tap anywhere on screen — listens immediately without requiring a wake word.

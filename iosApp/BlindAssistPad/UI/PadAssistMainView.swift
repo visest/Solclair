@@ -150,7 +150,7 @@ struct PadAssistMainView: View {
     @State private var activeTab: PadTesterTab = .vision
 
     private var currentTier: AssistUserTier {
-        vm.uiState?.userTier ?? .sighted
+        vm.uiState?.userTier ?? .lowVision
     }
 
     private var isFoamBlockMode: Bool {
@@ -162,6 +162,8 @@ struct PadAssistMainView: View {
             return min(max(Double(vm.uiState?.enhancementConfig.backgroundDimAlpha ?? 0.88), 0.85), 0.94)
         } else if currentTier == .lowVision {
             return 0.74
+        } else if vm.uiState?.targetSearchCategory != nil {
+            return 0.78
         } else {
             return 0.0
         }
@@ -182,11 +184,18 @@ struct PadAssistMainView: View {
                     vm.triggerVoicePushToTalk(source: .screenPtt)
                 }
 
-            // 2. Scheme 1 Optical Water-Droplet HUD Layer
+            // 2. Mode-Dedicated HUD Layer (1:1 Optical Liquid Glass in Sighted; Visibility-First High-Contrast in Low-Vision/Blind)
             VStack(spacing: 0) {
                 scheme1TopDynamicCapsule
                     .padding(.horizontal, 20)
                     .padding(.top, 12)
+
+                if isFoamBlockMode && (vm.biopticLensOpen || vm.uiState?.pointingTarget != nil),
+                   vm.uiState?.enhancementConfig.lowVisionSubType != .tunnelVisionMinify {
+                    biopticFloatingWindow
+                        .padding(.top, 10)
+                        .offset(x: vm.uiState?.enhancementConfig.lowVisionSubType == .centralScotomaAmd ? 160 : 0)
+                }
 
                 Spacer()
 
@@ -233,8 +242,57 @@ struct PadAssistMainView: View {
     }
 
     private var shouldShowPointingCallout: Bool {
-        vm.uiState?.pointingTarget != nil ||
-            (vm.videoAutoPointAtSign && vm.uiState?.lastRecognition?.isError == false)
+        !isFoamBlockMode && (
+            vm.uiState?.pointingTarget != nil ||
+                (vm.videoAutoPointAtSign && vm.uiState?.lastRecognition?.isError == false)
+        )
+    }
+
+    private var biopticFloatingWindow: some View {
+        let zoom = Int(vm.uiState?.enhancementConfig.biopticZoomFactor ?? 2)
+        let vorSuppressed = vm.uiState?.vorMotionSuppressed == true
+        let subType = vm.uiState?.enhancementConfig.lowVisionSubType ?? .contrastGlare
+        let profile = vm.uiState?.enhancementConfig.clinicalProfile ?? .yellowOnBlack
+        let isLight = profile.isLightBackdrop
+
+        return Group {
+            if vorSuppressed {
+                Text("行进防晕保护：步速 > 0.55m/s 已暂收 \(zoom)x 放大窗")
+                    .font(.caption.bold())
+                    .foregroundStyle(isLight ? .black : .yellow)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background((isLight ? Color.white : Color.black).opacity(0.92))
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(isLight ? Color.black : Color.yellow, lineWidth: 1.8))
+            } else if let bioImg = vm.biopticImage {
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("双焦点放大镜 \(zoom)x · 二值化\(subType == .centralScotomaAmd ? " · PRL偏心" : "")")
+                            .font(.caption2.bold())
+                            .foregroundStyle(isLight ? .black : .yellow)
+                        Spacer()
+                        Text(profile.shortTagZh)
+                            .font(.caption2.bold())
+                            .foregroundStyle(isLight ? .black : .white)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background((isLight ? Color(white: 0.92) : Color(white: 0.08)))
+
+                    Image(uiImage: bioImg)
+                        .resizable()
+                        .interpolation(.none)
+                        .scaledToFill()
+                        .frame(width: 288, height: 132)
+                        .clipped()
+                }
+                .frame(width: 288)
+                .background((isLight ? Color.white : Color.black).opacity(0.94))
+                .clipShape(RoundedRectangle(cornerRadius: 18))
+                .overlay(RoundedRectangle(cornerRadius: 18).stroke(isLight ? Color.black : Color.yellow, lineWidth: 2.2))
+            }
+        }
     }
 
     // MARK: - Full-Bleed Spatial Stage
@@ -261,9 +319,13 @@ struct PadAssistMainView: View {
                 )
             }
 
-            // Darken non-essential surroundings in Low-Vision Foam (74%) & Severe Dark (88-92%) BEFORE foreground foam blocks
+            // Darken non-essential surroundings in Low-Vision Foam (74%) & Severe Dark (88-92%) BEFORE foreground 3D foam cuboids
             if backgroundDarkenAlpha > 0.01 {
-                Color(red: 0.024, green: 0.039, blue: 0.074)
+                let profile = vm.uiState?.enhancementConfig.clinicalProfile ?? .yellowOnBlack
+                let veilCol: Color = (isFoamBlockMode && profile == .blackOnWhite)
+                    ? Color(white: 0.95)
+                    : ((isFoamBlockMode && profile == .yellowOnNavy) ? Color(red: 0.016, green: 0.055, blue: 0.14) : Color(red: 0.024, green: 0.039, blue: 0.074))
+                veilCol
                     .opacity(backgroundDarkenAlpha)
                     .allowsHitTesting(false)
             }
@@ -287,7 +349,7 @@ struct PadAssistMainView: View {
             )
             .allowsHitTesting(false)
 
-            // 2D Traffic Signals & Safety Signs: Regular Cloud-Foam Blocks vs Clean Corner-Brackets
+            // 2D Traffic Signals & Safety Signs
             if let detections = vm.uiState?.salient2DDetections, (!detections.isEmpty || vm.uiState?.pointingTarget != nil) {
                 Salient2DSwiftOverlay(
                     detections: detections,
@@ -297,11 +359,27 @@ struct PadAssistMainView: View {
                 )
                 .allowsHitTesting(false)
             }
+
+            // Glaucoma / RP Tunnel-Vision 0.42x Central Wide-Angle Minification Keyhole
+            if isFoamBlockMode && vm.uiState?.enhancementConfig.lowVisionSubType == .tunnelVisionMinify {
+                TunnelVisionKeyholeSwiftView(
+                    cameraImage: vm.cameraFrameImage,
+                    hazards: vm.uiState?.hazards ?? []
+                )
+                .allowsHitTesting(false)
+            }
+
+            // Sighted-Developer Clinical Impairment Simulation Overlay
+            if let sim = vm.uiState?.visionImpairmentSim, sim != .off {
+                ClinicalImpairmentSimSwiftOverlay(simMode: sim)
+                    .allowsHitTesting(false)
+            }
         }
     }
 
-    // MARK: - Scheme 1 Top Dynamic Optical Liquid Glass Capsule
+    // MARK: - Top Header: 1:1 Optical Liquid Glass (Sighted) vs High-Visibility Clinical Bar (Low-Vision / Blind)
 
+    @ViewBuilder
     private var scheme1TopDynamicCapsule: some View {
         let primary = vm.uiState?.primaryHazard
         let topSign = vm.uiState?.salient2DDetections.first
@@ -311,109 +389,142 @@ struct PadAssistMainView: View {
         let voiceListening = (voiceState == .pttActive || voiceState == .commandWindow)
         let lastVoiceAction = vm.uiState?.voiceTelemetry.lastActionSummaryZh
 
-        let centerText: String = {
-            switch currentTier {
-            case .lowVision, .severeDark:
-                if let h = primary {
-                    let dir = SpatialMath.shared.describeDirectionZh(azimuthDeg: h.azimuthDeg)
-                    return String(format: "✦ %@ %.1fm %@", dir, h.distanceM, h.label ?? h.semantic.displayNameZh)
-                }
-                if let s = topSign {
-                    let d = s.estimatedDistanceM.map { String(format: " %.1fm", $0.floatValue) } ?? ""
-                    return "✦ \(s.category.displayNameZh)\(d)"
-                }
-                if let w = vm.uiState?.walkableOverlay, w.isVisible {
-                    return String(format: "✦ 安全步道畅通 %.1fm", w.safeClearanceM)
-                }
-                return "✦ 规则云雾高明度增强中"
-
-            case .totallyBlind:
-                let pitch = primary.map {
-                    Int(FeedbackEvent.SpatialBeep.Companion.shared.defaultPitchForDistance(distanceM: $0.distanceM, risk: $0.risk))
-                } ?? 440
-                let lLv = Int(vm.uiState?.hapticTelemetry.leftLevel ?? 0)
-                let rLv = Int(vm.uiState?.hapticTelemetry.rightLevel ?? 0)
-                return "♪ 声呐 \(pitch)Hz · 触觉 L\(lLv)/R\(rLv) · “\(vm.uiState?.lastAnnouncement ?? "就绪")”"
-
-            default:
+        if currentTier == .sighted {
+            // 1:1 Restored Sighted Inline Liquid Glass Capsule (zero nested bordered pills)
+            let rangeText: String = {
                 if let rf = vm.uiState?.rangefinder, rf.enabled,
                    let s = rf.slantDistanceM?.floatValue,
                    let c = rf.horizontalClearanceM?.floatValue {
                     if let span = rf.measuredSpanM?.floatValue {
-                        let ok = rf.isSpanPassable?.boolValue == true
-                        return String(format: "测距 %.2f m · 净空 %.1f m · 净宽 %.2f m(%@)", s, c, span, ok ? "可通行" : "窄道")
+                        return String(format: "测距 %.2f m · 净空 %.1f m · 净宽 %.2f m", s, c, span)
                     }
                     return String(format: "测距 %.2f m · 净空 %.1f m", s, c)
                 }
-                return "空间感知 · \(vm.uiState?.sourceName ?? vm.sourceMode.labelZh)"
-            }
-        }()
-
-        return HStack(spacing: 14) {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(Color(red: 1.0, green: 0.85, blue: 0.46))
-                    .frame(width: 8, height: 8)
-                Text("Solclair")
-                    .font(.subheadline.bold())
-                    .foregroundStyle(Color(red: 1.0, green: 0.93, blue: 0.75))
-            }
-
-            Rectangle()
-                .fill(Color.white.opacity(0.28))
-                .frame(width: 1, height: 16)
-
-            Text(centerText)
-                .font(.subheadline.bold())
-                .foregroundStyle(.white)
-                .lineLimit(1)
-
-            if let nav, navActive {
-                Text("\(nav.maneuver.arrowSymbol) \(nav.distanceToManeuverM)m \(nav.maneuver.labelZh)")
-                    .font(.caption.bold())
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .opticalLiquidGlass(cornerRadius: 13, tone: .skyMintActive, borderWidth: 1.0)
-            } else if let topSign, currentTier == .sighted {
-                let d = topSign.estimatedDistanceM.map { String(format: " %.1fm", $0.floatValue) } ?? ""
-                let isRed = topSign.category == .trafficLightRed || topSign.category == .signNoEntry
-                Text("\(topSign.category.displayNameZh)\(d)")
-                    .font(.caption.bold())
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .opticalLiquidGlass(cornerRadius: 13, tone: isRed ? .coralAlert : .dawnGoldActive, borderWidth: 1.0)
-            }
-
-            Button {
-                vm.triggerVoicePushToTalk(source: .screenPtt)
-            } label: {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(voiceListening ? Color(red: 1.0, green: 0.54, blue: 0.62) : Color(red: 0.42, green: 0.97, blue: 0.90))
-                        .frame(width: 7, height: 7)
-                    Text(voiceListening ? "🎙 聆听指令中..." : (lastVoiceAction.map { "🎙 \($0)" } ?? "🎙 “澄明”待命"))
-                        .font(.caption.bold())
-                        .foregroundStyle(.white)
+                return vm.uiState?.sourceName ?? vm.sourceMode.labelZh
+            }()
+            let rightStatus: (Color, String) = {
+                if voiceListening {
+                    return (Color(red: 1.0, green: 0.32, blue: 0.41), "聆听指令中...")
                 }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 5)
-                .opticalLiquidGlass(
-                    cornerRadius: 15,
-                    tone: voiceListening ? .coralAlert : (lastVoiceAction != nil ? .skyMintActive : .neutralFrost),
-                    borderWidth: 1.1
-                )
+                if let nav, navActive {
+                    return (Color(red: 0.21, green: 0.90, blue: 0.70), "\(nav.maneuver.arrowSymbol) \(nav.distanceToManeuverM)m \(nav.maneuver.labelZh)")
+                }
+                if let s = topSign {
+                    let d = s.estimatedDistanceM.map { String(format: " %.1fm", $0.floatValue) } ?? ""
+                    let isRed = s.category == .trafficLightRed || s.category == .signNoEntry
+                    return (isRed ? Color(red: 1.0, green: 0.32, blue: 0.41) : Color(red: 0.21, green: 0.90, blue: 0.70), "\(s.category.displayNameZh)\(d)")
+                }
+                if let act = lastVoiceAction, !act.isEmpty {
+                    return (Color(red: 0.21, green: 0.90, blue: 0.70), "“见晴” \(act)")
+                }
+                return (Color(red: 0.21, green: 0.90, blue: 0.70), "“见晴”语音待命")
+            }()
+
+            HStack(spacing: 14) {
+                Text("见晴 Solclair")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(.white)
+
+                Rectangle().fill(Color.white.opacity(0.32)).frame(width: 1, height: 16)
+
+                Text(rangeText)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+
+                Rectangle().fill(Color.white.opacity(0.32)).frame(width: 1, height: 16)
+
+                Button {
+                    vm.triggerVoicePushToTalk(source: .screenPtt)
+                } label: {
+                    HStack(spacing: 6) {
+                        Circle().fill(rightStatus.0).frame(width: 9, height: 9)
+                        Text(rightStatus.1)
+                            .font(.subheadline.bold())
+                            .foregroundStyle(.white)
+                    }
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 10)
+            .opticalLiquidGlass(cornerRadius: 23, tone: .neutralFrost, borderWidth: 1.35)
+        } else {
+            // Visibility-First High-Contrast Bar for Default Low-Vision, Severe-Dark & Totally-Blind
+            let profile = vm.uiState?.enhancementConfig.clinicalProfile ?? .yellowOnBlack
+            let isLight = isFoamBlockMode && profile.isLightBackdrop
+            let barBg = (isLight ? Color.white : Color(red: 0.03, green: 0.045, blue: 0.08)).opacity(0.93)
+            let accent = isLight ? Color.black : Color.yellow
+
+            let leftAlert: String = {
+                if currentTier == .totallyBlind {
+                    let pitch = primary.map {
+                        Int(FeedbackEvent.SpatialBeep.Companion.shared.defaultPitchForDistance(distanceM: $0.distanceM, risk: $0.risk))
+                    } ?? 440
+                    let lLv = Int(vm.uiState?.hapticTelemetry.leftLevel ?? 0)
+                    let rLv = Int(vm.uiState?.hapticTelemetry.rightLevel ?? 0)
+                    return "声呐 \(pitch)Hz · 触觉 L\(lLv)/R\(rLv)"
+                }
+                if let cat = vm.uiState?.targetSearchCategory {
+                    return "寻物降噪：\(cat.labelZh)"
+                }
+                if let h = primary {
+                    let dir = SpatialMath.shared.describeDirectionZh(azimuthDeg: h.azimuthDeg)
+                    return String(format: "%@ %.1fm %@", dir, h.distanceM, h.label ?? h.semantic.displayNameZh)
+                }
+                return "安全步道畅通"
+            }()
+
+            let rightAlert: String = {
+                if voiceListening { return "“见晴”聆听中..." }
+                if currentTier == .totallyBlind { return "“\(vm.uiState?.lastAnnouncement ?? "就绪")”" }
+                if let elev = vm.uiState?.elevationMarkers.first {
+                    return String(format: "↑↓ 前方 %.1fm %@", elev.distanceM, elev.labelZh)
+                }
+                return lastVoiceAction.map { "语音：\($0)" } ?? "“见晴”全语音待命"
+            }()
+
+            HStack {
+                Text("见晴 Solclair")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .background(barBg)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(accent.opacity(0.85), lineWidth: 1.6))
+
+                Spacer()
+
+                Button {
+                    vm.triggerVoicePushToTalk(source: .screenPtt)
+                } label: {
+                    HStack(spacing: 12) {
+                        Circle().fill(accent).frame(width: 10, height: 10)
+                        Text(leftAlert)
+                            .font(.subheadline.bold())
+                            .foregroundStyle(isLight ? .black : .white)
+                        Rectangle().fill((isLight ? Color.black : Color.white).opacity(0.35)).frame(width: 1.5, height: 18)
+                        Text(rightAlert)
+                            .font(.subheadline.bold())
+                            .foregroundStyle(accent)
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .background(barBg)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(accent.opacity(0.9), lineWidth: 1.8))
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+            }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .opticalLiquidGlass(cornerRadius: 23, tone: .neutralFrost, borderWidth: 1.45)
     }
 
-    // MARK: - Scheme 1 Floating Water-Droplet Bottom Pill Dock
+    // MARK: - Bottom Dock: 1:1 Optical Liquid Glass (Sighted) vs High-Visibility Clinical Dock (Low-Vision / Blind)
 
+    @ViewBuilder
     private var scheme1WaterDropletDock: some View {
         let nav = vm.uiState?.navigationTelemetry
         let navActive = nav?.state == .amapRouting || nav?.state == .simulatedRouting
@@ -427,108 +538,167 @@ struct PadAssistMainView: View {
             (.totallyBlind, "全盲听触")
         ]
 
-        return HStack(spacing: 10) {
-            // 4-Mode Sliding Water-Droplet Switcher
-            HStack(spacing: 5) {
-                ForEach(tiers, id: \.1) { item in
-                    let selected = currentTier == item.0
-                    let tone: AppleLiquidDropletTone = {
-                        guard selected else { return .neutralFrost }
-                        switch item.0 {
-                        case .totallyBlind: return .skyMintActive
-                        case .severeDark: return .coralAlert
-                        default: return .dawnGoldActive
+        if currentTier == .sighted {
+            // 1:1 Restored Sighted Dock: plain borderless tabs + single warm-champagne active droplet + circular icon droplets
+            HStack(spacing: 16) {
+                HStack(spacing: 6) {
+                    ForEach(tiers, id: \.1) { item in
+                        let selected = currentTier == item.0
+                        Button {
+                            vm.setUserTier(item.0)
+                        } label: {
+                            if selected {
+                                Text(item.1)
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 18)
+                                    .padding(.vertical, 9)
+                                    .opticalLiquidGlass(cornerRadius: 21, tone: .dawnGoldActive, borderWidth: 1.45)
+                            } else {
+                                Text(item.1)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(Color.white.opacity(0.9))
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 9)
+                            }
                         }
-                    }()
-                    dropletPill(label: item.1, selected: selected, tone: tone) {
-                        vm.setUserTier(item.0)
+                        .buttonStyle(.plain)
                     }
                 }
-            }
 
-            Rectangle()
-                .fill(Color.white.opacity(0.28))
-                .frame(width: 1, height: 22)
+                Rectangle().fill(Color.white.opacity(0.30)).frame(width: 1, height: 28)
 
-            // Push-To-Talk Voice Droplet (also triggered via double-tap anywhere on screen)
-            dropletPill(
-                label: pttActive ? "🎙 请说" : "🎙 语音",
-                selected: pttActive,
-                tone: pttActive ? .coralAlert : .neutralFrost
-            ) {
-                vm.triggerVoicePushToTalk(source: .screenPtt)
-            }
-
-            // Mode-specific ergonomic action droplets
-            HStack(spacing: 6) {
-                switch currentTier {
-                case .sighted:
-                    let rfOn = vm.uiState?.rangefinder.enabled == true
-                    dropletPill(label: rfOn ? "◎ 测距" : "◎ 测距:关", selected: rfOn, tone: rfOn ? .skyMintActive : .neutralFrost) {
+                HStack(spacing: 14) {
+                    circularDropletIcon(systemName: "ruler", caption: "测距", selected: vm.uiState?.rangefinder.enabled == true) {
                         vm.toggleRangefinder()
                     }
-                    if rfOn {
-                        let spanLbl = (vm.uiState?.rangefinder.anchorA != nil && vm.uiState?.rangefinder.measuredSpanM == nil) ? "↔ 钉B点" : "↔ 测宽"
-                        dropletPill(label: spanLbl, selected: vm.uiState?.rangefinder.anchorA != nil) {
-                            vm.markRangefinderWidthPoint()
-                        }
-                    }
-                    dropletPill(label: navActive ? "🧭 导航中" : "🧭 导航", selected: navActive, tone: navActive ? .skyMintActive : .neutralFrost) {
+                    circularDropletIcon(systemName: "location.north.line", caption: "导航", selected: navActive) {
                         vm.toggleSimulatedAmapRoute()
                     }
-                    dropletPill(label: "✦ 场景") {
-                        vm.cycleVideoScene()
+                    circularDropletIcon(systemName: "mic", caption: pttActive ? "请说" : "语音", selected: pttActive) {
+                        vm.triggerVoicePushToTalk(source: .screenPtt)
                     }
-                    dropletPill(label: showTesterDrawer ? "收起 ×" : "≡ 检视", selected: showTesterDrawer) {
+                    circularDropletIcon(systemName: "eyeglasses", caption: vm.uiState?.visionImpairmentSim == .off ? "仿真" : "视障开", selected: vm.uiState?.visionImpairmentSim != .off) {
+                        vm.cycleVisionImpairmentSim()
+                    }
+                    circularDropletIcon(systemName: "eye", caption: showTesterDrawer ? "收起" : "检视", selected: showTesterDrawer) {
                         vm.toggleDrawer()
-                    }
-
-                case .lowVision:
-                    dropletPill(
-                        label: vm.videoAutoPointAtSign ? "🔍 放大识字:开" : "🔍 放大识字",
-                        selected: vm.videoAutoPointAtSign,
-                        tone: vm.videoAutoPointAtSign ? .skyMintActive : .neutralFrost
-                    ) {
-                        vm.toggleVideoAutoPoint()
-                    }
-                    dropletPill(label: navActive ? "🧭 导航中" : "🧭 导航", selected: navActive, tone: navActive ? .skyMintActive : .neutralFrost) {
-                        vm.toggleSimulatedAmapRoute()
-                    }
-                    dropletPill(label: "✦ 场景") {
-                        vm.cycleVideoScene()
-                    }
-
-                case .severeDark:
-                    let lightOn = vm.uiState?.enhancementConfig.enableLightPerceptionBlocks == true
-                    dropletPill(label: lightOn ? "☀ 微光翼:开" : "☀ 微光翼", selected: lightOn) {
-                        vm.toggleLightBlocks()
-                    }
-                    dropletPill(label: "全屏微光屏") {
-                        vm.toggleFullScreenLightVisor()
-                    }
-                    dropletPill(label: "✦ 场景") {
-                        vm.cycleVideoScene()
-                    }
-
-                default:
-                    dropletPill(label: "🔊 播报路况", selected: true, tone: .skyMintActive) {
-                        vm.speakImmediateSceneBrief()
-                    }
-                    dropletPill(label: vm.videoAutoPointAtSign ? "📖 读字:开" : "📖 读字识物", selected: vm.videoAutoPointAtSign) {
-                        vm.toggleVideoAutoPoint()
-                    }
-                    dropletPill(label: navActive ? "🧭 路线中" : "🧭 导航", selected: navActive, tone: navActive ? .skyMintActive : .neutralFrost) {
-                        vm.toggleSimulatedAmapRoute()
-                    }
-                    dropletPill(label: "✦ 场景") {
-                        vm.cycleVideoScene()
                     }
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .opticalLiquidGlass(cornerRadius: 32, tone: .neutralFrost, borderWidth: 1.45)
+        } else {
+            // High-Contrast Visibility-First Dock for Default Low-Vision, Severe-Dark & Totally-Blind
+            let profile = vm.uiState?.enhancementConfig.clinicalProfile ?? .yellowOnBlack
+            let isLight = isFoamBlockMode && profile.isLightBackdrop
+            let dockBg = (isLight ? Color.white : Color(red: 0.035, green: 0.05, blue: 0.09)).opacity(0.94)
+            let pillFill = isLight ? Color.black : Color(red: 1.0, green: 0.93, blue: 0.75)
+
+            HStack(spacing: 16) {
+                HStack(spacing: 6) {
+                    ForEach(tiers, id: \.1) { item in
+                        let selected = currentTier == item.0
+                        Button {
+                            vm.setUserTier(item.0)
+                        } label: {
+                            if selected {
+                                Text(item.1)
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(isLight ? .white : .black)
+                                    .padding(.horizontal, 18)
+                                    .padding(.vertical, 9)
+                                    .background(pillFill)
+                                    .clipShape(Capsule())
+                                    .overlay(Capsule().stroke(isLight ? Color.black : Color.white, lineWidth: 1.5))
+                            } else {
+                                Text(item.1)
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(isLight ? .black : .white)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 9)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                Rectangle().fill((isLight ? Color.black : Color.white).opacity(0.35)).frame(width: 1.5, height: 28)
+
+                HStack(spacing: 14) {
+                    if isFoamBlockMode {
+                        highContrastCircleButton(systemName: "magnifyingglass", caption: vm.biopticLensOpen ? "\(vm.uiState?.enhancementConfig.biopticZoomFactor ?? 2)x镜" : "放大镜", selected: vm.biopticLensOpen, isLight: isLight) {
+                            vm.toggleOrCycleBioptic()
+                        }
+                        highContrastCircleButton(systemName: "circle.lefthalf.filled", caption: profile.shortTagZh, selected: profile != .yellowOnBlack, isLight: isLight) {
+                            vm.cycleClinicalColor()
+                        }
+                        highContrastCircleButton(systemName: "target", caption: vm.uiState?.enhancementConfig.lowVisionSubType.shortTagZh ?? "强轮廓", selected: vm.uiState?.enhancementConfig.lowVisionSubType != .contrastGlare, isLight: isLight) {
+                            vm.cycleLowVisionSubType()
+                        }
+                        highContrastCircleButton(systemName: "viewfinder", caption: vm.uiState?.targetSearchCategory?.labelZh ?? "寻物", selected: vm.uiState?.targetSearchCategory != nil, isLight: isLight) {
+                            vm.cycleTargetSearch()
+                        }
+                        highContrastCircleButton(systemName: "mic.fill", caption: pttActive ? "请说" : "语音", selected: pttActive, isLight: isLight) {
+                            vm.triggerVoicePushToTalk(source: .screenPtt)
+                        }
+                    } else {
+                        highContrastCircleButton(systemName: "speaker.wave.2.fill", caption: "播报", selected: true, isLight: false) {
+                            vm.speakImmediateSceneBrief()
+                        }
+                        highContrastCircleButton(systemName: "doc.text.viewfinder", caption: vm.videoAutoPointAtSign ? "读字开" : "读字", selected: vm.videoAutoPointAtSign, isLight: false) {
+                            vm.toggleVideoAutoPoint()
+                        }
+                        highContrastCircleButton(systemName: "location.north.fill", caption: "导航", selected: navActive, isLight: false) {
+                            vm.toggleSimulatedAmapRoute()
+                        }
+                        highContrastCircleButton(systemName: "mic.fill", caption: pttActive ? "请说" : "语音", selected: pttActive, isLight: false) {
+                            vm.triggerVoicePushToTalk(source: .screenPtt)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 9)
+            .background(dockBg)
+            .clipShape(RoundedRectangle(cornerRadius: 32))
+            .overlay(RoundedRectangle(cornerRadius: 32).stroke((isLight ? Color.black : Color.yellow).opacity(0.85), lineWidth: 1.8))
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .opticalLiquidGlass(cornerRadius: 28, tone: .neutralFrost, borderWidth: 1.55)
+    }
+
+    private func circularDropletIcon(systemName: String, caption: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: systemName)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .opticalLiquidGlass(cornerRadius: 17, tone: selected ? .skyMintActive : .neutralFrost, borderWidth: selected ? 1.5 : 1.15)
+                Text(caption)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.9))
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func highContrastCircleButton(systemName: String, caption: String, selected: Bool, isLight: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: systemName)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(selected ? .black : (isLight ? .black : .white))
+                    .frame(width: 36, height: 36)
+                    .background(selected ? Color.yellow : (isLight ? Color(white: 0.90) : Color(white: 0.12)))
+                    .clipShape(Circle())
+                    .overlay(Circle().stroke(isLight ? Color.black : Color.yellow, lineWidth: 1.6))
+                Text(caption)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(selected ? (isLight ? .black : .yellow) : (isLight ? .black : .white))
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     private func dropletPill(
@@ -583,7 +753,7 @@ struct PadAssistMainView: View {
     private var opticalTesterDrawer: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Solclair 空间检视窗")
+                Text("见晴 Solclair · 空间检视窗")
                     .font(.subheadline.bold())
                     .foregroundStyle(Color(red: 1.0, green: 0.93, blue: 0.75))
                 Spacer()
@@ -694,7 +864,7 @@ struct PadAssistMainView: View {
                 Text("动作：\(nav?.maneuver.arrowSymbol ?? "↑") \(nav?.distanceToManeuverM ?? 0)m \(nav?.maneuver.labelZh ?? "直行") · 总剩余 \(nav?.remainingTotalM ?? 0)m")
                     .font(.caption)
                     .foregroundStyle(Color(red: 0.45, green: 0.97, blue: 0.90))
-                Text("支持直接说：“澄明 导航去地铁站” 或 双击屏幕免唤醒直说。")
+                Text("支持直接说：“见晴 导航去地铁站” 或 双击屏幕免唤醒直说。")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.84))
             }
@@ -718,28 +888,28 @@ struct PadAssistMainView: View {
     private var testerDebugTab: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                Text("全语音操控（唤醒词“澄明” + 屏幕任意位置双击直说）")
+                Text("全语音操控（唤醒词“见晴” + 屏幕任意位置双击直说）")
                     .font(.caption.bold())
                     .foregroundStyle(Color(red: 1.0, green: 0.93, blue: 0.75))
 
                 HStack(spacing: 6) {
-                    dropletPill(label: "🎙 按键直说", selected: true, tone: .coralAlert) {
+                    dropletPill(label: "按键直说", selected: true, tone: .coralAlert) {
                         vm.triggerVoicePushToTalk(source: .screenPtt)
                     }
-                    dropletPill(label: "“澄明 弱视泡沫”") {
-                        vm.submitSimulatedVoiceCommand("澄明切换到弱视泡沫")
+                    dropletPill(label: "“见晴 弱视泡沫”") {
+                        vm.submitSimulatedVoiceCommand("见晴切换到弱视泡沫")
                     }
-                    dropletPill(label: "“澄明 路况”") {
-                        vm.submitSimulatedVoiceCommand("澄明前方什么情况")
+                    dropletPill(label: "“见晴 路况”") {
+                        vm.submitSimulatedVoiceCommand("见晴前方什么情况")
                     }
                 }
 
                 HStack(spacing: 6) {
-                    dropletPill(label: "“澄明 读一下字”") {
-                        vm.submitSimulatedVoiceCommand("澄明读一下文字")
+                    dropletPill(label: "“见晴 找楼梯”") {
+                        vm.submitSimulatedVoiceCommand("见晴找楼梯")
                     }
-                    dropletPill(label: "“澄明 去地铁站”") {
-                        vm.submitSimulatedVoiceCommand("澄明导航去中关村地铁站")
+                    dropletPill(label: "“见晴 放大四倍”") {
+                        vm.submitSimulatedVoiceCommand("见晴放大四倍")
                     }
                 }
 
@@ -843,100 +1013,197 @@ private struct WalkwayAndElevationSwiftOverlay: View {
     }
 }
 
-// MARK: - Regular Cloud-Foam Geometric Block vs Clean Corner-Bracket Selection View
+// MARK: - True 3D Volumetric Cloud-Foam Cuboid & 3D Stereoscopic Corner-Bracket Cuboid View
 
 private struct TargetSelectionOrFoamBoxView: View {
     let rect: CGRect
     let accentColor: Color
     let label: String?
     let isFoamBlockMode: Bool
+    let is3DCuboid: Bool
+    let showRightSideDepth: Bool
     let breathPhaseRad: Double
 
+    init(
+        rect: CGRect,
+        accentColor: Color,
+        label: String?,
+        isFoamBlockMode: Bool,
+        is3DCuboid: Bool = true,
+        showRightSideDepth: Bool = true,
+        breathPhaseRad: Double
+    ) {
+        self.rect = rect
+        self.accentColor = accentColor
+        self.label = label
+        self.isFoamBlockMode = isFoamBlockMode
+        self.is3DCuboid = is3DCuboid
+        self.showRightSideDepth = showRightSideDepth
+        self.breathPhaseRad = breathPhaseRad
+    }
+
     private let puffSeeds: [(CGFloat, CGFloat, CGFloat)] = [
-        (0.16, 0.18, 0.44), (0.50, 0.14, 0.48), (0.84, 0.18, 0.44),
-        (0.14, 0.50, 0.46), (0.50, 0.48, 0.56), (0.86, 0.50, 0.46),
-        (0.18, 0.82, 0.44), (0.50, 0.86, 0.48), (0.82, 0.82, 0.44),
-        (0.34, 0.34, 0.50), (0.66, 0.66, 0.50)
+        (0.10, 0.12, 0.26), (0.36, 0.08, 0.24), (0.64, 0.08, 0.24), (0.90, 0.12, 0.26),
+        (0.08, 0.38, 0.25), (0.92, 0.38, 0.25), (0.08, 0.66, 0.25), (0.92, 0.66, 0.25),
+        (0.10, 0.90, 0.26), (0.36, 0.92, 0.24), (0.64, 0.92, 0.24), (0.90, 0.90, 0.26)
     ]
 
     var body: some View {
-        let cornerR = min(22, max(10, min(rect.width, rect.height) * 0.20))
+        let depthDx: CGFloat = is3DCuboid ? (showRightSideDepth ? min(26, rect.width * 0.18) : -min(26, rect.width * 0.18)) : 0
+        let depthDy: CGFloat = is3DCuboid ? -min(20, rect.height * 0.11) : 0
+        let cornerR = min(20, max(10, min(rect.width, rect.height) * 0.16))
 
         ZStack(alignment: .top) {
-            if isFoamBlockMode {
-                // Regular Rounded-Rectangle Geometric Block filled inside with high-luminance cloud-mist & foam puffs
-                Canvas { ctx, size in
-                    let baseRect = CGRect(origin: .zero, size: size)
-                    ctx.fill(
-                        Path(roundedRect: baseRect, cornerRadius: cornerR),
-                        with: .linearGradient(
-                            Gradient(colors: [
-                                Color.white.opacity(0.62),
-                                accentColor.opacity(0.50),
-                                accentColor.opacity(0.60)
-                            ]),
-                            startPoint: .zero,
-                            endPoint: CGPoint(x: 0, y: size.height)
-                        )
-                    )
-                    let span = max(size.width, size.height)
+            Canvas { ctx, size in
+                let fTL = CGPoint(x: 0, y: 0)
+                let fTR = CGPoint(x: size.width, y: 0)
+                let fBR = CGPoint(x: size.width, y: size.height)
+                let fBL = CGPoint(x: 0, y: size.height)
+                let bTL = CGPoint(x: fTL.x + depthDx, y: fTL.y + depthDy)
+                let bTR = CGPoint(x: fTR.x + depthDx * 0.85, y: fTR.y + depthDy)
+                let bBR = CGPoint(x: fBR.x + depthDx * 0.85, y: fBR.y + depthDy * 1.45)
+                let bBL = CGPoint(x: fBL.x + depthDx, y: fBL.y + depthDy * 1.45)
+
+                if isFoamBlockMode {
+                    if is3DCuboid {
+                        // 1. Shaded 3D Side Depth Plane
+                        var side = Path()
+                        if showRightSideDepth {
+                            side.move(to: fTR); side.addLine(to: bTR); side.addLine(to: bBR); side.addLine(to: fBR)
+                        } else {
+                            side.move(to: bTL); side.addLine(to: fTL); side.addLine(to: fBL); side.addLine(to: bBL)
+                        }
+                        side.closeSubpath()
+                        ctx.fill(side, with: .color(accentColor.opacity(0.62)))
+                        ctx.stroke(side, with: .color(Color.white.opacity(0.75)), lineWidth: 1.6)
+
+                        // 2. Sunlit 3D Top Roof Plane
+                        var roof = Path()
+                        roof.move(to: bTL); roof.addLine(to: bTR); roof.addLine(to: fTR); roof.addLine(to: fTL); roof.closeSubpath()
+                        ctx.fill(roof, with: .color(Color.white.opacity(0.82)))
+                        ctx.fill(roof, with: .color(accentColor.opacity(0.45)))
+                        ctx.stroke(roof, with: .color(Color.white.opacity(0.92)), lineWidth: 1.8)
+                    }
+
+                    // 3. 3D Front Cotton-Foam Plane
+                    let frontPath = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: cornerR)
+                    ctx.fill(frontPath, with: .color(accentColor.opacity(0.30)))
+                    let span = min(size.width, size.height)
                     for (idx, seed) in puffSeeds.enumerated() {
-                        let phase = breathPhaseRad + Double(idx) * 0.55
-                        let cx = size.width * seed.0 + CGFloat(cos(phase)) * (size.width * 0.02)
-                        let cy = size.height * seed.1 + CGFloat(sin(phase)) * (size.height * 0.02)
-                        let rad = max(16, span * seed.2)
-                        let puffRect = CGRect(x: cx - rad, y: cy - rad, width: rad * 2, height: rad * 2)
+                        let phase = breathPhaseRad + Double(idx) * 0.48
+                        let cx = size.width * seed.0 + CGFloat(cos(phase)) * 2.5
+                        let cy = size.height * seed.1 + CGFloat(sin(phase)) * 2.5
+                        let rad = max(14, span * seed.2)
+                        let pRect = CGRect(x: cx - rad, y: cy - rad, width: rad * 2, height: rad * 2)
                         ctx.fill(
-                            Path(ellipseIn: puffRect),
+                            Path(ellipseIn: pRect),
                             with: .radialGradient(
-                                Gradient(colors: [
-                                    Color.white.opacity(0.68),
-                                    accentColor.opacity(0.36),
-                                    .clear
-                                ]),
+                                Gradient(colors: [Color.white.opacity(0.82), accentColor.opacity(0.50), .clear]),
                                 center: CGPoint(x: cx, y: cy),
                                 startRadius: 0,
                                 endRadius: rad
                             )
                         )
                     }
+                    ctx.stroke(frontPath, with: .color(Color.white.opacity(0.92)), lineWidth: 2.2)
+                } else {
+                    if is3DCuboid {
+                        // 3D Stereoscopic Wireframe Cuboid + Ground Footprint
+                        var floorQuad = Path()
+                        floorQuad.move(to: fBL); floorQuad.addLine(to: fBR); floorQuad.addLine(to: bBR); floorQuad.addLine(to: bBL); floorQuad.closeSubpath()
+                        ctx.fill(floorQuad, with: .color(accentColor.opacity(0.16)))
+                        ctx.stroke(floorQuad, with: .color(accentColor.opacity(0.55)), lineWidth: 1.4)
+
+                        var backFace = Path()
+                        backFace.move(to: bTL); backFace.addLine(to: bTR); backFace.addLine(to: bBR); backFace.addLine(to: bBL); backFace.closeSubpath()
+                        ctx.stroke(backFace, with: .color(Color.white.opacity(0.32)), style: StrokeStyle(lineWidth: 1.2, dash: [6, 4]))
+
+                        for (fp, bp) in [(fTL, bTL), (fTR, bTR), (fBR, bBR), (fBL, bBL)] {
+                            var edge = Path()
+                            edge.move(to: fp); edge.addLine(to: bp)
+                            ctx.stroke(edge, with: .color(Color.white.opacity(0.52)), lineWidth: 1.5)
+                        }
+                    }
+                    let bracketPath = CornerBracketShape(cornerRadius: cornerR * 0.7).path(in: CGRect(origin: .zero, size: size))
+                    ctx.stroke(bracketPath, with: .color(accentColor.opacity(0.38)), style: StrokeStyle(lineWidth: 5.0, lineCap: .round))
+                    ctx.stroke(bracketPath, with: .color(Color.white.opacity(0.96)), style: StrokeStyle(lineWidth: 2.3, lineCap: .round))
                 }
-                .clipShape(RoundedRectangle(cornerRadius: cornerR))
-                .overlay(
-                    RoundedRectangle(cornerRadius: cornerR)
-                        .stroke(accentColor.opacity(0.68), lineWidth: 4.0)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: cornerR)
-                        .stroke(Color.white.opacity(0.96), lineWidth: 2.0)
-                )
-                .shadow(color: accentColor.opacity(0.45), radius: 10)
-            } else {
-                // Sighted Mode: Clean Rounded L-Corner Bracket Selection Frame
-                RoundedRectangle(cornerRadius: cornerR * 0.75)
-                    .stroke(Color.white.opacity(0.24), lineWidth: 1.0)
-                    .overlay(
-                        CornerBracketShape(cornerRadius: cornerR * 0.75)
-                            .stroke(accentColor.opacity(0.42), style: StrokeStyle(lineWidth: 5.5, lineCap: .round, lineJoin: .round))
-                    )
-                    .overlay(
-                        CornerBracketShape(cornerRadius: cornerR * 0.75)
-                            .stroke(Color.white.opacity(0.96), style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
-                    )
             }
 
             if let label {
                 Text(label)
                     .font(.caption2.bold())
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3.5)
-                    .opticalLiquidGlass(cornerRadius: 12, tone: .neutralFrost, borderWidth: 1.05)
-                    .offset(y: -26)
+                    .foregroundStyle(isFoamBlockMode ? .yellow : .white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color.black.opacity(isFoamBlockMode ? 0.88 : 0.45))
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(Color.white.opacity(0.75), lineWidth: 1.0))
+                    .offset(y: is3DCuboid ? -38 : -26)
             }
         }
         .frame(width: rect.width, height: rect.height)
         .position(x: rect.midX, y: rect.midY)
+    }
+}
+
+private struct TunnelVisionKeyholeSwiftView: View {
+    let cameraImage: UIImage?
+    let hazards: [Hazard]
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            if let img = cameraImage {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFit()
+                    .padding(4)
+            }
+            Text("管状视野 0.42x 广角微缩窗 (±65°周边障碍汇入中心)")
+                .font(.caption2.bold())
+                .foregroundStyle(.yellow)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Color.black.opacity(0.82))
+                .clipShape(Capsule())
+                .padding(.top, 6)
+        }
+        .frame(width: 320, height: 186)
+        .background(Color.black.opacity(0.90))
+        .clipShape(RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.yellow, lineWidth: 2.2))
+    }
+}
+
+private struct ClinicalImpairmentSimSwiftOverlay: View {
+    let simMode: VisionImpairmentSimMode
+
+    var body: some View {
+        GeometryReader { geo in
+            let r = min(geo.size.width, geo.size.height) * 0.24
+            switch simMode {
+            case .macularScotomaAmd:
+                RadialGradient(
+                    colors: [Color.black.opacity(0.96), Color.black.opacity(0.84), .clear],
+                    center: .center,
+                    startRadius: 0,
+                    endRadius: r
+                )
+            case .tunnelGlaucoma:
+                RadialGradient(
+                    colors: [.clear, Color.black.opacity(0.92), Color.black.opacity(0.98)],
+                    center: .center,
+                    startRadius: r * 0.85,
+                    endRadius: max(geo.size.width, geo.size.height) * 0.62
+                )
+            case .cataractHazeBlueLoss:
+                Color(red: 0.56, green: 0.48, blue: 0.32).opacity(0.45)
+            case .achromatopsiaGray:
+                Color.white.opacity(0.32)
+            default:
+                EmptyView()
+            }
+        }
     }
 }
 
@@ -994,6 +1261,7 @@ private struct Salient2DSwiftOverlay: View {
                         accentColor: Color(red: 0.44, green: 0.96, blue: 0.90),
                         label: "✦ 指向识读区",
                         isFoamBlockMode: isFoamBlockMode,
+                        is3DCuboid: false,
                         breathPhaseRad: breathPhaseRad
                     )
                 }
@@ -1006,6 +1274,7 @@ private struct Salient2DSwiftOverlay: View {
                         accentColor: colorFor(det.category),
                         label: "\(det.category.displayNameZh)\(distTag)",
                         isFoamBlockMode: isFoamBlockMode,
+                        is3DCuboid: false,
                         breathPhaseRad: breathPhaseRad
                     )
                 }
@@ -1051,6 +1320,8 @@ private struct ProjectedTargetsSwiftOverlay: View {
                                 accentColor: swiftColor(box.color),
                                 label: box.label,
                                 isFoamBlockMode: isFoamBlockMode,
+                                is3DCuboid: true,
+                                showRightSideDepth: rect.midX < geo.size.width * 0.5,
                                 breathPhaseRad: breathPhaseRad
                             )
                         }
@@ -1061,6 +1332,7 @@ private struct ProjectedTargetsSwiftOverlay: View {
                                 accentColor: swiftColor(planar.color),
                                 label: planar.label,
                                 isFoamBlockMode: isFoamBlockMode,
+                                is3DCuboid: false,
                                 breathPhaseRad: breathPhaseRad
                             )
                         }

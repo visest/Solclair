@@ -2,10 +2,21 @@ package com.blindassist.orchestrator
 
 import com.blindassist.contracts.AcousticProfile
 import com.blindassist.contracts.AssistUserTier
+import com.blindassist.contracts.BiopticFilterMode
+import com.blindassist.contracts.ClinicalColorProfile
+import com.blindassist.contracts.LowVisionSubType
+import com.blindassist.contracts.TargetSearchCategory
+import com.blindassist.contracts.VisionImpairmentSimMode
 import com.blindassist.contracts.VoiceTriggerSource
 
 sealed interface VoiceCommandIntent {
     data class SwitchTier(val tier: AssistUserTier) : VoiceCommandIntent
+    data class SwitchClinicalColor(val profile: ClinicalColorProfile?) : VoiceCommandIntent
+    data class SwitchLowVisionSubType(val subType: LowVisionSubType) : VoiceCommandIntent
+    data class SetBiopticFilter(val mode: BiopticFilterMode) : VoiceCommandIntent
+    data class SetBiopticZoom(val zoomFactor: Int) : VoiceCommandIntent
+    data class SearchSemanticTarget(val category: TargetSearchCategory?) : VoiceCommandIntent
+    data class SetImpairmentSim(val simMode: VisionImpairmentSimMode) : VoiceCommandIntent
     data object AnnounceRoadBrief : VoiceCommandIntent
     data object AnnounceRange : VoiceCommandIntent
     data class SetRangefinder(val enabled: Boolean) : VoiceCommandIntent
@@ -22,7 +33,7 @@ sealed interface VoiceCommandIntent {
 }
 
 sealed interface VoiceParseOutcome {
-    /** Wake word heard alone ("澄明" / "你好澄明") -> acknowledge ("在") and open 8s direct command window. */
+    /** Wake word heard alone ("见晴" / "你好见晴") -> acknowledge ("在") and open 8s direct command window. */
     data object WakeAcknowledged : VoiceParseOutcome
 
     /** Parsed actionable full-app voice command. */
@@ -36,16 +47,13 @@ sealed interface VoiceParseOutcome {
  * Pure-Kotlin natural-language Chinese/English voice command parser shared identically across
  * PICO Spatial OS and iPadOS (`BlindAssistShared.framework`).
  *
- * Supports:
- * 1. **Always-On Wake Word** (`"你好澄明"`, `"澄明"`, `"小澄"`, `"Solclair"`, plus common ASR homophones `"晨明"`, `"成明"`)
- *    both as single-breath compound utterances (`"澄明切到弱视模式"`) and two-turn wake windows (`"澄明"` -> `"前面有什么"`).
- * 2. **Instant Push-To-Talk (PTT)** via PICO Controller button or iPad screen gesture (no wake word required).
+ * Wake word: **"见晴"** (`"你好见晴"`, `"见晴"`, `"小晴"`, `"Solclair"`, plus ASR homophones `"见清"`, `"建晴"`, `"剑晴"`).
  */
 object VoiceCommandParser {
 
     private val WAKE_PREFIXES = listOf(
-        "你好澄明", "嗨澄明", "小澄小澄", "你好小澄", "小澄",
-        "澄明", "晨明", "成明", "清明",
+        "你好见晴", "嗨见晴", "小晴小晴", "你好小晴", "小晴",
+        "见晴", "见清", "建晴", "剑晴", "健晴",
         "hey solclair", "hi solclair", "solclair",
         "导盲助手", "视觉助手",
     )
@@ -84,7 +92,6 @@ object VoiceCommandParser {
             return VoiceParseOutcome.Ignored
         }
 
-        // Strip polite filler prefixes ("请帮我", "帮我", "麻烦")
         for (filler in listOf("请帮我", "麻烦帮我", "帮我", "请", "麻烦", "我想", "我要", "现在")) {
             if (payload.startsWith(filler)) {
                 payload = payload.removePrefix(filler)
@@ -99,6 +106,10 @@ object VoiceCommandParser {
             }
         }
 
+        payload = payload
+            .replace("找一下", "找")
+            .replace("寻找", "找")
+            .replace("查一下", "找")
         val matched = matchIntent(payload)
         return if (matched != null) {
             VoiceParseOutcome.Matched(matched.first, matched.second)
@@ -115,7 +126,7 @@ object VoiceCommandParser {
             return VoiceCommandIntent.StopNavigation to "导航已停止"
         }
 
-        // 2. Navigation to named destination ("导航去中关村地铁站", "带我去医院")
+        // 2. Navigation to named destination ("导航去中关村地铁站")
         val navPrefixes = listOf("导航到", "导航去", "步行去", "步行到", "带我去", "带我到", "前往", "去往")
         for (prefix in navPrefixes) {
             val idx = cmd.indexOf(prefix)
@@ -133,7 +144,81 @@ object VoiceCommandParser {
             return VoiceCommandIntent.StartNavigation("中关村地铁站A口") to "步行导航开启"
         }
 
-        // 3. 4-Tier Visual / Guidance Mode Switching
+        // 3. Developer Clinical Vision-Impairment Simulation Layer (check before subtype keywords)
+        if (containsAny(cmd, "关闭仿真", "关闭模拟", "退出仿真", "退出视障模拟", "正常裸眼")) {
+            return VoiceCommandIntent.SetImpairmentSim(VisionImpairmentSimMode.OFF) to "已关闭视障仿真"
+        }
+        if (containsAny(cmd, "模拟黄斑", "仿真黄斑")) {
+            return VoiceCommandIntent.SetImpairmentSim(VisionImpairmentSimMode.MACULAR_SCOTOMA_AMD) to "已开启黄斑中心暗斑仿真"
+        }
+        if (containsAny(cmd, "模拟管状", "仿真管状", "模拟青光眼", "仿真青光眼")) {
+            return VoiceCommandIntent.SetImpairmentSim(VisionImpairmentSimMode.TUNNEL_GLAUCOMA) to "已开启管状视野仿真"
+        }
+        if (containsAny(cmd, "模拟白内障", "仿真白内障")) {
+            return VoiceCommandIntent.SetImpairmentSim(VisionImpairmentSimMode.CATARACT_HAZE_BLUE_LOSS) to "已开启白内障雾化吸蓝仿真"
+        }
+        if (containsAny(cmd, "模拟全色盲", "仿真全色盲", "模拟色盲", "仿真色盲")) {
+            return VoiceCommandIntent.SetImpairmentSim(VisionImpairmentSimMode.ACHROMATOPSIA_GRAY) to "已开启全色盲灰阶仿真"
+        }
+
+        // 4. Clinical Color Contrast Profiles (5 presets)
+        if (containsAny(cmd, "黑底黄", "黑底纯黄")) {
+            return VoiceCommandIntent.SwitchClinicalColor(ClinicalColorProfile.YELLOW_ON_BLACK) to "黑底纯黄配色"
+        }
+        if (containsAny(cmd, "黑底白", "黑底纯白")) {
+            return VoiceCommandIntent.SwitchClinicalColor(ClinicalColorProfile.WHITE_ON_BLACK) to "黑底纯白配色"
+        }
+        if (containsAny(cmd, "黑底绿", "黑底荧光绿", "荧光绿")) {
+            return VoiceCommandIntent.SwitchClinicalColor(ClinicalColorProfile.NEON_GREEN_ON_BLACK) to "黑底荧光绿配色"
+        }
+        if (containsAny(cmd, "白底黑", "白底纯黑", "反色白底")) {
+            return VoiceCommandIntent.SwitchClinicalColor(ClinicalColorProfile.BLACK_ON_WHITE) to "白底纯黑反色"
+        }
+        if (containsAny(cmd, "深蓝底黄", "蓝底黄")) {
+            return VoiceCommandIntent.SwitchClinicalColor(ClinicalColorProfile.YELLOW_ON_NAVY) to "深蓝底纯黄配色"
+        }
+        if (containsAny(cmd, "换配色", "切换配色", "换个颜色", "切换颜色")) {
+            return VoiceCommandIntent.SwitchClinicalColor(null) to "已切换高对比配色"
+        }
+
+        // 5. Clinical Low-Vision Sub-Types (AMD Eccentric PRL / Tunnel Minification / Cataract Anti-Glare)
+        if (containsAny(cmd, "黄斑变性", "中心盲区", "偏心注视", "中心缺损")) {
+            return VoiceCommandIntent.SwitchLowVisionSubType(LowVisionSubType.CENTRAL_SCOTOMA_AMD) to "黄斑偏心映射模式"
+        }
+        if (containsAny(cmd, "管状视野", "青光眼", "广角微缩", "视野缩小")) {
+            return VoiceCommandIntent.SwitchLowVisionSubType(LowVisionSubType.TUNNEL_VISION_MINIFY) to "管状视野中心微缩模式"
+        }
+        if (containsAny(cmd, "白内障", "强轮廓", "去眩光")) {
+            return VoiceCommandIntent.SwitchLowVisionSubType(LowVisionSubType.CONTRAST_GLARE) to "去眩光强轮廓模式"
+        }
+
+        // 6. On-Device Semantic Target Search De-noising ("找出口 / 找楼梯 / 找红绿灯 / 找斑马线 / 找行人")
+        if (containsAny(cmd, "取消寻找", "停止寻找", "退出寻找", "显示全部")) {
+            return VoiceCommandIntent.SearchSemanticTarget(null) to "已恢复全场景显示"
+        }
+        if (containsAny(cmd, "找出口", "找安全出口", "找门", "门在哪")) {
+            return VoiceCommandIntent.SearchSemanticTarget(TargetSearchCategory.EXIT_OR_DOOR) to "正在寻找出口与门"
+        }
+        if (containsAny(cmd, "找楼梯", "找台阶", "楼梯在哪", "台阶在哪")) {
+            return VoiceCommandIntent.SearchSemanticTarget(TargetSearchCategory.STAIRS_OR_STEP) to "正在寻找楼梯与台阶"
+        }
+        if (containsAny(cmd, "找红绿灯", "看红绿灯", "信号灯在哪")) {
+            return VoiceCommandIntent.SearchSemanticTarget(TargetSearchCategory.TRAFFIC_SIGNAL) to "正在寻找红绿灯"
+        }
+        if (containsAny(cmd, "找斑马线", "人行横道在哪")) {
+            return VoiceCommandIntent.SearchSemanticTarget(TargetSearchCategory.CROSSWALK) to "正在寻找斑马线"
+        }
+        if (containsAny(cmd, "找人", "找行人")) {
+            return VoiceCommandIntent.SearchSemanticTarget(TargetSearchCategory.PEDESTRIAN) to "正在寻找行人"
+        }
+        if (containsAny(cmd, "找路障", "找施工")) {
+            return VoiceCommandIntent.SearchSemanticTarget(TargetSearchCategory.CAUTION_OBSTACLE) to "正在寻找路障"
+        }
+        if (containsAny(cmd, "找椅子", "找座位", "找桌子")) {
+            return VoiceCommandIntent.SearchSemanticTarget(TargetSearchCategory.SEAT_OR_TABLE) to "正在寻找桌椅"
+        }
+
+        // 7. 4-Tier Visual / Guidance Mode Switching
         if (containsAny(cmd, "重度压黑", "重度压暗", "压黑模式", "压暗模式", "极暗模式", "88压暗", "高光隔离")) {
             return VoiceCommandIntent.SwitchTier(AssistUserTier.SEVERE_DARK) to "重度压黑模式"
         }
@@ -147,7 +232,27 @@ object VoiceCommandParser {
             return VoiceCommandIntent.SwitchTier(AssistUserTier.SIGHTED) to "健全视界模式"
         }
 
-        // 4. OCR Text Reading & Object Identification
+        // 8. Bioptic Zoom & Binarization + Magnifier Control
+        if (containsAny(cmd, "二值化", "反色字", "去噪读字")) {
+            return VoiceCommandIntent.SetBiopticFilter(BiopticFilterMode.ADAPTIVE_BINARIZED) to "二值化高对比阅读"
+        }
+        if (containsAny(cmd, "放大两倍", "2倍放大", "二倍放大")) {
+            return VoiceCommandIntent.SetBiopticZoom(2) to "双焦点2倍放大"
+        }
+        if (containsAny(cmd, "放大四倍", "4倍放大", "四倍放大")) {
+            return VoiceCommandIntent.SetBiopticZoom(4) to "双焦点4倍放大"
+        }
+        if (containsAny(cmd, "放大六倍", "6倍放大", "六倍放大")) {
+            return VoiceCommandIntent.SetBiopticZoom(6) to "双焦点6倍放大"
+        }
+        if (containsAny(cmd, "关闭放大", "退出放大", "收起放大镜")) {
+            return VoiceCommandIntent.ToggleMagnifier(false) to "放大镜已关"
+        }
+        if (containsAny(cmd, "开启放大", "打开放大", "放大镜", "电子放大", "放大看", "双焦点")) {
+            return VoiceCommandIntent.ToggleMagnifier(true) to "双焦点放大镜已开"
+        }
+
+        // 9. OCR Text Reading & Object Identification
         if (containsAny(cmd, "读字", "看字", "认字", "识别文字", "朗读文字", "朗读", "念一下", "写的什么", "读一下", "ocr")) {
             return VoiceCommandIntent.ReadTextOcr to "正在识读文字"
         }
@@ -155,15 +260,7 @@ object VoiceCommandParser {
             return VoiceCommandIntent.IdentifyObject to "正在识别物品"
         }
 
-        // 5. Magnifier Control
-        if (containsAny(cmd, "关闭放大", "退出放大", "收起放大镜")) {
-            return VoiceCommandIntent.ToggleMagnifier(false) to "放大镜已关"
-        }
-        if (containsAny(cmd, "开启放大", "打开放大", "放大镜", "电子放大", "放大看")) {
-            return VoiceCommandIntent.ToggleMagnifier(true) to "放大镜已开"
-        }
-
-        // 6. Laser Rangefinder & Passage Width Ruler
+        // 10. Laser Rangefinder & Passage Width Ruler
         if (containsAny(cmd, "关闭测距", "隐藏测距")) {
             return VoiceCommandIntent.SetRangefinder(false) to "测距已关"
         }
@@ -177,12 +274,12 @@ object VoiceCommandParser {
             return VoiceCommandIntent.AnnounceRange to "播报距离"
         }
 
-        // 7. Immediate Road / Obstacle / Elevation Summary
+        // 11. Immediate Road / Obstacle / Elevation Summary
         if (containsAny(cmd, "播报路况", "路况", "前面有什么", "前方情况", "周围有什么", "安全吗", "能走吗", "高差", "台阶", "播报")) {
             return VoiceCommandIntent.AnnounceRoadBrief to "播报路况"
         }
 
-        // 8. Audio / Mute / Acoustic Profile
+        // 12. Audio / Mute / Acoustic Profile
         if (containsAny(cmd, "开启声音", "打开声音", "恢复声音", "恢复播报", "取消静音")) {
             return VoiceCommandIntent.SetVoiceMuted(false) to "声音已开启"
         }
@@ -199,7 +296,7 @@ object VoiceCommandParser {
             return VoiceCommandIntent.SetAcousticProfile(AcousticProfile.STANDARD) to "标准声呐引导"
         }
 
-        // 9. Inspector Drawer & Demo Scene Switching
+        // 13. Inspector Drawer & Demo Scene Switching
         if (containsAny(cmd, "关闭检视", "收起检视", "关闭调试", "收起面板")) {
             return VoiceCommandIntent.SetInspectorOpen(false) to "检视窗已收起"
         }

@@ -1,4 +1,4 @@
-# Solclair — 跨平台 MR 导盲与多层级弱视视觉增强系统 (PICO + iPadOS KMP)
+# 见晴 Solclair — 跨平台 MR 低视力视觉增强与无障碍导盲系统 (PICO + iPadOS KMP)
 
 **[简体中文](#中文说明) | [独立的中文文档 (README.zh-CN.md)](README.zh-CN.md) | [English](#english-documentation) | [iPadOS 编译与安装指南](iosApp/README.md)**
 
@@ -8,17 +8,18 @@
 
 ## 中文说明
 
-**Solclair** 是一个基于 **Kotlin Multiplatform (KMP)** 构建的开源、模块化**混合现实（MR）导盲与多层级弱视视觉增强系统**。通过单一纯 Kotlin 共享业务核心（`11` 个跨平台模块），同时驱动 **PICO Spatial SDK 6.3（`DefaultStage` 混合现实实景透视态）** 与 **iPadOS 17+（`SwiftUI + ARKit + LiDAR + Apple Vision`）** 双端应用。
+**见晴（Solclair）** 是一个基于 **Kotlin Multiplatform (KMP)** 构建的开源、模块化**混合现实（MR）低视力视觉增强与无障碍导盲系统**。通过单一纯 Kotlin 共享业务核心（`11` 个跨平台模块），同时驱动 **PICO Spatial SDK 6.3（`DefaultStage` 混合现实实景透视态）** 与 **iPadOS 17+（`SwiftUI + ARKit + LiDAR + Apple Vision`）** 双端应用，并保留零核心改动扩展至开放透视相机硬件（如 Meta Horizon OS）的适配器隔离架构。
 
 ### 核心能力概览
 1. **行进间三维避障、原始 Z-Depth 深度点云聚类与多模态引导**
    - 纯 KMP 针孔毫米级 Z-Depth 三维反投影与连通域障碍物/行人聚类（`DepthSpaceProjector`，打通 iPad Pro `ARFrame.sceneDepth` LiDAR 与 PICO 深度流，零预置空间网格依赖），结合跨帧相对速度 **`CPA` / `TTC` 人群碰撞过滤**（自动抑制同向渐远与侧道安全擦肩行人误警，仅对迎面碰撞行人提前预警）及定位丢失 Fail-Closed 保护。
    - **4 档中频泛音 3D 雷达提示音 + 3–6 字极简电报体 TTS**：在安全中频段（`440 / 587 / 784 / 1046 Hz` 四度音阶）随距离靠近逐档升调并加快脉冲节拍（`< 0.8 m` 双短音，含 `0.12 m` 迟滞防抖、停步自动消音与 TTS 播报期 `-9 dB` 压低避让）；行进语音统一精简至 `3–6` 字（`< 0.8 s`，如 `"红灯停，5米"`、`"前1米，来人"`、`"人多，靠右"`），同时支持双/单手柄空间方位震动编码。
-2. **四态人群分层视觉与方案一水滴光学液态玻璃界面**
-   - **水滴灵动光学液态玻璃（Optical Liquid Glass）**：双端统一采用实时背景模糊折射水滴胶囊界面；**健全视界**提供清爽圆角 L 型框选、实时激光测距与两点通道净宽测量；**弱视泡沫**自动压暗 `74%` 非必要背景，以**规则圆角几何块填充高明度云雾泡沫质感**突出障碍与行人；**重度压黑**保留 `88%` 暗场隔离球幕与 `3 Hz` 安全慢呼吸微光翼（兼容 17 字节 `0xA5` 外接 LED 阵列协议）；**全盲听触**专注三维声呐与双手柄触觉反馈。
-   - **地面可通行安全区染色与高差预警**：基于三维深度点云实时投影半透明翡翠绿可通行安全走廊，并在路沿、台阶及高度突变处绘制琥珀色高差警示带。
-3. **启动即用全语音免手操控（PICO + iPadOS 双端同步）**
-   - 进入应用即自动开启 **`“澄明”` / `“你好澄明”` / `“Solclair”` 唤醒词监听**，同时支持按下 **PICO 手柄 `X / Y / A / B` 键**或 **iPad 屏幕任意位置双击**免唤醒直说（覆盖四态模式切换、前方路况播报、激光测距、通道测宽、读字识物与高德步行导航）。
+2. **默认弱视能见度优先模式、三维立体包围体与临床眼科精准增强**
+   - **默认弱视泡沫模式 + 三维立体云雾泡沫体**：启动默认进入 `弱视泡沫`（系统 UI 采用 `>15:1` 高对比抗眩光设计），自动压暗 `74%` 背景干扰，将障碍与行人投影为具备顶面、正面与侧深面光影体积的**三维立体云雾泡沫六面体**；**重度压黑**提供 `88%` 暗场隔离球幕与 `3 Hz` 安全慢呼吸微光翼；**健全视界** `1:1` 呈现光学水滴液态玻璃胶囊界面与**三维立体八顶点透视角框 + 地面足迹投影**。
+   - **六大临床低视力能力**：① **5 套科尔纳定律（Köllner's Rule）高对比冗余配色**（黑底纯黄 `#FFFF00`、黑底纯白、黑底荧光绿、白底纯黑、深蓝底黄，只编码 2 级风险并绑定双外框与 `3 Hz` 安全慢脉冲三重冗余）；② **3 类病因亚型适配**（对比敏感度下降/白内障去眩光强轮廓、黄斑变性 AMD 偏心视网膜偏移映射、青光眼/RP 管状视野 `0.42x` 广角中心微缩窗）；③ **双焦点（Bioptic）2x/4x/6x 自适应二值化反色悬浮放大窗**（步行速度 `> 0.55 m/s` 自动暂收防前庭眼动冲突眩晕）；④ **深度图二阶逆深度突变 3D 物理边缘提取**（零平面地砖/地毯噪点）；⑤ **端侧语义寻物降噪**（找楼梯/出口/红绿灯/斑马线/行人/路障）；⑥ **明眼开发者临床视障视觉仿真层**（黄斑暗斑、管状视野、白内障雾化吸蓝、全色盲畏光）。
+   - **地面可通行安全区染色与三维斜纹高差坡道警示**：基于三维深度点云实时投影半透明翡翠绿可通行安全走廊，并在路沿、台阶及高度突变处绘制三维透视斜纹琥珀色高差警示带。
+3. **启动即用“见晴”全语音免手操控（PICO + iPadOS 双端同步）**
+   - 进入应用即自动开启 **`“见晴”` / `“你好见晴”` / `“小晴”` / `“Solclair”` 唤醒词监听**，同时支持按下 **PICO 手柄 `X / Y / A / B` 键**或 **iPad 屏幕任意位置双击**免唤醒直说（覆盖四态模式、临床配色、病因亚型、双焦点放大倍数、语义寻物、路况播报、激光测距与高德步行导航）。
 4. **双模指向识物与离线/云端中文 OCR 朗读**
    - 支持手柄射线、裸手食指 `400 ms` 驻留+捏合、iPad 屏幕点选；前置防幻觉画质门控（拦截反光/过暗/模糊）；内置 100% 离线中文 OCR（ML Kit / Apple Vision）与离线 2D 神经网络日常物体识别，可选接入 OpenAI 兼容多模态云端 VLM（无网自动回退本地，读字模式完整保留原文）。
 4. **实时 2D 红绿灯/公共标识米制测距识别 + Blender Cycles 真实街景验证 + 手机高德步行伴侣**
@@ -62,9 +63,9 @@ An open-source, modular **Mixed-Reality Blind Guidance & Low-Vision Visual Enhan
    - Pure-KMP `Salient2DSceneAnalyzer` (`< 1 ms` per `480×360` RGBA frame) + `DepthSpaceProjector.enrichDetectionsWithDistance` measuring live 3D metric distance (`MAE ≈ 0.10–0.12 m`) to traffic lights, crosswalks, caution boards, and exit signs, hardened against urban commercial clutter, brake taillights, and wet-road glare.
    - Bundled offline 2D neural object classification (`MlKitOffline2DObjectBackend` MobileNet on PICO/Android; `VNClassifyImageRequest` on iPadOS) + 8 bundled test streams including **Blender 5.0.1 (`bpy`) Cycles** photorealistic street & crowd `.mp4` + noisy millimeter `.depth` sensor streams.
 
-5. **Scheme 1 Optical Water-Droplet Liquid Glass, 4-Tier UX & Hands-Free Voice Control**
-   - **4-Tier Visual & Acoustic Modes**: **Sighted (`健全视界`)** with clean L-corner selection brackets, walkable emerald safe-zone carpet, amber curb elevation warnings, and laser rangefinder; **Low-Vision Foam (`弱视泡沫`)** with `74%` background darkening and regular rounded-rectangle cloud-foam high-luminance blocks; **Severe Dark (`重度压黑`)** with `88%` dark isolation and `3 Hz` peripheral light wings; **Totally Blind (`全盲听触`)** with 4-tier harmonic sonar and dual-controller haptics.
-   - **Immediate Full-App Voice Control**: Always-on `"澄明"` / `"Solclair"` wake-word listening on startup + PICO Controller `X/Y/A/B` Push-To-Talk and iPadOS screen double-tap Push-To-Talk.
+5. **Default Low-Vision Clinical Suite, True 3D Stereoscopic Cuboids & Hands-Free `"见晴"` Voice Control**
+   - **4-Tier Visual & Acoustic Modes (Default `Low-Vision Foam`)**: **Low-Vision Foam (`弱视泡沫`, default)** with visibility-first high-contrast UI (`>15:1`), `74%` background darkening, **true 3-plane shaded 3D volumetric cloud-foam cuboids**, 5 Köllner's Rule CVD-safe clinical palettes (`3 Hz` safe slow pulse triple redundancy), 3 etiology subtypes (Contrast/Cataract, AMD PRL eccentric shift, Glaucoma `0.42x` wide-angle minification keyhole), floating Bioptic `2x/4x/6x` adaptive-binarized reader with `> 0.55 m/s` VOR vertigo suppression, depth-discontinuity 3D physical edges, and semantic target-only denoising; **Sighted (`健全视界`)** with 1:1 Apple Optical Water-Droplet Liquid Glass, **8-vertex 3D stereoscopic corner-bracket cuboids + 3D ground footprints**, walkable emerald safe corridor, 3D chevron curb ramp, laser rangefinder, and developer vision-impairment simulation; **Severe Dark (`重度压黑`)** with `88%` dark isolation; **Totally Blind (`全盲听触`)** with 4-tier harmonic sonar and dual-controller haptics.
+   - **Immediate Full-App Voice Control**: Always-on `"见晴"` (`Jianqing`) / `"Solclair"` wake-word listening on startup + PICO Controller `X/Y/A/B` Push-To-Talk and iPadOS screen double-tap Push-To-Talk.
    - Zero-install LAN mobile browser companion (`http://<headset-ip>:8765`, `AmapCompanionNavigationGateway`) + iPadOS `IOSNavigationAdapter` (AMap / OSRM / Apple MapKit + voice-triggered route launch).
 
 ### Architecture & Module Isolation

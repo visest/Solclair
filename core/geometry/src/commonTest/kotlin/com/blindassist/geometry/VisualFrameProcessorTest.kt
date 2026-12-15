@@ -69,4 +69,38 @@ class VisualFrameProcessorTest {
         assertEquals(listOf(45, 45, 45, 255), boxed.pixel(5, 5))
         assertEquals(listOf(90, 90, 90, 255), boxed.pixel(6, 6))
     }
+
+    @Test
+    fun biopticMagnifierAdaptiveBinarizesBothLightPaperAndDarkSignIntoClinicalColors() {
+        // 1. Light medicine label paper (210) with dark printed character bar (55) -> pure #FFFF00 on #000000
+        val lightLabel = gray(40, 30) { x, y -> if (x in 18..21 && y in 10..20) 55 else 210 }
+        val binYellow = VisualFrameProcessor.renderBiopticMagnifier(
+            sourceFrame = lightLabel,
+            focusRoi = Roi(0.35f, 0.25f, 0.65f, 0.75f),
+            zoomFactor = 4,
+            filterMode = com.blindassist.contracts.BiopticFilterMode.ADAPTIVE_BINARIZED,
+            profile = com.blindassist.contracts.ClinicalColorProfile.YELLOW_ON_BLACK,
+            outWidth = 64,
+            outHeight = 48,
+        )
+        assertEquals(64, binYellow.width)
+        assertEquals(48, binYellow.height)
+        // Center stroke must be pure high-luminance yellow (255, 255, 0), margin must be pure black (0, 0, 0)
+        assertEquals(listOf(255, 255, 0, 255), binYellow.pixel(32, 24))
+        assertEquals(listOf(0, 0, 0, 255), binYellow.pixel(2, 2))
+
+        // 2. Dark signboard (35) with bright white lettering (225) -> ALSO normalized to #FFFF00 letters on #000000!
+        val darkSign = gray(40, 30) { x, y -> if (x in 18..21 && y in 10..20) 225 else 35 }
+        val binDarkSign = VisualFrameProcessor.renderBiopticMagnifier(
+            sourceFrame = darkSign,
+            focusRoi = Roi(0.35f, 0.25f, 0.65f, 0.75f),
+            zoomFactor = 4,
+            filterMode = com.blindassist.contracts.BiopticFilterMode.ADAPTIVE_BINARIZED,
+            profile = com.blindassist.contracts.ClinicalColorProfile.YELLOW_ON_BLACK,
+            outWidth = 64,
+            outHeight = 48,
+        )
+        assertEquals(listOf(255, 255, 0, 255), binDarkSign.pixel(32, 24))
+        assertEquals(listOf(0, 0, 0, 255), binDarkSign.pixel(2, 2))
+    }
 }

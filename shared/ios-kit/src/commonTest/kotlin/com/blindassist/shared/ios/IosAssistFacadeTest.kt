@@ -455,7 +455,7 @@ class IosAssistFacadeTest {
         assertEquals(1, wakeArmedCalls)
         assertEquals(com.blindassist.contracts.VoiceListeningState.WAKE_ARMED, states.last().voiceTelemetry.state)
 
-        facade.submitVoiceTranscript("澄明切换到弱视泡沫", com.blindassist.contracts.VoiceTriggerSource.WAKE_WORD)
+        facade.submitVoiceTranscript("见晴切换到弱视泡沫", com.blindassist.contracts.VoiceTriggerSource.WAKE_WORD)
         runCurrent()
         assertEquals(com.blindassist.contracts.AssistUserTier.LOW_VISION, states.last().userTier)
 

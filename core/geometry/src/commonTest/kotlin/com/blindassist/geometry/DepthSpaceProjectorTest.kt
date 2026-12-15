@@ -156,4 +156,38 @@ class DepthSpaceProjectorTest {
         assertTrue(!noEcho.hasValidEcho)
         assertTrue(noEcho.isSpanPassable == false)
     }
+
+    @Test
+    fun depthDiscontinuityDetectorIgnoresFlatFloorGradientAndExtractsTruePhysicalStepEdges() {
+        val w = 64
+        val h = 48
+        val headPose = Pose(Vec3(0f, 1.6f, 0f))
+        val tanHalfV = kotlin.math.tan(58.0 * kotlin.math.PI / 360.0).toFloat()
+
+        // 1. Pure flat floor plane (1/Z linear in v, simulating patterned carpet or tile grout with zero 3D step)
+        val flatFloor = ShortArray(w * h)
+        for (v in 0 until h) {
+            val ny = 1f - 2f * (v + 0.5f) / h
+            val zM = if (ny < -0.10f) (1.6f / (-ny * tanHalfV)).coerceIn(0.6f, 9.0f) else 8.5f
+            val mm = (zM * 1000f).toInt().toShort()
+            for (u in 0 until w) flatFloor[v * w + u] = mm
+        }
+        val flatFrame = DepthFrame(Stamp(10L, 10_000_000L), w, h, 0.35f, 12.0f, flatFloor, 74f, 58f)
+        // Below horizon (v > h/2), flat inclined floor must produce ZERO false texture edges
+        val flatFloorEdges = DepthSpaceProjector.extractDepthDiscontinuitySegments(flatFrame, headPose)
+            .filter { it.start.v > 0.56f && it.end.v > 0.56f }
+        assertTrue(flatFloorEdges.isEmpty(), "Expected zero edges on flat floor, got $flatFloorEdges")
+
+        // 2. Insert a true 3D physical bollard / table box at Z = 1.45 m in front of background Z = 4.20 m
+        val withObstacle = flatFloor.copyOf()
+        for (v in 16..34) {
+            for (u in 24..38) {
+                withObstacle[v * w + u] = 1450.toShort()
+            }
+        }
+        val stepFrame = DepthFrame(Stamp(11L, 20_000_000L), w, h, 0.35f, 12.0f, withObstacle, 74f, 58f)
+        val edges = DepthSpaceProjector.extractDepthDiscontinuitySegments(stepFrame, headPose)
+        assertTrue(edges.size >= 3, "Expected physical boundary segments around 1.45m obstacle, got ${edges.size}")
+        assertTrue(edges.any { it.risk == com.blindassist.contracts.RiskLevel.CRITICAL })
+    }
 }

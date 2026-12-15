@@ -47,6 +47,12 @@ import com.blindassist.contracts.VisualSignCategory
 import com.blindassist.contracts.VoiceControlPort
 import com.blindassist.contracts.VoiceControlTelemetry
 import com.blindassist.contracts.VoiceListeningState
+import com.blindassist.contracts.BiopticFilterMode
+import com.blindassist.contracts.ClinicalColorProfile
+import com.blindassist.contracts.DepthEdgeSegment
+import com.blindassist.contracts.LowVisionSubType
+import com.blindassist.contracts.TargetSearchCategory
+import com.blindassist.contracts.VisionImpairmentSimMode
 import com.blindassist.contracts.VoiceTriggerSource
 import com.blindassist.contracts.WalkableGroundOverlay
 import com.blindassist.contracts.formatTerseDistanceZh
@@ -97,6 +103,11 @@ data class AssistUiState(
     val userTier: AssistUserTier = AssistUserTier.SIGHTED,
     val walkableOverlay: WalkableGroundOverlay = WalkableGroundOverlay(),
     val elevationMarkers: List<ElevationHazardMarker> = emptyList(),
+    val depthEdgeSegments: List<DepthEdgeSegment> = emptyList(),
+    val biopticFrame: CapturedImageFrame? = null,
+    val vorMotionSuppressed: Boolean = false,
+    val targetSearchCategory: TargetSearchCategory? = null,
+    val visionImpairmentSim: VisionImpairmentSimMode = VisionImpairmentSimMode.OFF,
     val voiceTelemetry: VoiceControlTelemetry = VoiceControlTelemetry(),
     val voiceRequestedDrawerOpen: Boolean? = null,
     val voiceSceneCycleCounter: Long = 0L,
@@ -571,6 +582,28 @@ class BlindAssistOrchestrator(
                     spokenReply = null
                 }
             }
+            is VoiceCommandIntent.SwitchClinicalColor -> {
+                val chosen = intent.profile ?: nextClinicalColorProfile()
+                setClinicalColorProfile(chosen)
+                spokenReply = chosen.labelZh
+            }
+            is VoiceCommandIntent.SwitchLowVisionSubType -> {
+                setLowVisionSubType(intent.subType)
+                spokenReply = intent.subType.shortTagZh
+            }
+            is VoiceCommandIntent.SetBiopticFilter -> {
+                setBiopticFilterMode(intent.mode)
+            }
+            is VoiceCommandIntent.SetBiopticZoom -> {
+                setBiopticZoomFactor(intent.zoomFactor)
+            }
+            is VoiceCommandIntent.SearchSemanticTarget -> {
+                setTargetSearchCategory(intent.category)
+                spokenReply = describeTargetSearchReply(intent.category)
+            }
+            is VoiceCommandIntent.SetImpairmentSim -> {
+                setVisionImpairmentSim(intent.simMode)
+            }
             VoiceCommandIntent.AnnounceRoadBrief -> {
                 speakImmediateSceneBrief()
                 spokenReply = null
@@ -752,6 +785,103 @@ class BlindAssistOrchestrator(
         updateEnhancementConfig { it.copy(preset = next) }
     }
 
+    private fun nextClinicalColorProfile(): ClinicalColorProfile {
+        val all = ClinicalColorProfile.entries
+        val cur = _uiState.value.enhancementConfig.clinicalProfile
+        return all[(all.indexOf(cur) + 1) % all.size]
+    }
+
+    fun setClinicalColorProfile(profile: ClinicalColorProfile) {
+        updateEnhancementConfig { it.copy(clinicalProfile = profile) }
+    }
+
+    fun cycleClinicalColorProfile() {
+        setClinicalColorProfile(nextClinicalColorProfile())
+    }
+
+    fun setLowVisionSubType(subType: LowVisionSubType) {
+        updateEnhancementConfig {
+            it.copy(
+                lowVisionSubType = subType,
+                // Tunnel vision disables magnification so peripheral field is minified instead of cropped
+                enableMagnifierViewport = if (subType == LowVisionSubType.TUNNEL_VISION_MINIFY) false else it.enableMagnifierViewport,
+            )
+        }
+    }
+
+    fun cycleLowVisionSubType() {
+        val all = LowVisionSubType.entries
+        val cur = _uiState.value.enhancementConfig.lowVisionSubType
+        setLowVisionSubType(all[(all.indexOf(cur) + 1) % all.size])
+    }
+
+    fun setBiopticFilterMode(mode: BiopticFilterMode) {
+        updateEnhancementConfig { it.copy(biopticFilterMode = mode, enableMagnifierViewport = true) }
+    }
+
+    fun cycleBiopticFilterMode() {
+        val all = BiopticFilterMode.entries
+        val cur = _uiState.value.enhancementConfig.biopticFilterMode
+        setBiopticFilterMode(all[(all.indexOf(cur) + 1) % all.size])
+    }
+
+    fun setBiopticZoomFactor(zoomFactor: Int) {
+        val clamped = zoomFactor.coerceIn(2, 6)
+        updateEnhancementConfig { it.copy(biopticZoomFactor = clamped, enableMagnifierViewport = true) }
+    }
+
+    fun cycleBiopticZoomFactor() {
+        val cur = _uiState.value.enhancementConfig.biopticZoomFactor
+        val next = when {
+            cur < 3 -> 4
+            cur < 5 -> 6
+            else -> 2
+        }
+        setBiopticZoomFactor(next)
+    }
+
+    fun setTargetSearchCategory(category: TargetSearchCategory?) {
+        _uiState.update { it.copy(targetSearchCategory = category) }
+    }
+
+    fun cycleTargetSearchCategory() {
+        val sequence: List<TargetSearchCategory?> = listOf(null) + TargetSearchCategory.entries
+        val cur = _uiState.value.targetSearchCategory
+        val idx = sequence.indexOf(cur).coerceAtLeast(0)
+        val next = sequence[(idx + 1) % sequence.size]
+        setTargetSearchCategory(next)
+    }
+
+    fun setVisionImpairmentSim(simMode: VisionImpairmentSimMode) {
+        _uiState.update { it.copy(visionImpairmentSim = simMode) }
+    }
+
+    fun cycleVisionImpairmentSim() {
+        val all = VisionImpairmentSimMode.entries
+        val cur = _uiState.value.visionImpairmentSim
+        setVisionImpairmentSim(all[(all.indexOf(cur) + 1) % all.size])
+    }
+
+    private fun describeTargetSearchReply(category: TargetSearchCategory?): String {
+        if (category == null) return "已恢复全场景"
+        val cur = _uiState.value
+        val matchedSign = cur.salient2DDetections.firstOrNull { category.matchesSign(it.category) }
+        if (matchedSign != null) {
+            val d = matchedSign.estimatedDistanceM?.let { formatTerseDistanceZh(it) } ?: "前方"
+            return "已找到${matchedSign.category.displayNameZh}，$d"
+        }
+        val matchedHz = cur.hazards.firstOrNull { category.matchesHazard(it.semantic, it.label) }
+        if (matchedHz != null) {
+            val dir = SpatialMath.describeDirectionZh(matchedHz.azimuthDeg)
+            return "已锁定${category.labelZh}，$dir${formatTerseDistanceZh(matchedHz.distanceM)}"
+        }
+        if (category.matchesElevationMarker() && cur.elevationMarkers.isNotEmpty()) {
+            val em = cur.elevationMarkers.first()
+            return "前方${formatTerseDistanceZh(em.distanceM)}${em.labelZh}"
+        }
+        return "寻${category.labelZh}，请缓转扫描"
+    }
+
     fun setVoiceMuted(muted: Boolean) {
         _uiState.update { it.copy(voiceMuted = muted) }
         if (muted) silenceAudio()
@@ -920,8 +1050,8 @@ class BlindAssistOrchestrator(
             feedbackArbiter.reset()
             _uiState.update {
                 it.copy(
-                    magnifierFrame = null, lightPerceptionGrid = null, lastRecognition = null,
-                    latestCameraFrame = null, salient2DDetections = emptyList(),
+                    magnifierFrame = null, biopticFrame = null, lightPerceptionGrid = null, lastRecognition = null,
+                    latestCameraFrame = null, salient2DDetections = emptyList(), depthEdgeSegments = emptyList(),
                     rangefinder = RangefinderReading(enabled = rangefinderEnabled),
                 )
             }
@@ -1006,6 +1136,17 @@ class BlindAssistOrchestrator(
                 detections = activeSigns,
             )
         }
+        val depthEdges = if (frame.health == TrackingHealth.LOST || !config.enableDepthStepEdges) {
+            emptyList()
+        } else {
+            DepthSpaceProjector.extractDepthDiscontinuitySegments(
+                depthFrame = frame.depthFrame,
+                headPose = frame.headPose,
+                maxRangeM = config.maxRangeM,
+            )
+        }
+        val horizSpeedMps = frame.velocityHint?.let { SpatialMath.length(Vec3(it.x, 0f, it.z)) } ?: 0f
+        val vorSuppressed = horizSpeedMps > 0.55f
         val showViewport = config.enabled && config.enableMagnifierViewport && image != null
         if (!showViewport) resetViewport()
         _uiState.update {
@@ -1022,11 +1163,18 @@ class BlindAssistOrchestrator(
                 pointingSource = frame.pointingSource,
                 hapticTelemetry = telemetry,
                 magnifierFrame = if (showViewport) it.magnifierFrame else null,
+                biopticFrame = if (showViewport && !vorSuppressed && config.lowVisionSubType != LowVisionSubType.TUNNEL_VISION_MINIFY) {
+                    it.biopticFrame
+                } else {
+                    null
+                },
+                vorMotionSuppressed = vorSuppressed,
                 lightPerceptionGrid = lightGrid,
                 hasFreshEnvironmentFrame = hasFreshEnv,
                 rangefinder = rangeReading,
                 walkableOverlay = walkwayOverlay,
                 elevationMarkers = elevationList,
+                depthEdgeSegments = depthEdges,
             )
         }
 
@@ -1172,10 +1320,30 @@ class BlindAssistOrchestrator(
             ContrastPreset.MONOCHROME_WHITE -> RgbaColor(1f, 1f, 1f)
         }
         viewportJob = scope.launch {
-            val result = withContext(imageDispatcher) {
-                VisualFrameProcessor.renderEdgeEnhancedMagnifier(image, target?.roi, color, config.edgeThreshold)
+            val focusRoi = target?.roi ?: Roi(0.36f, 0.34f, 0.64f, 0.62f)
+            val (edgeResult, biopticResult) = withContext(imageDispatcher) {
+                val edge = VisualFrameProcessor.renderEdgeEnhancedMagnifier(image, target?.roi, color, config.edgeThreshold)
+                val bioptic = if (config.lowVisionSubType != LowVisionSubType.TUNNEL_VISION_MINIFY) {
+                    VisualFrameProcessor.renderBiopticMagnifier(
+                        sourceFrame = image,
+                        focusRoi = focusRoi,
+                        zoomFactor = config.biopticZoomFactor,
+                        filterMode = config.biopticFilterMode,
+                        profile = config.clinicalProfile,
+                    )
+                } else {
+                    null
+                }
+                edge to bioptic
             }
-            if (isActive) _uiState.update { it.copy(magnifierFrame = result) }
+            if (isActive) {
+                _uiState.update {
+                    it.copy(
+                        magnifierFrame = edgeResult,
+                        biopticFrame = if (it.vorMotionSuppressed) null else biopticResult,
+                    )
+                }
+            }
         }
     }
 

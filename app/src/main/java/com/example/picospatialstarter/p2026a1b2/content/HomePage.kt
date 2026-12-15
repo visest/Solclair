@@ -6,8 +6,11 @@ import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.os.SystemClock
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -64,11 +68,14 @@ import com.blindassist.adapter.pico.PeripheralLedArrayTelemetryAdapter
 import com.blindassist.adapter.pico.PicoEnhancementRenderer
 import com.blindassist.adapter.pico.PicoSensingAdapter
 import com.blindassist.contracts.AssistUserTier
+import com.blindassist.contracts.BiopticFilterMode
+import com.blindassist.contracts.ClinicalColorProfile
 import com.blindassist.contracts.ControllerMode
 import com.blindassist.contracts.DisplayViewerMode
 import com.blindassist.contracts.FeedbackEvent
 import com.blindassist.contracts.HapticTarget
 import com.blindassist.contracts.LightPerceptionGrid
+import com.blindassist.contracts.LowVisionSubType
 import com.blindassist.contracts.NavigationConnectionState
 import com.blindassist.contracts.Pose
 import com.blindassist.contracts.PrivacyPolicy
@@ -77,6 +84,7 @@ import com.blindassist.contracts.RecognitionMode
 import com.blindassist.contracts.RiskLevel
 import com.blindassist.contracts.TrackingHealth
 import com.blindassist.contracts.Vec3
+import com.blindassist.contracts.VisionImpairmentSimMode
 import com.blindassist.contracts.VisualSignCategory
 import com.blindassist.contracts.VoiceListeningState
 import com.blindassist.contracts.VoiceTriggerSource
@@ -124,22 +132,21 @@ private enum class TesterDrawerTab(val labelZh: String) {
 }
 
 /**
- * Full Space Mixed-Reality Stage entry for Solclair (`com.visest.solclair`).
+ * Full Space Mixed-Reality Stage entry for 见晴 Solclair (`com.visest.solclair`).
  *
- * Implements Approved Scheme 1 (`水滴灵动液态玻璃 · Optical Water-Droplet Liquid Glass`):
- * 1. **Real Backdrop-Refracted Optical Liquid Glass**: Downscaled Gaussian-blurred live camera refraction
- *    with clear crystal frost, curved water-droplet top meniscus, and sliding warm-champagne active droplets.
- * 2. **4-Mode Assist Architecture**:
- *    - `健全视界` (`SIGHTED`): Clean L-corner bracket selection frames, zero center circle, walkable safe
- *      corridor carpet, amber curb elevation warnings, and live rangefinder telemetry in the top capsule.
- *    - `弱视泡沫` (`LOW_VISION`): 74% darkened surroundings + strictly regular rounded-rectangle geometric
- *      blocks filled inside with high-luminance volumetric cloud-mist & foam texture.
- *    - `重度压黑` (`SEVERE_DARK`): 88% dark-isolation dome + regular luminous foam blocks + optional 3 Hz
- *      photosensitive-safe peripheral light-perception wings.
- *    - `全盲听触` (`TOTALLY_BLIND`): 4-tier 440–1046 Hz 3D HRTF spatial sonar + dual-controller directional
- *      haptic pulses + ultra-terse telegraph TTS.
- * 3. **Immediate Hands-Free Full-App Voice Control**: Always-on `"澄明"` wake word upon app entry + PICO
- *    Controller `X / Y / A / B` Push-To-Talk button + UI voice droplet.
+ * Implements:
+ * 1. **Default Low-Vision Mode (`弱视泡沫`, Visibility-First System UI + True 3D Volumetric Cloud-Foam Cuboids)**:
+ *    74% anti-glare darkened backdrop, 3-plane shaded 3D cotton-foam cuboids, world-anchored 3D depth-step
+ *    edges, 5 clinical CVD-safe high-contrast profiles, 3 low-vision subtype adaptations (Contrast/Cataract,
+ *    AMD PRL eccentric shift, Glaucoma/RP 0.42x wide-angle minification keyhole), floating Bioptic 2x/4x/6x
+ *    binarized reader with VOR walking vertigo suppression, and semantic target-only denoising.
+ * 2. **1:1 Restored Sighted Mode (`健全视界`, Apple Optical Liquid Glass + True 3D Stereoscopic Bounding Cuboids)**:
+ *    Single ultra-clear backdrop-refracted top inline capsule (`见晴 Solclair | 测距 ... | ● 红灯 ...`),
+ *    single bottom frosted dock with borderless tabs + warm-champagne active water droplet + circular vector-icon
+ *    droplets, 8-vertex 3D stereoscopic corner-bracket cuboids with 3D ground footprints, full-perspective
+ *    emerald safe corridor, 3D diagonal-chevron curb ramp, and developer clinical impairment simulation.
+ * 3. **Immediate Hands-Free Full-App Voice Control**: Always-on `"见晴"` wake word (`"你好见晴" / "见晴" / "小晴" / "Solclair"`)
+ *    + PICO Controller `X / Y / A / B` Push-To-Talk button + UI voice droplet.
  */
 @Composable
 fun HomePage() {
@@ -160,7 +167,7 @@ fun HomePage() {
     val initialVideoScene = when (launchPreset) {
         "video_signal" -> RenderedVideoScene.SCENE1_CROSSWALK_SIGNAL
         "video_workzone" -> RenderedVideoScene.SCENE2_WORKZONE_NO_ENTRY
-        "video_signs_ocr", "low_vision" -> RenderedVideoScene.SCENE3_INDOOR_SIGNS
+        "video_signs_ocr", "low_vision", "detail_4_clinical_bioptic" -> RenderedVideoScene.SCENE3_INDOOR_SIGNS
         "video_2d_objects", "detail_3_lowvision_ocr" -> RenderedVideoScene.SCENE4_REAL_2D_OBJECTS
         "video_distractors" -> RenderedVideoScene.SCENE5_DYNAMIC_DISTRACTORS
         "video_crowd", "video_crowd_dark" -> RenderedVideoScene.SCENE6_DYNAMIC_CROWD
@@ -174,14 +181,22 @@ fun HomePage() {
         -> RenderedVideoScene.SCENE8_BLENDER_CROWD
         else -> RenderedVideoScene.SCENE7_BLENDER_STREET
     }
+    // Default startup mode is AssistUserTier.LOW_VISION ("弱视泡沫") per clinical & user priority!
     val initialUserTier = when (launchPreset) {
+        "sighted_default",
+        "detail_1_sighted_street",
+        "detail_2_crowd",
+        "detail_2_sighted_crowd",
+        "tester_amap",
+        "tester_drawer_open",
+        "detail_4_range_amap",
+        "rangefinder_span",
+        -> AssistUserTier.SIGHTED
         "dark_isolation", "video_crowd_dark", "blender_crowd_dark", "ultra_light_wings" ->
             AssistUserTier.SEVERE_DARK
-        "low_vision", "low_vision_minimal", "detail_3_lowvision_ocr", "detail_3_lowvision_foam" ->
-            AssistUserTier.LOW_VISION
         "blind_mode", "detail_5_blind_sonar", "detail_5_voice_sonar" ->
             AssistUserTier.TOTALLY_BLIND
-        else -> AssistUserTier.SIGHTED
+        else -> AssistUserTier.LOW_VISION
     }
 
     var sourceMode by remember { mutableStateOf(initialSourceMode) }
@@ -191,8 +206,12 @@ fun HomePage() {
             launchPreset == "video_signs_ocr" ||
                 launchPreset == "video_2d_objects" ||
                 launchPreset == "low_vision" ||
-                launchPreset == "detail_3_lowvision_ocr",
+                launchPreset == "detail_3_lowvision_ocr" ||
+                launchPreset == "detail_4_clinical_bioptic",
         )
+    }
+    var biopticLensOpen by remember {
+        mutableStateOf(launchPreset == "detail_4_clinical_bioptic")
     }
 
     var drawerExpanded by remember {
@@ -297,6 +316,7 @@ fun HomePage() {
                     enableLightPerceptionBlocks = launchPreset == "ocr_led" ||
                         launchPreset == "dark_isolation" ||
                         launchPreset == "ultra_light_wings",
+                    biopticZoomFactor = if (launchPreset == "detail_4_clinical_bioptic") 4 else cfg.biopticZoomFactor,
                 )
             }
         }
@@ -337,16 +357,30 @@ fun HomePage() {
         }
     }
 
-    // Optional launch voice command execution (also powers detail_5_voice_sonar preset)
+    // Optional launch voice command execution (also powers detail_5_voice_sonar & detail_4_range_amap presets)
     LaunchedEffect(initialVoiceCommand, launchPreset) {
         val voiceToRun = when {
             initialVoiceCommand.isNotBlank() -> initialVoiceCommand
-            launchPreset == "detail_5_voice_sonar" -> "澄明播报前方路况"
+            launchPreset == "detail_5_voice_sonar" -> "见晴播报前方路况"
+            launchPreset == "detail_4_range_amap" -> "见晴导航去中关村地铁站"
             else -> ""
         }
         if (voiceToRun.isNotEmpty()) {
             delay(550L)
             orchestrator.submitVoiceTranscript(voiceToRun, VoiceTriggerSource.WAKE_WORD)
+        }
+    }
+
+    // Open Bioptic floating lens automatically if user changed zoom or filter via voice command
+    var observedBiopticZoom by remember { mutableStateOf(uiState.enhancementConfig.biopticZoomFactor) }
+    var observedBiopticFilter by remember { mutableStateOf(uiState.enhancementConfig.biopticFilterMode) }
+    LaunchedEffect(uiState.enhancementConfig.biopticZoomFactor, uiState.enhancementConfig.biopticFilterMode) {
+        val z = uiState.enhancementConfig.biopticZoomFactor
+        val f = uiState.enhancementConfig.biopticFilterMode
+        if (z != observedBiopticZoom || f != observedBiopticFilter) {
+            observedBiopticZoom = z
+            observedBiopticFilter = f
+            biopticLensOpen = true
         }
     }
 
@@ -424,18 +458,18 @@ fun HomePage() {
     LaunchedEffect(Unit) {
         var step = 0
         while (true) {
-            delay(180L)
+            delay(167L) // Safe 3.0 Hz half-period (strictly inside 2–4 Hz photosensitive-safe clinical band)
             step = (step + 1) % 36
             cloudBreathRad = (step / 36f) * (2f * PI.toFloat())
-            if (uiState.enhancementConfig.enableLightPerceptionBlocks) {
-                slowPulseBrightPhase = !slowPulseBrightPhase
-            } else {
-                slowPulseBrightPhase = true
-            }
+            val needsSafe3HzPulse = uiState.userTier == AssistUserTier.LOW_VISION ||
+                uiState.userTier == AssistUserTier.SEVERE_DARK ||
+                uiState.enhancementConfig.enableLightPerceptionBlocks
+            slowPulseBrightPhase = if (needsSafe3HzPulse) !slowPulseBrightPhase else true
         }
     }
 
     LaunchedEffect(sourceMode) {
+        renderer.setVideoBackdropProjectionActive(sourceMode != PicoInputSourceMode.PICO_HARDWARE)
         when (sourceMode) {
             PicoInputSourceMode.PICO_HARDWARE -> {
                 requestSpatialPermissionsIfNeeded(context)
@@ -509,6 +543,12 @@ fun HomePage() {
         }
     }
 
+    val biopticBitmap: ImageBitmap? = remember(uiState.biopticFrame) {
+        uiState.biopticFrame?.let { frame ->
+            ImageFrameBitmapConverter.toBitmap(frame).asImageBitmap()
+        }
+    }
+
     val srcFrameAspect = remember(uiState.latestCameraFrame?.width, uiState.latestCameraFrame?.height) {
         val f = uiState.latestCameraFrame
         if (f != null && f.height > 0) f.width.toFloat() / f.height.toFloat() else 4f / 3f
@@ -537,7 +577,11 @@ fun HomePage() {
         latchedCalloutState = uiState
     }
     val nowElapsedMs = SystemClock.elapsedRealtime()
+    val showBiopticWindow = isFoamDarkTier &&
+        uiState.enhancementConfig.lowVisionSubType != LowVisionSubType.TUNNEL_VISION_MINIFY &&
+        (biopticLensOpen || uiState.pointingTarget != null)
     val showSemanticCallout = !showPeripheralLightWings &&
+        !showBiopticWindow &&
         uiState.trackingHealth != TrackingHealth.LOST &&
         (rawPointingCallout || (latchedCalloutState != null && nowElapsedMs < calloutHoldUntilMs))
     val effectiveCalloutState = if (rawPointingCallout) uiState else (latchedCalloutState ?: uiState)
@@ -549,15 +593,27 @@ fun HomePage() {
                 val density = LocalDensity.current
                 val rootWpx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
                 val rootHpx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+                val clinicalProfile = uiState.enhancementConfig.clinicalProfile
+                val subType = uiState.enhancementConfig.lowVisionSubType
 
-                // Low-Vision darkens surroundings by 74% so luminous cloud-foam blocks pop immediately;
-                // Severe Dark darkens by 90% (preserving 88%+ dark isolation).
+                // Low-Vision darkens surroundings by 74% so 3D luminous cloud-foam cuboids pop immediately;
+                // Severe Dark darkens by 90%; Semantic Target Search also dims non-targets by 78%.
                 val dimOverlayAlpha = when {
                     uiState.userTier == AssistUserTier.SEVERE_DARK ||
                         uiState.viewerMode == DisplayViewerMode.SEVERE_DARK_ISOLATION ->
                         uiState.enhancementConfig.backgroundDimAlpha.coerceIn(0.86f, 0.92f)
-                    uiState.userTier == AssistUserTier.LOW_VISION -> 0.74f
+                    uiState.userTier == AssistUserTier.LOW_VISION ->
+                        if (clinicalProfile.isLightBackdrop) 0.84f else 0.74f
+                    uiState.targetSearchCategory != null -> 0.78f
                     else -> 0f
+                }
+                val backdropVeilColor = when {
+                    isFoamDarkTier && clinicalProfile == ClinicalColorProfile.BLACK_ON_WHITE ->
+                        Color(0xFFF3F5F8).copy(alpha = dimOverlayAlpha)
+                    isFoamDarkTier && clinicalProfile == ClinicalColorProfile.YELLOW_ON_NAVY ->
+                        Color(0xFF040E24).copy(alpha = dimOverlayAlpha)
+                    else ->
+                        Color(0xFF060A13).copy(alpha = dimOverlayAlpha)
                 }
 
                 val backdropState = remember(
@@ -588,57 +644,102 @@ fun HomePage() {
                             )
                         }
 
-                        // 2. Non-essential background darkening in Low-Vision Foam & Severe Dark modes
+                        // 2. Non-essential background darkening / clinical backdrop isolation
                         if (dimOverlayAlpha > 0.01f) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(Color(0xFF060A13).copy(alpha = dimOverlayAlpha)),
+                                    .background(backdropVeilColor),
                             )
                         }
 
-                        // 3. Spatial Overlay: Safe Walkable Corridor + Curb Elevation Strips + Brackets / Foam Blocks
+                        // 3. Spatial Overlay: Safe Walkable Corridor + Curb Chevron Ramp + True 3D Cuboids + Depth Edges
                         if (uiState.trackingHealth != TrackingHealth.LOST) {
                             SolclairSpatialSceneOverlay(
                                 userTier = uiState.userTier,
+                                clinicalProfile = clinicalProfile,
+                                lowVisionSubType = subType,
+                                targetSearchCategory = uiState.targetSearchCategory,
                                 hazards = uiState.hazards,
                                 detections = uiState.salient2DDetections,
                                 pointingTarget = uiState.pointingTarget,
                                 walkableOverlay = uiState.walkableOverlay,
                                 elevationMarkers = uiState.elevationMarkers,
+                                depthEdgeSegments = uiState.depthEdgeSegments,
                                 rangefinder = uiState.rangefinder,
+                                rawCameraBitmap = rawCameraBitmap,
+                                slowPulseBrightPhase = slowPulseBrightPhase,
                                 sourceFrameAspect = srcFrameAspect,
                                 breathPhaseRad = cloudBreathRad,
                             )
                         }
 
-                        // 4. Scheme 1 Top Dynamic Optical Liquid Glass Capsule
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = 60.dp, start = 76.dp, end = 76.dp),
-                        ) {
-                            Scheme1TopDynamicCapsule(
+                        // 3B. Sighted-Developer Clinical Vision-Impairment Simulation Layer (OFF by default)
+                        if (uiState.visionImpairmentSim != VisionImpairmentSimMode.OFF) {
+                            ClinicalImpairmentSimulationOverlay(simMode = uiState.visionImpairmentSim)
+                        }
+
+                        // 4. Floating Bioptic 2x/4x/6x Adaptive Binarized Reader Window (shifted to PRL in AMD mode)
+                        if (showBiopticWindow) {
+                            val prlOffsetX = if (subType == LowVisionSubType.CENTRAL_SCOTOMA_AMD) 195.dp else 0.dp
+                            BiopticTelescopeFloatingWindow(
+                                biopticBitmap = biopticBitmap,
+                                zoomFactor = uiState.enhancementConfig.biopticZoomFactor,
+                                vorMotionSuppressed = uiState.vorMotionSuppressed,
+                                clinicalProfile = clinicalProfile,
+                                lowVisionSubType = subType,
+                                summaryText = uiState.lastRecognition?.takeIf { !it.isError }?.summaryText
+                                    ?: uiState.salient2DDetections.firstOrNull()?.category?.displayNameZh,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 84.dp)
+                                    .offset(x = prlOffsetX),
+                            )
+                        }
+
+                        // 5. Mode-Dedicated Top Header: 1:1 Optical Liquid Glass (Sighted) vs Visibility-First High-Contrast (Low-Vision/Blind)
+                        if (uiState.userTier == AssistUserTier.SIGHTED) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 34.dp, start = 92.dp, end = 92.dp),
+                            ) {
+                                SightedRestoredTopCapsule(
+                                    state = uiState,
+                                    activeVideoScene = activeVideoScene,
+                                    sourceMode = sourceMode,
+                                    onVoiceClick = {
+                                        if (!hasMicrophonePermission(context)) {
+                                            requestMicrophonePermissionIfNeeded(context)
+                                        }
+                                        orchestrator.triggerVoicePushToTalk(VoiceTriggerSource.SCREEN_PTT)
+                                    },
+                                )
+                            }
+                        } else {
+                            VisibilityFirstTopBar(
                                 state = uiState,
-                                activeVideoScene = activeVideoScene,
-                                sourceMode = sourceMode,
-                                onVoicePillClick = {
+                                onVoiceClick = {
                                     if (!hasMicrophonePermission(context)) {
                                         requestMicrophonePermissionIfNeeded(context)
                                     }
                                     orchestrator.triggerVoicePushToTalk(VoiceTriggerSource.SCREEN_PTT)
                                 },
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .padding(top = 34.dp, start = 148.dp, end = 148.dp),
                             )
                         }
 
-                        // 5. Compact Left Optical Liquid Glass OCR / Sobel Magnifier Callout (only when pointing)
+                        // 6. Compact Left Optical Liquid Glass OCR / Sobel Magnifier Callout (when pointing in Sighted/Blind)
                         if (showSemanticCallout) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.CenterStart)
-                                    .padding(start = 20.dp, bottom = 36.dp)
-                                    .width(388.dp)
-                                    .height(142.dp),
+                                    .padding(start = 146.dp, bottom = 36.dp)
+                                    .width(364.dp)
+                                    .height(140.dp),
                             ) {
                                 LiquidGlassSemanticCalloutCard(
                                     state = effectiveCalloutState,
@@ -648,13 +749,13 @@ fun HomePage() {
                             }
                         }
 
-                        // 6. Collapsible Right Optical Liquid Glass Inspector Drawer (folded by default)
+                        // 7. Collapsible Right Optical Liquid Glass Inspector Drawer (folded by default, Sighted/Blind only)
                         if (showTesterDrawer) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.CenterEnd)
-                                    .padding(end = 96.dp, top = 112.dp, bottom = 104.dp)
-                                    .width(336.dp)
+                                    .padding(end = 146.dp, top = 92.dp, bottom = 96.dp)
+                                    .width(316.dp)
                                     .fillMaxHeight(),
                             ) {
                                 LiquidGlassInspectorDrawer(
@@ -691,7 +792,7 @@ fun HomePage() {
                                     onCycleAcousticProfile = { orchestrator.cycleAcousticProfile() },
                                     onToggleMute = { orchestrator.setVoiceMuted(!uiState.voiceMuted) },
                                     onToggleLightBlocks = { orchestrator.toggleLightPerceptionMode() },
-                                    onCycleContrast = { orchestrator.cycleContrastPreset() },
+                                    onCycleContrast = { orchestrator.cycleClinicalColorProfile() },
                                     onToggleRecognitionMode = {
                                         val next = if (uiState.recognitionMode == RecognitionMode.OFFLINE_ONLY) {
                                             RecognitionMode.HYBRID_CLOUD
@@ -725,64 +826,105 @@ fun HomePage() {
                             }
                         }
 
-                        // 7. Scheme 1 Floating Water-Droplet Bottom Pill Dock
+                        // 8. Mode-Dedicated Bottom Dock: 1:1 Optical Liquid Glass (Sighted) vs Visibility-First High-Contrast (Low-Vision/Blind)
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
-                                .padding(bottom = 48.dp, start = 68.dp, end = 68.dp),
+                                .padding(bottom = 32.dp, start = 88.dp, end = 88.dp),
                         ) {
-                            Scheme1WaterDropletDock(
-                                state = uiState,
-                                drawerExpanded = showTesterDrawer,
-                                videoAutoPoint = videoAutoPoint,
-                                onSelectTier = { tier ->
-                                    orchestrator.setUserTier(tier)
-                                    if (tier == AssistUserTier.LOW_VISION || tier == AssistUserTier.SEVERE_DARK) {
-                                        drawerExpanded = false
-                                    }
-                                },
-                                onTriggerVoicePtt = {
-                                    if (!hasMicrophonePermission(context)) {
-                                        requestMicrophonePermissionIfNeeded(context)
-                                    }
-                                    orchestrator.triggerVoicePushToTalk(VoiceTriggerSource.SCREEN_PTT)
-                                },
-                                onToggleRangefinder = { orchestrator.toggleRangefinder() },
-                                onMarkRangeWidth = { orchestrator.markRangefinderWidthPoint() },
-                                onCycleSceneQuick = {
-                                    if (sourceMode != PicoInputSourceMode.VIDEO_3D_SCENE) {
-                                        sourceMode = PicoInputSourceMode.VIDEO_3D_SCENE
-                                    } else {
-                                        activeVideoScene = videoSceneInput.cycleScene()
-                                    }
-                                },
-                                onTogglePointingOcr = {
-                                    if (sourceMode == PicoInputSourceMode.VIDEO_3D_SCENE) {
-                                        videoAutoPoint = !videoAutoPoint
-                                        videoSceneInput.setAutoPointAtSign(videoAutoPoint)
-                                    } else {
-                                        val next = if (simPointingMode == SimulatedPointingMode.OFF) {
-                                            SimulatedPointingMode.POINT_TEXT_OCR
-                                        } else {
-                                            SimulatedPointingMode.OFF
+                            if (uiState.userTier == AssistUserTier.SIGHTED) {
+                                SightedRestoredBottomDock(
+                                    state = uiState,
+                                    drawerExpanded = showTesterDrawer,
+                                    onSelectTier = { tier ->
+                                        orchestrator.setUserTier(tier)
+                                        if (tier == AssistUserTier.LOW_VISION || tier == AssistUserTier.SEVERE_DARK) {
+                                            drawerExpanded = false
                                         }
-                                        simPointingMode = next
-                                        simulatedInput.setPointingMode(next)
-                                    }
-                                },
-                                onToggleLightWings = { orchestrator.toggleLightPerceptionMode() },
-                                onSpeakBlindBrief = { orchestrator.speakImmediateSceneBrief() },
-                                onToggleAmapQuick = {
-                                    navGateway.toggleSimulatedWalkingRoute()
-                                    if (uiState.userTier == AssistUserTier.SIGHTED && !drawerExpanded) {
-                                        activeTab = TesterDrawerTab.AMAP
-                                    }
-                                    if (uiState.userTier == AssistUserTier.TOTALLY_BLIND) {
+                                    },
+                                    onRangeAction = {
+                                        if (!uiState.rangefinder.enabled) {
+                                            orchestrator.setRangefinderEnabled(true)
+                                        } else if (uiState.rangefinder.hitPointWorld != null && uiState.rangefinder.measuredSpanM == null) {
+                                            orchestrator.markRangefinderWidthPoint()
+                                        } else {
+                                            orchestrator.toggleRangefinder()
+                                        }
+                                    },
+                                    onToggleAmapQuick = {
+                                        navGateway.toggleSimulatedWalkingRoute()
+                                        if (!drawerExpanded) {
+                                            activeTab = TesterDrawerTab.AMAP
+                                        }
+                                    },
+                                    onTriggerVoicePtt = {
+                                        if (!hasMicrophonePermission(context)) {
+                                            requestMicrophonePermissionIfNeeded(context)
+                                        }
+                                        orchestrator.triggerVoicePushToTalk(VoiceTriggerSource.SCREEN_PTT)
+                                    },
+                                    onCycleImpairmentSim = { orchestrator.cycleVisionImpairmentSim() },
+                                    onToggleDrawer = { drawerExpanded = !drawerExpanded },
+                                )
+                            } else {
+                                VisibilityFirstBottomDock(
+                                    state = uiState,
+                                    biopticOpen = showBiopticWindow,
+                                    videoAutoPoint = videoAutoPoint,
+                                    onSelectTier = { tier ->
+                                        orchestrator.setUserTier(tier)
+                                        if (tier == AssistUserTier.SIGHTED) {
+                                            biopticLensOpen = false
+                                        }
+                                    },
+                                    onToggleOrCycleBioptic = {
+                                        if (!biopticLensOpen) {
+                                            biopticLensOpen = true
+                                            videoAutoPoint = true
+                                            videoSceneInput.setAutoPointAtSign(true)
+                                        } else {
+                                            val curZ = uiState.enhancementConfig.biopticZoomFactor
+                                            if (curZ < 6) {
+                                                orchestrator.cycleBiopticZoomFactor()
+                                            } else {
+                                                orchestrator.setBiopticZoomFactor(2)
+                                                biopticLensOpen = false
+                                                videoAutoPoint = false
+                                                videoSceneInput.setAutoPointAtSign(false)
+                                            }
+                                        }
+                                    },
+                                    onCycleClinicalColor = { orchestrator.cycleClinicalColorProfile() },
+                                    onCycleSubType = { orchestrator.cycleLowVisionSubType() },
+                                    onCycleTargetSearch = { orchestrator.cycleTargetSearchCategory() },
+                                    onToggleLightWings = { orchestrator.toggleLightPerceptionMode() },
+                                    onSpeakBrief = { orchestrator.speakImmediateSceneBrief() },
+                                    onTogglePointingOcr = {
+                                        if (sourceMode == PicoInputSourceMode.VIDEO_3D_SCENE) {
+                                            videoAutoPoint = !videoAutoPoint
+                                            videoSceneInput.setAutoPointAtSign(videoAutoPoint)
+                                        } else {
+                                            val next = if (simPointingMode == SimulatedPointingMode.OFF) {
+                                                SimulatedPointingMode.POINT_TEXT_OCR
+                                            } else {
+                                                SimulatedPointingMode.OFF
+                                            }
+                                            simPointingMode = next
+                                            simulatedInput.setPointingMode(next)
+                                        }
+                                    },
+                                    onToggleAmapQuick = {
+                                        navGateway.toggleSimulatedWalkingRoute()
                                         orchestrator.speakImmediateSceneBrief(prefix = "步行导航")
-                                    }
-                                },
-                                onToggleDrawer = { drawerExpanded = !drawerExpanded },
-                            )
+                                    },
+                                    onTriggerVoicePtt = {
+                                        if (!hasMicrophonePermission(context)) {
+                                            requestMicrophonePermissionIfNeeded(context)
+                                        }
+                                        orchestrator.triggerVoicePushToTalk(VoiceTriggerSource.SCREEN_PTT)
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -884,405 +1026,667 @@ fun HomePage() {
 }
 
 /**
- * Scheme 1 Top Dynamic Optical Liquid Glass Capsule (`顶部灵动水滴胶囊`):
- * Compact, airy, centered capsule leaving peripheral upper FOV unobstructed while presenting
- * live rangefinder/sonar telemetry and live hands-free voice control status.
+ * Sighted Mode (`健全视界`) 1:1 Restored Top Capsule (`solclair_scheme1a_liquid_glass_sighted_v3`):
+ * ONE ultra-clear frosted glass capsule with plain inline typography separated by thin vertical hairlines
+ * (`见晴 Solclair  |  测距 2.84 m · 净空 2.5 m  |  ● 红灯 5.6m`) — ZERO nested bordered sub-pills!
  */
 @Composable
-private fun Scheme1TopDynamicCapsule(
+private fun SightedRestoredTopCapsule(
     state: AssistUiState,
     activeVideoScene: RenderedVideoScene,
     sourceMode: PicoInputSourceMode,
-    onVoicePillClick: () -> Unit,
+    onVoiceClick: () -> Unit,
 ) {
     val typo = PicoTheme.typography
-    val primary = state.primaryHazard
     val topSign = state.salient2DDetections.firstOrNull()
     val nav = state.navigationTelemetry
     val navActive = nav.state == NavigationConnectionState.AMAP_ROUTING ||
         nav.state == NavigationConnectionState.SIMULATED_ROUTING
     val voice = state.voiceTelemetry
-    val voiceActivelyListening = voice.state == VoiceListeningState.PTT_ACTIVE ||
+    val voiceListening = voice.state == VoiceListeningState.PTT_ACTIVE ||
         voice.state == VoiceListeningState.COMMAND_WINDOW
 
+    val rf = state.rangefinder
+    val centerText = buildString {
+        if (rf.enabled && rf.slantDistanceM != null && rf.horizontalClearanceM != null) {
+            val sStr = "${(rf.slantDistanceM!! * 100f).roundToInt() / 100f} m"
+            val cStr = "${(rf.horizontalClearanceM!! * 10f).roundToInt() / 10f} m"
+            append("测距 $sStr · 净空 $cStr")
+            rf.measuredSpanM?.let { sp ->
+                val wStr = "${(sp * 100f).roundToInt() / 100f} m"
+                append(if (rf.isSpanPassable == true) " · 净宽 $wStr" else " · 窄道 $wStr")
+            } ?: if (rf.anchorA != null) {
+                append(" · 已钉A点")
+            } else Unit
+        } else if (sourceMode == PicoInputSourceMode.VIDEO_3D_SCENE) {
+            append(activeVideoScene.titleZh.substringAfter(": ").trim())
+        } else {
+            append(state.sourceName)
+        }
+        if (state.visionImpairmentSim != VisionImpairmentSimMode.OFF) {
+            append(" · 仿真:${state.visionImpairmentSim.labelZh}")
+        }
+        state.targetSearchCategory?.let { cat ->
+            append(" · 寻:${cat.labelZh}")
+        }
+    }
+
+    val (rightDotColor, rightStatusText) = when {
+        voiceListening -> SolclairPalette.coralBadgeDot to "聆听指令中..."
+        !voice.lastActionSummaryZh.isNullOrBlank() && navActive ->
+            SolclairPalette.mintBadgeDot to "${nav.maneuver.arrowSymbol} ${nav.distanceToManeuverM}m ${nav.maneuver.labelZh}"
+        navActive ->
+            SolclairPalette.mintBadgeDot to "${nav.maneuver.arrowSymbol} ${nav.distanceToManeuverM}m ${nav.maneuver.labelZh}"
+        topSign != null -> {
+            val d = topSign.estimatedDistanceM?.let { " ${(it * 10f).roundToInt() / 10f}m" }.orEmpty()
+            val dot = when (topSign.category) {
+                VisualSignCategory.TRAFFIC_LIGHT_RED,
+                VisualSignCategory.SIGN_NO_ENTRY,
+                -> SolclairPalette.coralBadgeDot
+                VisualSignCategory.TRAFFIC_LIGHT_GREEN,
+                VisualSignCategory.SIGN_EMERGENCY_EXIT,
+                -> SolclairPalette.mintBadgeDot
+                else -> SolclairPalette.goldBadgeDot
+            }
+            dot to "${shortSightedSignName(topSign.category)}$d"
+        }
+        !voice.lastActionSummaryZh.isNullOrBlank() ->
+            SolclairPalette.mintBadgeDot to "“见晴” ${voice.lastActionSummaryZh}"
+        state.elevationMarkers.isNotEmpty() ->
+            SolclairPalette.goldBadgeDot to "高差 ${state.elevationMarkers.first().heightDeltaCm}cm"
+        else -> SolclairPalette.mintBadgeDot to "“见晴”语音待命"
+    }
+
+    val interactionSource = remember { MutableInteractionSource() }
     LiquidGlassSurface(
-        modifier = Modifier
-            .widthIn(min = 520.dp, max = 880.dp)
-            .height(44.dp),
-        cornerRadius = 22.dp,
+        cornerRadius = 23.dp,
         tone = LiquidGlassTone.NEUTRAL_FROST,
-        borderWidth = 1.45.dp,
+        borderWidth = 1.35.dp,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Left Brand Droplet Anchor
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(SolclairPalette.goldBadgeDot),
-                )
-                Text(
-                    text = "Solclair",
-                    style = typo.labelLarge.copy(fontWeight = FontWeight.Bold),
-                    color = SolclairPalette.textChampagne,
-                )
-            }
+            Text(
+                text = "见晴 Solclair",
+                style = typo.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = Color.White,
+            )
 
             Box(
                 modifier = Modifier
                     .width(1.dp)
                     .height(16.dp)
-                    .background(Color(0x40FFFFFF)),
+                    .background(Color(0x4DFFFFFF)),
             )
-
-            // Center Telemetry adapted to the active AssistUserTier
-            val centerSummary = when (state.userTier) {
-                AssistUserTier.LOW_VISION,
-                AssistUserTier.SEVERE_DARK,
-                -> {
-                    when {
-                        primary != null -> {
-                            val dir = SpatialMath.describeDirectionZh(primary.azimuthDeg)
-                            val dStr = "${(primary.distanceM * 10f).roundToInt() / 10f}m"
-                            "✦ $dir $dStr ${primary.label ?: primary.semantic.displayNameZh}"
-                        }
-                        topSign != null -> {
-                            val dStr = topSign.estimatedDistanceM?.let { " ${(it * 10f).roundToInt() / 10f}m" }.orEmpty()
-                            "✦ ${topSign.category.displayNameZh}$dStr"
-                        }
-                        state.walkableOverlay.isVisible ->
-                            "✦ 安全步道畅通 ${(state.walkableOverlay.safeClearanceM * 10f).roundToInt() / 10f}m"
-                        else -> "✦ 规则云雾高明度增强中"
-                    }
-                }
-
-                AssistUserTier.TOTALLY_BLIND -> {
-                    val pitchHz = primary?.let {
-                        FeedbackEvent.SpatialBeep.defaultPitchForDistance(it.distanceM, it.risk)
-                    } ?: 440
-                    val lLv = state.hapticTelemetry.leftLevel
-                    val rLv = state.hapticTelemetry.rightLevel
-                    "♪ 声呐 ${pitchHz}Hz · 触觉 L$lLv/R$rLv · “${state.lastAnnouncement}”"
-                }
-
-                AssistUserTier.SIGHTED -> {
-                    val rf = state.rangefinder
-                    if (rf.enabled && rf.slantDistanceM != null && rf.horizontalClearanceM != null) {
-                        val sStr = "${(rf.slantDistanceM!! * 100f).roundToInt() / 100f} m"
-                        val cStr = "${(rf.horizontalClearanceM!! * 10f).roundToInt() / 10f} m"
-                        val spanTag = rf.measuredSpanM?.let { sp ->
-                            val wStr = "${(sp * 100f).roundToInt() / 100f} m"
-                            if (rf.isSpanPassable == true) " · 净宽 $wStr(可通行)" else " · 净宽 $wStr(窄道)"
-                        } ?: if (rf.anchorA != null) " · 已钉A点" else ""
-                        "测距 $sStr · 净空 $cStr$spanTag"
-                    } else if (sourceMode == PicoInputSourceMode.VIDEO_3D_SCENE) {
-                        "空间感知 · ${activeVideoScene.titleZh.substringAfter(": ").trim()}"
-                    } else {
-                        "空间感知 · ${state.sourceName}"
-                    }
-                }
-            }
 
             Text(
-                text = centerSummary,
-                style = typo.labelLarge.copy(fontWeight = FontWeight.Bold),
-                color = SolclairPalette.textPearl,
+                text = centerText,
+                style = typo.labelLarge.copy(fontWeight = FontWeight.Medium),
+                color = Color.White,
             )
 
-            // Contextual Signal or Navigation Turn Micro-Droplet
-            val statusChipText = when {
-                navActive -> "${nav.maneuver.arrowSymbol} ${nav.distanceToManeuverM}m ${nav.maneuver.labelZh}"
-                topSign != null && state.userTier == AssistUserTier.SIGHTED -> {
-                    val d = topSign.estimatedDistanceM?.let { " ${(it * 10f).roundToInt() / 10f}m" }.orEmpty()
-                    "${topSign.category.displayNameZh}$d"
-                }
-                state.elevationMarkers.isNotEmpty() && state.userTier == AssistUserTier.SIGHTED ->
-                    "高差 ${state.elevationMarkers.first().heightDeltaCm}cm"
-                else -> null
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(16.dp)
+                    .background(Color(0x4DFFFFFF)),
+            )
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.clickable(
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
+                    onClick = onVoiceClick,
+                ),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(rightDotColor),
+                )
+                Text(
+                    text = rightStatusText,
+                    style = typo.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White,
+                )
             }
-            if (statusChipText != null) {
-                val isRedAlert = topSign?.category == VisualSignCategory.TRAFFIC_LIGHT_RED ||
-                    topSign?.category == VisualSignCategory.SIGN_NO_ENTRY
-                LiquidGlassSurface(
-                    cornerRadius = 14.dp,
-                    tone = when {
-                        navActive -> LiquidGlassTone.SKY_MINT_ACTIVE
-                        isRedAlert -> LiquidGlassTone.CORAL_ALERT
-                        else -> LiquidGlassTone.DAWN_GOLD_ACTIVE
-                    },
-                    borderWidth = 1.0.dp,
-                ) {
-                    Text(
-                        text = statusChipText,
-                        style = typo.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = SolclairPalette.textPearl,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                    )
+        }
+    }
+}
+
+private fun shortSightedSignName(cat: VisualSignCategory): String = when (cat) {
+    VisualSignCategory.TRAFFIC_LIGHT_RED -> "红灯"
+    VisualSignCategory.TRAFFIC_LIGHT_GREEN -> "绿灯"
+    VisualSignCategory.TRAFFIC_LIGHT_YELLOW -> "黄灯"
+    VisualSignCategory.ZEBRA_CROSSING -> "斑马线"
+    VisualSignCategory.SIGN_EMERGENCY_EXIT -> "安全出口"
+    VisualSignCategory.SIGN_ACCESSIBLE -> "无障碍"
+    VisualSignCategory.SIGN_NO_ENTRY -> "禁止通行"
+    VisualSignCategory.SIGN_CAUTION_HAZARD -> "注意警示"
+}
+
+/**
+ * Sighted Mode (`健全视界`) 1:1 Restored Bottom Dock (`solclair_scheme1a_liquid_glass_sighted_v3`):
+ * ONE ultra-clear frosted glass capsule where the 4 mode tabs are plain borderless text (ONLY the 1 active
+ * tab sits inside the sliding warm-champagne frosted water droplet), separated by a thin hairline `|`
+ * from circular frosted glass vector-icon droplets (`测距`, `导航`, `语音`, `仿真`, `检视`).
+ */
+@Composable
+private fun SightedRestoredBottomDock(
+    state: AssistUiState,
+    drawerExpanded: Boolean,
+    onSelectTier: (AssistUserTier) -> Unit,
+    onRangeAction: () -> Unit,
+    onToggleAmapQuick: () -> Unit,
+    onTriggerVoicePtt: () -> Unit,
+    onCycleImpairmentSim: () -> Unit,
+    onToggleDrawer: () -> Unit,
+) {
+    val typo = PicoTheme.typography
+    val navActive = state.navigationTelemetry.state == NavigationConnectionState.AMAP_ROUTING ||
+        state.navigationTelemetry.state == NavigationConnectionState.SIMULATED_ROUTING
+    val pttActive = state.voiceTelemetry.state == VoiceListeningState.PTT_ACTIVE ||
+        state.voiceTelemetry.state == VoiceListeningState.COMMAND_WINDOW
+    val rf = state.rangefinder
+    val rangeCaption = when {
+        !rf.enabled -> "测距"
+        rf.anchorA != null && rf.measuredSpanM == null -> "钉B点"
+        rf.measuredSpanM != null -> "已测宽"
+        else -> "测距"
+    }
+
+    LiquidGlassSurface(
+        cornerRadius = 32.dp,
+        tone = LiquidGlassTone.NEUTRAL_FROST,
+        borderWidth = 1.45.dp,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Left: 4 Mode Tabs — plain borderless text except the single warm-champagne active droplet!
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                for (tier in AssistUserTier.entries) {
+                    val isSelected = tier == state.userTier
+                    val tabInteraction = remember(tier) { MutableInteractionSource() }
+                    if (isSelected) {
+                        Box(
+                            modifier = Modifier
+                                .liquidGlass(
+                                    cornerRadius = 21.dp,
+                                    tone = LiquidGlassTone.DAWN_GOLD_ACTIVE,
+                                    borderWidth = 1.45.dp,
+                                )
+                                .clickable(
+                                    interactionSource = tabInteraction,
+                                    indication = LocalIndication.current,
+                                    onClick = { onSelectTier(tier) },
+                                )
+                                .padding(horizontal = 18.dp, vertical = 9.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = tier.labelZh,
+                                style = typo.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = Color.White,
+                            )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(20.dp))
+                                .clickable(
+                                    interactionSource = tabInteraction,
+                                    indication = LocalIndication.current,
+                                    onClick = { onSelectTier(tier) },
+                                )
+                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = tier.labelZh,
+                                style = typo.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                color = Color(0xE6F4F7FF),
+                            )
+                        }
+                    }
                 }
             }
 
-            // Live Hands-Free Voice Status Droplet Pill
-            val voiceLabel = when {
-                voiceActivelyListening -> "🎙 聆听指令中..."
-                !voice.lastActionSummaryZh.isNullOrBlank() -> "🎙 ${voice.lastActionSummaryZh}"
-                else -> "🎙 “澄明”待命"
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(28.dp)
+                    .background(Color(0x48FFFFFF)),
+            )
+
+            // Right: Circular Frosted Glass Vector-Icon Droplets with 2-char captions underneath
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularGlassIconDroplet(
+                    icon = DockVectorIcon.RANGE_RULER,
+                    captionZh = rangeCaption,
+                    selected = rf.enabled,
+                    onClick = onRangeAction,
+                )
+                CircularGlassIconDroplet(
+                    icon = DockVectorIcon.NAV_ARROW,
+                    captionZh = "导航",
+                    selected = navActive,
+                    onClick = onToggleAmapQuick,
+                )
+                CircularGlassIconDroplet(
+                    icon = DockVectorIcon.VOICE_MIC,
+                    captionZh = if (pttActive) "请说" else "语音",
+                    selected = pttActive,
+                    tone = if (pttActive) LiquidGlassTone.CORAL_ALERT else LiquidGlassTone.NEUTRAL_FROST,
+                    onClick = onTriggerVoicePtt,
+                )
+                CircularGlassIconDroplet(
+                    icon = DockVectorIcon.SIM_LENS,
+                    captionZh = if (state.visionImpairmentSim == VisionImpairmentSimMode.OFF) "仿真" else "视障开",
+                    selected = state.visionImpairmentSim != VisionImpairmentSimMode.OFF,
+                    tone = if (state.visionImpairmentSim != VisionImpairmentSimMode.OFF) {
+                        LiquidGlassTone.DAWN_GOLD_ACTIVE
+                    } else {
+                        LiquidGlassTone.NEUTRAL_FROST
+                    },
+                    onClick = onCycleImpairmentSim,
+                )
+                CircularGlassIconDroplet(
+                    icon = DockVectorIcon.INSPECT_EYE,
+                    captionZh = if (drawerExpanded) "收起" else "检视",
+                    selected = drawerExpanded,
+                    onClick = onToggleDrawer,
+                )
             }
-            LiquidGlassPillButton(
-                label = voiceLabel,
-                selected = voiceActivelyListening || !voice.lastActionSummaryZh.isNullOrBlank(),
-                tone = when {
-                    voiceActivelyListening -> LiquidGlassTone.CORAL_ALERT
-                    !voice.lastActionSummaryZh.isNullOrBlank() -> LiquidGlassTone.SKY_MINT_ACTIVE
-                    else -> LiquidGlassTone.NEUTRAL_FROST
-                },
-                leadingDotColor = if (voiceActivelyListening) {
-                    SolclairPalette.coralBadgeDot
-                } else {
-                    SolclairPalette.mintBadgeDot
-                },
-                textStyle = typo.labelSmall,
-                horizontalPadding = 10.dp,
-                verticalPadding = 4.dp,
-                cornerRadius = 15.dp,
-                onClick = onVoicePillClick,
+        }
+    }
+}
+
+/**
+ * Low-Vision (`弱视泡沫` / `重度压黑`) & Blind (`全盲听触`) Visibility-First High-Contrast Top Bar:
+ * Prioritizes clinical legibility (`> 14:1` contrast, high-opacity anti-glare backing, bold typography)
+ * while matching the separate top-left brand badge + centered primary hazard & elevation layout of `solclair_scheme_1b`.
+ */
+@Composable
+private fun VisibilityFirstTopBar(
+    state: AssistUiState,
+    onVoiceClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val typo = PicoTheme.typography
+    val profile = state.enhancementConfig.clinicalProfile
+    val subType = state.enhancementConfig.lowVisionSubType
+    val isLightUi = (state.userTier == AssistUserTier.LOW_VISION || state.userTier == AssistUserTier.SEVERE_DARK) &&
+        profile.isLightBackdrop
+
+    val barBg = if (isLightUi) Color(0xF6FFFFFF) else Color(0xEE080C14)
+    val accentCol = if (isLightUi) Color(0xFF0A0A0A) else profile.warnRgba.toComposeColor()
+    val critCol = profile.criticalPrimaryRgba.toComposeColor()
+    val primaryTextCol = if (isLightUi) Color(0xFF080808) else Color.White
+
+    val primary = state.primaryHazard
+    val topSign = state.salient2DDetections.firstOrNull()
+    val elev = state.elevationMarkers.firstOrNull()
+    val voice = state.voiceTelemetry
+    val voiceListening = voice.state == VoiceListeningState.PTT_ACTIVE ||
+        voice.state == VoiceListeningState.COMMAND_WINDOW
+
+    val isCrit = primary?.risk == RiskLevel.CRITICAL ||
+        (primary != null && primary.distanceM <= 1.95f) ||
+        topSign?.category == VisualSignCategory.TRAFFIC_LIGHT_RED
+
+    val leftAlert = when {
+        state.userTier == AssistUserTier.TOTALLY_BLIND -> {
+            val pitchHz = primary?.let {
+                FeedbackEvent.SpatialBeep.defaultPitchForDistance(it.distanceM, it.risk)
+            } ?: 440
+            val lLv = state.hapticTelemetry.leftLevel
+            val rLv = state.hapticTelemetry.rightLevel
+            "声呐 ${pitchHz}Hz · 震动 L$lLv/R$rLv"
+        }
+        state.targetSearchCategory != null -> {
+            val cat = state.targetSearchCategory!!
+            val hitHz = state.hazards.firstOrNull { cat.matchesHazard(it.semantic, it.label) }
+            val hitSign = state.salient2DDetections.firstOrNull { cat.matchesSign(it.category) }
+            when {
+                hitHz != null -> "寻:${cat.labelZh} · ${SpatialMath.describeDirectionZh(hitHz.azimuthDeg)} ${(hitHz.distanceM * 10f).roundToInt() / 10f}m"
+                hitSign != null -> "寻:${cat.labelZh} · ${hitSign.estimatedDistanceM?.let { "${(it * 10f).roundToInt() / 10f}m" } ?: "已锁定"}"
+                else -> "寻物降噪：${cat.labelZh} (扫描中)"
+            }
+        }
+        primary != null -> {
+            val dir = SpatialMath.describeDirectionZh(primary.azimuthDeg)
+            val dStr = "${(primary.distanceM * 10f).roundToInt() / 10f}m"
+            val name = when {
+                primary.semantic == com.blindassist.contracts.SemanticClass.HUMAN ||
+                    primary.label?.contains("行人") == true -> "行人"
+                primary.label?.contains("车辆") == true || primary.label?.contains("路障") == true -> "路侧障碍"
+                else -> (primary.label ?: primary.semantic.displayNameZh).take(5)
+            }
+            "$dir $dStr $name"
+        }
+        topSign != null -> {
+            val dStr = topSign.estimatedDistanceM?.let { " ${(it * 10f).roundToInt() / 10f}m" }.orEmpty()
+            "${shortSightedSignName(topSign.category)}$dStr"
+        }
+        else -> "安全步道 ${(state.walkableOverlay.safeClearanceM * 10f).roundToInt() / 10f}m"
+    }
+
+    val rightAlert = when {
+        voiceListening -> "“见晴”聆听指令中..."
+        state.userTier == AssistUserTier.TOTALLY_BLIND -> "“${state.lastAnnouncement}”"
+        elev != null -> "↑↓ 前方 ${(elev.distanceM * 10f).roundToInt() / 10f}m ${elev.labelZh}"
+        topSign != null && primary != null -> {
+            val dStr = topSign.estimatedDistanceM?.let { " ${(it * 10f).roundToInt() / 10f}m" }.orEmpty()
+            "${shortSightedSignName(topSign.category)}$dStr"
+        }
+        !voice.lastActionSummaryZh.isNullOrBlank() -> "语音：${voice.lastActionSummaryZh}"
+        else -> "“见晴”全语音待命"
+    }
+
+    val prlShiftX = if (subType == LowVisionSubType.CENTRAL_SCOTOMA_AMD && state.userTier != AssistUserTier.TOTALLY_BLIND) {
+        110.dp
+    } else {
+        0.dp
+    }
+    val voiceInteraction = remember { MutableInteractionSource() }
+
+    Box(modifier = modifier) {
+        // Top-Left High-Visibility Brand Badge (matching solclair_scheme_1b)
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .clip(RoundedCornerShape(22.dp))
+                .background(barBg)
+                .border(1.6.dp, accentCol.copy(alpha = 0.82f), RoundedCornerShape(22.dp))
+                .padding(horizontal = 16.dp, vertical = 9.dp),
+        ) {
+            val subTag = if (subType != LowVisionSubType.CONTRAST_GLARE && state.userTier != AssistUserTier.TOTALLY_BLIND) {
+                " · ${subType.shortTagZh}"
+            } else {
+                ""
+            }
+            Text(
+                text = "见晴 Solclair$subTag",
+                style = typo.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = if (isLightUi) Color(0xFF0A0A0A) else accentCol,
+            )
+        }
+
+        // Top-Center High-Contrast Primary Hazard & Curb Elevation Capsule
+        Row(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .offset(x = prlShiftX)
+                .clip(RoundedCornerShape(24.dp))
+                .background(barBg)
+                .border(1.8.dp, if (isCrit) critCol else accentCol.copy(alpha = 0.88f), RoundedCornerShape(24.dp))
+                .clickable(
+                    interactionSource = voiceInteraction,
+                    indication = LocalIndication.current,
+                    onClick = onVoiceClick,
+                )
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(11.dp)
+                        .clip(CircleShape)
+                        .background(if (isCrit) critCol else accentCol),
+                )
+                Text(
+                    text = leftAlert,
+                    style = typo.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = primaryTextCol,
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .width(1.5.dp)
+                    .height(18.dp)
+                    .background(if (isLightUi) Color(0x55000000) else Color(0x66FFFFFF)),
+            )
+
+            Text(
+                text = rightAlert,
+                style = typo.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = if (voiceListening) critCol else accentCol,
             )
         }
     }
 }
 
 /**
- * Scheme 1 Floating Water-Droplet Bottom Pill Dock (`底部水滴灵动胶囊坞`):
- * Combines the 4-tier sliding water-droplet switcher (`健全视界 / 弱视泡沫 / 重度压黑 / 全盲听触`)
- * with Push-To-Talk voice control (`🎙 语音`) and mode-specific ergonomic action droplets.
+ * Low-Vision (`弱视泡沫` / `重度压黑`) & Blind (`全盲听触`) Visibility-First High-Contrast Bottom Dock:
+ * High-opacity anti-glare capsule, solid high-luminance active mode pill with jet-black text (`> 16:1` contrast,
+ * matching `solclair_scheme_1b`), bold pure-white inactive mode labels, and oversized circular clinical icon droplets.
  */
 @Composable
-private fun Scheme1WaterDropletDock(
+private fun VisibilityFirstBottomDock(
     state: AssistUiState,
-    drawerExpanded: Boolean,
+    biopticOpen: Boolean,
     videoAutoPoint: Boolean,
     onSelectTier: (AssistUserTier) -> Unit,
-    onTriggerVoicePtt: () -> Unit,
-    onToggleRangefinder: () -> Unit,
-    onMarkRangeWidth: () -> Unit,
-    onCycleSceneQuick: () -> Unit,
-    onTogglePointingOcr: () -> Unit,
+    onToggleOrCycleBioptic: () -> Unit,
+    onCycleClinicalColor: () -> Unit,
+    onCycleSubType: () -> Unit,
+    onCycleTargetSearch: () -> Unit,
     onToggleLightWings: () -> Unit,
-    onSpeakBlindBrief: () -> Unit,
+    onSpeakBrief: () -> Unit,
+    onTogglePointingOcr: () -> Unit,
     onToggleAmapQuick: () -> Unit,
-    onToggleDrawer: () -> Unit,
+    onTriggerVoicePtt: () -> Unit,
 ) {
-    val navActive = state.navigationTelemetry.state == NavigationConnectionState.AMAP_ROUTING ||
-        state.navigationTelemetry.state == NavigationConnectionState.SIMULATED_ROUTING
+    val typo = PicoTheme.typography
+    val profile = state.enhancementConfig.clinicalProfile
+    val subType = state.enhancementConfig.lowVisionSubType
+    val isLightUi = (state.userTier == AssistUserTier.LOW_VISION || state.userTier == AssistUserTier.SEVERE_DARK) &&
+        profile.isLightBackdrop
+
+    val dockBg = if (isLightUi) Color(0xF6FFFFFF) else Color(0xEE090D16)
+    val accentCol = when {
+        isLightUi -> Color(0xFF0A0A0A)
+        profile == ClinicalColorProfile.YELLOW_ON_BLACK && state.userTier == AssistUserTier.LOW_VISION ->
+            Color(0xFFFFEDC0)
+        else -> profile.warnRgba.toComposeColor()
+    }
+    val activeTextCol = if (isLightUi) Color.White else Color(0xFF0A0C10)
+    val inactiveTextCol = if (isLightUi) Color(0xFF111111) else Color.White
+
     val pttActive = state.voiceTelemetry.state == VoiceListeningState.PTT_ACTIVE ||
         state.voiceTelemetry.state == VoiceListeningState.COMMAND_WINDOW
+    val navActive = state.navigationTelemetry.state == NavigationConnectionState.AMAP_ROUTING ||
+        state.navigationTelemetry.state == NavigationConnectionState.SIMULATED_ROUTING
 
-    LiquidGlassSurface(
-        cornerRadius = 28.dp,
-        tone = LiquidGlassTone.NEUTRAL_FROST,
-        borderWidth = 1.55.dp,
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(32.dp))
+            .background(dockBg)
+            .border(1.8.dp, accentCol.copy(alpha = 0.85f), RoundedCornerShape(32.dp))
+            .padding(horizontal = 16.dp, vertical = 9.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
+        // Left: 4 High-Visibility Mode Tabs
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Left: 4-Mode Water-Droplet Switcher (健全视界 | 弱视泡沫 | 重度压黑 | 全盲听触)
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                for (tier in AssistUserTier.entries) {
-                    val isSel = state.userTier == tier
-                    val pillTone = when {
-                        !isSel -> LiquidGlassTone.NEUTRAL_FROST
-                        tier == AssistUserTier.TOTALLY_BLIND -> LiquidGlassTone.SKY_MINT_ACTIVE
-                        tier == AssistUserTier.SEVERE_DARK -> LiquidGlassTone.CORAL_ALERT
-                        else -> LiquidGlassTone.DAWN_GOLD_ACTIVE
+            for (tier in AssistUserTier.entries) {
+                val isSelected = tier == state.userTier
+                val tabInteraction = remember(tier) { MutableInteractionSource() }
+                if (isSelected) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(accentCol)
+                            .border(1.5.dp, if (isLightUi) Color.Black else Color.White, RoundedCornerShape(22.dp))
+                            .clickable(
+                                interactionSource = tabInteraction,
+                                indication = LocalIndication.current,
+                                onClick = { onSelectTier(tier) },
+                            )
+                            .padding(horizontal = 18.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = tier.labelZh,
+                            style = typo.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = activeTextCol,
+                        )
                     }
-                    LiquidGlassPillButton(
-                        label = tier.labelZh,
-                        selected = isSel,
-                        tone = pillTone,
-                        leadingDotColor = when {
-                            !isSel -> null
-                            tier == AssistUserTier.TOTALLY_BLIND -> SolclairPalette.mintBadgeDot
-                            tier == AssistUserTier.SEVERE_DARK -> SolclairPalette.coralBadgeDot
-                            else -> SolclairPalette.goldBadgeDot
-                        },
-                        horizontalPadding = 12.dp,
-                        verticalPadding = 7.dp,
-                        cornerRadius = 20.dp,
-                        onClick = { onSelectTier(tier) },
-                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable(
+                                interactionSource = tabInteraction,
+                                indication = LocalIndication.current,
+                                onClick = { onSelectTier(tier) },
+                            )
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = tier.labelZh,
+                            style = typo.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = inactiveTextCol,
+                        )
+                    }
                 }
             }
+        }
 
-            Box(
-                modifier = Modifier
-                    .width(1.dp)
-                    .height(22.dp)
-                    .background(Color(0x42FFFFFF)),
-            )
+        Box(
+            modifier = Modifier
+                .width(1.5.dp)
+                .height(28.dp)
+                .background(if (isLightUi) Color(0x55000000) else Color(0x55FFFFFF)),
+        )
 
-            // Dedicated Push-To-Talk Voice Droplet (synced with PICO Controller X/Y/A/B)
-            LiquidGlassPillButton(
-                label = if (pttActive) "🎙 请说" else "🎙 语音",
-                selected = pttActive,
-                tone = if (pttActive) LiquidGlassTone.CORAL_ALERT else LiquidGlassTone.NEUTRAL_FROST,
-                horizontalPadding = 12.dp,
-                verticalPadding = 7.dp,
-                cornerRadius = 20.dp,
-                onClick = onTriggerVoicePtt,
-            )
-
-            // Right: Contextual Water-Droplet Action Pills
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                when (state.userTier) {
-                    AssistUserTier.SIGHTED -> {
-                        LiquidGlassPillButton(
-                            label = if (state.rangefinder.enabled) "◎ 测距" else "◎ 测距:关",
-                            selected = state.rangefinder.enabled,
-                            tone = if (state.rangefinder.enabled) LiquidGlassTone.SKY_MINT_ACTIVE else LiquidGlassTone.NEUTRAL_FROST,
-                            horizontalPadding = 11.dp,
-                            verticalPadding = 7.dp,
-                            onClick = onToggleRangefinder,
-                        )
-                        if (state.rangefinder.enabled) {
-                            val widthLabel = when {
-                                state.rangefinder.measuredSpanM != null -> "↔ 重测宽"
-                                state.rangefinder.anchorA != null -> "↔ 钉B点"
-                                else -> "↔ 测宽"
-                            }
-                            LiquidGlassPillButton(
-                                label = widthLabel,
-                                selected = state.rangefinder.anchorA != null,
-                                horizontalPadding = 11.dp,
-                                verticalPadding = 7.dp,
-                                onClick = onMarkRangeWidth,
-                            )
-                        }
-                        LiquidGlassPillButton(
-                            label = if (navActive) "🧭 导航中" else "🧭 导航",
-                            selected = navActive,
-                            tone = if (navActive) LiquidGlassTone.SKY_MINT_ACTIVE else LiquidGlassTone.NEUTRAL_FROST,
-                            horizontalPadding = 11.dp,
-                            verticalPadding = 7.dp,
-                            onClick = onToggleAmapQuick,
-                        )
-                        LiquidGlassPillButton(
-                            label = "✦ 场景",
-                            horizontalPadding = 11.dp,
-                            verticalPadding = 7.dp,
-                            onClick = onCycleSceneQuick,
-                        )
-                        LiquidGlassPillButton(
-                            label = if (drawerExpanded) "收起 ×" else "≡ 检视",
-                            selected = drawerExpanded,
-                            horizontalPadding = 11.dp,
-                            verticalPadding = 7.dp,
-                            onClick = onToggleDrawer,
-                        )
-                    }
-
-                    AssistUserTier.LOW_VISION -> {
-                        LiquidGlassPillButton(
-                            label = if (videoAutoPoint || state.pointingTarget != null) "🔍 放大识字:开" else "🔍 放大识字",
-                            selected = videoAutoPoint || state.pointingTarget != null,
-                            tone = if (videoAutoPoint || state.pointingTarget != null) {
-                                LiquidGlassTone.SKY_MINT_ACTIVE
-                            } else {
-                                LiquidGlassTone.NEUTRAL_FROST
-                            },
-                            horizontalPadding = 14.dp,
-                            verticalPadding = 7.dp,
-                            onClick = onTogglePointingOcr,
-                        )
-                        LiquidGlassPillButton(
-                            label = if (navActive) "🧭 导航中" else "🧭 导航",
-                            selected = navActive,
-                            tone = if (navActive) LiquidGlassTone.SKY_MINT_ACTIVE else LiquidGlassTone.NEUTRAL_FROST,
-                            horizontalPadding = 13.dp,
-                            verticalPadding = 7.dp,
-                            onClick = onToggleAmapQuick,
-                        )
-                        LiquidGlassPillButton(
-                            label = "✦ 场景",
-                            horizontalPadding = 13.dp,
-                            verticalPadding = 7.dp,
-                            onClick = onCycleSceneQuick,
-                        )
-                    }
-
-                    AssistUserTier.SEVERE_DARK -> {
-                        LiquidGlassPillButton(
-                            label = if (state.enhancementConfig.enableLightPerceptionBlocks) "☀ 微光翼:开" else "☀ 微光翼",
+        // Right: Oversized High-Contrast Circular Action Buttons
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val btnAccent = if (isLightUi) Color(0xFFD97706) else profile.warnRgba.toComposeColor()
+            when (state.userTier) {
+                AssistUserTier.LOW_VISION,
+                AssistUserTier.SEVERE_DARK,
+                -> {
+                    val magCaption = if (biopticOpen) "${state.enhancementConfig.biopticZoomFactor}x镜" else "放大镜"
+                    CircularGlassIconDroplet(
+                        icon = DockVectorIcon.MAGNIFIER,
+                        captionZh = magCaption,
+                        selected = biopticOpen,
+                        highContrastMode = true,
+                        highContrastAccent = btnAccent,
+                        onClick = onToggleOrCycleBioptic,
+                    )
+                    CircularGlassIconDroplet(
+                        icon = DockVectorIcon.PALETTE,
+                        captionZh = profile.shortTagZh,
+                        selected = profile != ClinicalColorProfile.YELLOW_ON_BLACK,
+                        highContrastMode = true,
+                        highContrastAccent = btnAccent,
+                        onClick = onCycleClinicalColor,
+                    )
+                    CircularGlassIconDroplet(
+                        icon = DockVectorIcon.SUBTYPE_TARGET,
+                        captionZh = when (subType) {
+                            LowVisionSubType.CONTRAST_GLARE -> "强轮廓"
+                            LowVisionSubType.CENTRAL_SCOTOMA_AMD -> "AMD偏心"
+                            LowVisionSubType.TUNNEL_VISION_MINIFY -> "管状窗"
+                        },
+                        selected = subType != LowVisionSubType.CONTRAST_GLARE,
+                        highContrastMode = true,
+                        highContrastAccent = btnAccent,
+                        onClick = onCycleSubType,
+                    )
+                    if (state.userTier == AssistUserTier.SEVERE_DARK) {
+                        CircularGlassIconDroplet(
+                            icon = DockVectorIcon.SIM_LENS,
+                            captionZh = if (state.enhancementConfig.enableLightPerceptionBlocks) "微光开" else "微光翼",
                             selected = state.enhancementConfig.enableLightPerceptionBlocks,
-                            tone = if (state.enhancementConfig.enableLightPerceptionBlocks) {
-                                LiquidGlassTone.DAWN_GOLD_ACTIVE
-                            } else {
-                                LiquidGlassTone.NEUTRAL_FROST
-                            },
-                            horizontalPadding = 14.dp,
-                            verticalPadding = 7.dp,
+                            highContrastMode = true,
+                            highContrastAccent = btnAccent,
                             onClick = onToggleLightWings,
                         )
-                        LiquidGlassPillButton(
-                            label = if (videoAutoPoint || state.pointingTarget != null) "🔍 识字:开" else "🔍 识字",
-                            selected = videoAutoPoint || state.pointingTarget != null,
-                            horizontalPadding = 13.dp,
-                            verticalPadding = 7.dp,
-                            onClick = onTogglePointingOcr,
-                        )
-                        LiquidGlassPillButton(
-                            label = "✦ 场景",
-                            horizontalPadding = 13.dp,
-                            verticalPadding = 7.dp,
-                            onClick = onCycleSceneQuick,
+                    } else {
+                        CircularGlassIconDroplet(
+                            icon = DockVectorIcon.INSPECT_EYE,
+                            captionZh = state.targetSearchCategory?.let { "寻${it.labelZh.take(2)}" } ?: "寻物",
+                            selected = state.targetSearchCategory != null,
+                            highContrastMode = true,
+                            highContrastAccent = btnAccent,
+                            onClick = onCycleTargetSearch,
                         )
                     }
+                    CircularGlassIconDroplet(
+                        icon = DockVectorIcon.VOICE_MIC,
+                        captionZh = if (pttActive) "请说" else "语音",
+                        selected = pttActive,
+                        highContrastMode = true,
+                        highContrastAccent = if (pttActive) profile.criticalPrimaryRgba.toComposeColor() else btnAccent,
+                        onClick = onTriggerVoicePtt,
+                    )
+                }
 
-                    AssistUserTier.TOTALLY_BLIND -> {
-                        LiquidGlassPillButton(
-                            label = "🔊 播报路况",
-                            selected = true,
-                            tone = LiquidGlassTone.SKY_MINT_ACTIVE,
-                            horizontalPadding = 14.dp,
-                            verticalPadding = 7.dp,
-                            onClick = onSpeakBlindBrief,
-                        )
-                        LiquidGlassPillButton(
-                            label = if (videoAutoPoint) "📖 读字:开" else "📖 读字识物",
-                            selected = videoAutoPoint,
-                            horizontalPadding = 13.dp,
-                            verticalPadding = 7.dp,
-                            onClick = onTogglePointingOcr,
-                        )
-                        LiquidGlassPillButton(
-                            label = if (navActive) "🧭 路线中" else "🧭 导航",
-                            selected = navActive,
-                            tone = if (navActive) LiquidGlassTone.SKY_MINT_ACTIVE else LiquidGlassTone.NEUTRAL_FROST,
-                            horizontalPadding = 13.dp,
-                            verticalPadding = 7.dp,
-                            onClick = onToggleAmapQuick,
-                        )
-                        LiquidGlassPillButton(
-                            label = "✦ 场景",
-                            horizontalPadding = 11.dp,
-                            verticalPadding = 7.dp,
-                            onClick = onCycleSceneQuick,
-                        )
-                    }
+                AssistUserTier.TOTALLY_BLIND,
+                AssistUserTier.SIGHTED,
+                -> {
+                    CircularGlassIconDroplet(
+                        icon = DockVectorIcon.SPEAKER,
+                        captionZh = "播报",
+                        selected = true,
+                        highContrastMode = true,
+                        highContrastAccent = Color(0xFF36E5B2),
+                        onClick = onSpeakBrief,
+                    )
+                    CircularGlassIconDroplet(
+                        icon = DockVectorIcon.MAGNIFIER,
+                        captionZh = if (videoAutoPoint) "读字开" else "读字",
+                        selected = videoAutoPoint,
+                        highContrastMode = true,
+                        highContrastAccent = Color(0xFFFFD166),
+                        onClick = onTogglePointingOcr,
+                    )
+                    CircularGlassIconDroplet(
+                        icon = DockVectorIcon.NAV_ARROW,
+                        captionZh = if (navActive) "路线中" else "导航",
+                        selected = navActive,
+                        highContrastMode = true,
+                        highContrastAccent = Color(0xFF36E5B2),
+                        onClick = onToggleAmapQuick,
+                    )
+                    CircularGlassIconDroplet(
+                        icon = DockVectorIcon.VOICE_MIC,
+                        captionZh = if (pttActive) "请说" else "语音",
+                        selected = pttActive,
+                        highContrastMode = true,
+                        highContrastAccent = Color(0xFFFF5268),
+                        onClick = onTriggerVoicePtt,
+                    )
                 }
             }
         }
@@ -1496,7 +1900,7 @@ private fun LiquidGlassInspectorDrawer(
             ) {
                 Column {
                     Text(
-                        text = "Solclair 空间感知检视窗",
+                        text = "见晴 Solclair · 空间感知检视窗",
                         style = typo.titleSmall.copy(fontWeight = FontWeight.Bold),
                         color = SolclairPalette.textChampagne,
                     )
@@ -1659,8 +2063,9 @@ private fun LiquidGlassInspectorDrawer(
                                 style = typo.labelMedium,
                                 color = SolclairPalette.mintBadgeDot,
                             )
+                            val safeUrlDisplay = nav.companionUrl?.substringBefore("?")?.let { "$it (局域网配对就绪)" } ?: "监听 :8765..."
                             Text(
-                                text = "伴侣地址：${nav.companionUrl ?: "监听 :8765..."}",
+                                text = "伴侣地址：$safeUrlDisplay",
                                 style = typo.bodySmall,
                                 color = SolclairPalette.textPearl,
                             )
@@ -1685,7 +2090,7 @@ private fun LiquidGlassInspectorDrawer(
                                         color = SolclairPalette.mintBadgeDot,
                                     )
                                     Text(
-                                        text = "支持直接说：“澄明 导航去地铁站” 或 “停止导航”",
+                                        text = "支持直接说：“见晴 导航去地铁站” 或 “停止导航”",
                                         style = typo.bodySmall,
                                         color = SolclairPalette.textSoftMist,
                                     )
@@ -1713,7 +2118,7 @@ private fun LiquidGlassInspectorDrawer(
                         verticalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
                         Text(
-                            text = "全语音操控（唤醒词“澄明” + 手柄 X/Y/A/B 直说）：",
+                            text = "全语音操控（唤醒词“见晴” + 手柄 X/Y/A/B 直说）：",
                             style = typo.labelMedium,
                             color = SolclairPalette.textChampagne,
                         )
@@ -1722,7 +2127,7 @@ private fun LiquidGlassInspectorDrawer(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             LiquidGlassPillButton(
-                                label = "🎙 按键直说",
+                                label = "按键直说",
                                 selected = state.voiceTelemetry.state == VoiceListeningState.PTT_ACTIVE,
                                 tone = LiquidGlassTone.CORAL_ALERT,
                                 modifier = Modifier.weight(1f),
@@ -1730,16 +2135,16 @@ private fun LiquidGlassInspectorDrawer(
                                 onClick = onTriggerVoicePtt,
                             )
                             LiquidGlassPillButton(
-                                label = "“澄明 弱视泡沫”",
+                                label = "“见晴 弱视泡沫”",
                                 modifier = Modifier.weight(1.15f),
                                 verticalPadding = 6.dp,
-                                onClick = { onSimulateVoiceCommand("澄明切换到弱视泡沫") },
+                                onClick = { onSimulateVoiceCommand("见晴切换到弱视泡沫") },
                             )
                             LiquidGlassPillButton(
-                                label = "“澄明 路况”",
+                                label = "“见晴 路况”",
                                 modifier = Modifier.weight(1f),
                                 verticalPadding = 6.dp,
-                                onClick = { onSimulateVoiceCommand("澄明前方什么情况") },
+                                onClick = { onSimulateVoiceCommand("见晴前方什么情况") },
                             )
                         }
 
@@ -1748,16 +2153,16 @@ private fun LiquidGlassInspectorDrawer(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             LiquidGlassPillButton(
-                                label = "“澄明 读一下字”",
+                                label = "“见晴 找楼梯”",
                                 modifier = Modifier.weight(1f),
                                 verticalPadding = 6.dp,
-                                onClick = { onSimulateVoiceCommand("澄明读一下文字") },
+                                onClick = { onSimulateVoiceCommand("见晴找楼梯") },
                             )
                             LiquidGlassPillButton(
-                                label = "“澄明 去地铁站”",
+                                label = "“见晴 放大四倍”",
                                 modifier = Modifier.weight(1f),
                                 verticalPadding = 6.dp,
-                                onClick = { onSimulateVoiceCommand("澄明导航去中关村地铁站") },
+                                onClick = { onSimulateVoiceCommand("见晴放大四倍") },
                             )
                         }
 
@@ -1865,7 +2270,7 @@ private fun LiquidGlassInspectorDrawer(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             LiquidGlassPillButton(
-                                label = "色系:${state.enhancementConfig.preset.displayNameZh}",
+                                label = "临床色:${state.enhancementConfig.clinicalProfile.shortTagZh}",
                                 modifier = Modifier.weight(1f),
                                 verticalPadding = 6.dp,
                                 onClick = onCycleContrast,
