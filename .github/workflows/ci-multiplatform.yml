@@ -1,0 +1,94 @@
+name: Multiplatform CI (PICO Spatial + iPadOS KMP)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  pico-android-and-kmp-jvm:
+    name: KMP JVM Tests & PICO Spatial APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Make gradlew executable
+        run: chmod +x ./gradlew
+
+      - name: Run KMP JVM unit tests & assemble PICO Debug APK
+        run: ./gradlew jvmTest testDebugUnitTest assembleDebug --no-daemon
+
+      - name: Upload PICO Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: pico-blind-assist-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+
+  ipados-kmp-and-xcode:
+    name: KMP iOS Framework & iPadOS App Build
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Make gradlew executable
+        run: chmod +x ./gradlew
+
+      - name: Build KMP iOS Static Frameworks (Device + Simulator) & Run iOS Simulator Tests
+        run: |
+          ./gradlew :shared:ios-kit:linkDebugFrameworkIosArm64 \
+                    :shared:ios-kit:linkDebugFrameworkIosSimulatorArm64 \
+                    :shared:ios-kit:iosSimulatorArm64Test --no-daemon
+
+      - name: Install XcodeGen & Generate Xcode Project
+        run: |
+          brew install xcodegen
+          cd iosApp
+          xcodegen generate
+
+      - name: Build iPadOS Simulator App (Unsigned Verification)
+        run: |
+          xcodebuild -project iosApp/BlindAssistPad.xcodeproj \
+                     -scheme BlindAssistPad \
+                     -sdk iphonesimulator \
+                     -destination 'generic/platform=iOS Simulator' \
+                     CODE_SIGNING_ALLOWED=NO \
+                     build
+
+      - name: Build iPadOS Device Archive Bundle (Unsigned .app for Sideloading/Xcode)
+        run: |
+          xcodebuild -project iosApp/BlindAssistPad.xcodeproj \
+                     -scheme BlindAssistPad \
+                     -sdk iphoneos \
+                     -configuration Debug \
+                     -derivedDataPath iosApp/DerivedData \
+                     CODE_SIGN_IDENTITY="" \
+                     CODE_SIGNING_REQUIRED=NO \
+                     CODE_SIGNING_ALLOWED=NO \
+                     build
+
+      - name: Upload iPadOS Build Artifacts & Generated Xcode Project
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipados-blind-assist-artifacts
+          path: |
+            iosApp/BlindAssistPad.xcodeproj
+            iosApp/DerivedData/Build/Products/Debug-iphoneos/BlindAssistPad.app
+            shared/ios-kit/build/bin/iosArm64/debugFramework/BlindAssistShared.framework

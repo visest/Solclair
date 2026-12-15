@@ -1,0 +1,363 @@
+package com.blindassist.shared.ios
+
+import com.blindassist.contracts.ControllerMode
+import com.blindassist.contracts.DrawCommand
+import com.blindassist.contracts.FeedbackEvent
+import com.blindassist.contracts.InferenceRequest
+import com.blindassist.contracts.LightPerceptionGrid
+import com.blindassist.contracts.PointingSource
+import com.blindassist.contracts.PrivacyPolicy
+import com.blindassist.contracts.RecognitionMode
+import com.blindassist.contracts.RecognitionResult
+import com.blindassist.contracts.RecognitionTask
+import com.blindassist.contracts.RiskLevel
+import com.blindassist.contracts.TrackingHealth
+import com.blindassist.orchestrator.AssistUiState
+import com.blindassist.geometry.VisualFrameProcessor
+import com.blindassist.testing.fakes.SimulatedPointingMode
+import com.blindassist.testing.fakes.SimulatedRoomSensorInput
+import com.blindassist.testing.fakes.SyntheticSceneImageFactory
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class IosAssistFacadeTest {
+    private fun InferenceRequest.answer(id: String) =
+        RecognitionResult(requestId, stamp, task, "已识别", 0.9f, id)
+
+    private suspend fun externalFrame() = SimulatedRoomSensorInput().apply {
+        setPointingMode(SimulatedPointingMode.TRIGGER_INSTANT_OCR)
+        setControllerMode(ControllerMode.SINGLE_RIGHT)
+    }.frames.first().copy(pointingSource = PointingSource.TOUCH_RAY)
+
+    @Test
+    fun externalLightArrayFollowsBlockModeAndClearsBeforeListenerRelease() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val facade = IosAssistFacade(dispatcher, dispatcher)
+        val states = mutableListOf<AssistUiState>()
+        val outputs = mutableListOf<LightPerceptionGrid?>()
+        val listener = object : IosPeripheralLightArrayListener {
+            override fun pushGrid(grid: LightPerceptionGrid) { outputs += grid }
+            override fun clear() { outputs += null }
+        }
+        val frame = externalFrame()
+        facade.addStateObserver { states += it }
+        facade.setLightArrayListener(listener)
+        facade.startExternalSensorMode()
+        facade.toggleEnhancement()
+        facade.toggleLightPerceptionMode()
+        facade.pushExternalSensorFrame(frame)
+        runCurrent()
+        val grid = assertNotNull(states.last().lightPerceptionGrid)
+        assertFalse(states.last().enhancementConfig.enabled)
+        assertTrue(states.last().enhancementConfig.enableLightPerceptionBlocks)
+        assertEquals(RiskLevel.WARN, grid.cellAt(1, 2)?.risk)
+        assertEquals(grid, outputs.last())
+
+        facade.pushExternalSensorFrame(frame.copy(health = TrackingHealth.LOST))
+        runCurrent()
+        assertNull(states.last().lightPerceptionGrid)
+        assertNull(outputs.last())
+        facade.pushExternalSensorFrame(frame)
+        runCurrent()
+        assertNotNull(outputs.last())
+        facade.toggleLightPerceptionMode()
+        runCurrent()
+        assertNull(states.last().lightPerceptionGrid)
+        assertNull(outputs.last())
+
+        facade.toggleLightPerceptionMode()
+        facade.pushExternalSensorFrame(frame.copy(pointingRay = null))
+        runCurrent()
+        assertNotNull(outputs.last())
+        facade.setLightArrayListener(null)
+        runCurrent()
+        assertNull(outputs.last())
+        facade.setLightArrayListener(listener)
+        facade.pushExternalSensorFrame(frame)
+        runCurrent()
+        assertNotNull(outputs.last())
+        facade.stop()
+        runCurrent()
+        assertNull(outputs.last())
+        val count = outputs.size
+        facade.startExternalSensorMode()
+        facade.pushExternalSensorFrame(frame)
+        runCurrent()
+        assertEquals(count, outputs.size)
+        facade.stop()
+        runCurrent()
+    }
+
+    @Test
+    fun togglingBlocksPreservesTheMagnifierWithoutAnotherSensorFrame() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val facade = IosAssistFacade(dispatcher, dispatcher)
+        val states = mutableListOf<AssistUiState>()
+        facade.addStateObserver { states += it }
+        facade.startExternalSensorMode()
+        facade.pushExternalSensorFrame(externalFrame())
+        runCurrent()
+        val viewport = assertNotNull(states.last().magnifierFrame)
+        repeat(2) {
+            facade.toggleLightPerceptionMode()
+            runCurrent()
+            assertSame(viewport, states.last().magnifierFrame)
+        }
+        facade.stop()
+        runCurrent()
+    }
+
+    @Test
+    fun hybridCloudRetriesFailedExternalOcrOnDevice() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val facade = IosAssistFacade(dispatcher, dispatcher)
+        val states = mutableListOf<AssistUiState>()
+        val calls = mutableListOf<String>()
+        facade.addStateObserver { states += it }
+        facade.registerCloudRecognitionBackend { request, done ->
+            calls += "cloud"
+            done(request.answer("cloud").copy(isError = true))
+        }
+        facade.registerRecognitionBackend { request, done ->
+            calls += "local"
+            done(request.answer("local"))
+        }
+        facade.startExternalSensorMode()
+        facade.cycleRecognitionMode()
+        facade.pushExternalSensorFrame(externalFrame())
+        runCurrent()
+        assertEquals(RecognitionMode.HYBRID_CLOUD, states.last().recognitionMode)
+        assertEquals(listOf("cloud", "local"), calls)
+        assertEquals("local", states.last().lastRecognition?.backendId)
+        facade.stop()
+        runCurrent()
+    }
+
+    @Test
+    fun simulationAndExternalFramesDriveViewportHapticsAndRoutedCallbacks() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val facade = IosAssistFacade(dispatcher, dispatcher)
+        val states = mutableListOf<AssistUiState>()
+        val pulses = mutableListOf<FeedbackEvent.HapticPulse>()
+        val requests = mutableListOf<InferenceRequest>()
+        val renders = mutableListOf<List<DrawCommand>>()
+        facade.addStateObserver { states += it }
+        facade.setFeedbackListener(object : IosPlatformFeedbackListener {
+            override fun triggerHaptic(event: FeedbackEvent.HapticPulse) { pulses += event }
+            override fun playSpatialBeep(event: FeedbackEvent.SpatialBeep) = Unit
+            override fun speak(event: FeedbackEvent.VoiceAnnouncement, interruptCurrent: Boolean) = Unit
+            override fun stopSpeech() = Unit
+        })
+        facade.setRenderListener(object : IosPlatformRenderListener {
+            override fun render(commands: List<DrawCommand>) { renders += commands }
+            override fun clear() { renders += emptyList<DrawCommand>() }
+        })
+        facade.registerRecognitionBackend { request, done ->
+            requests += request
+            done(request.answer("local"))
+        }
+        facade.registerCloudRecognitionBackend { request, done ->
+            requests += request
+            done(request.answer("cloud"))
+        }
+        facade.startSimulatedMode()
+        facade.setVoiceMuted(true)
+        facade.cycleSimulatedControllerMode()
+        facade.cycleSimulatedPointing()
+        advanceTimeBy(501)
+        runCurrent()
+        val simulated = states.last()
+        assertEquals(ControllerMode.DUAL, simulated.controllerMode)
+        assertTrue(simulated.hapticTelemetry.leftLevel > 0)
+        assertEquals(1, pulses.size)
+        assertTrue(renders.last().any { it is DrawCommand.PlanarTargetHighlight })
+        assertTrue(renders.last().any { it is DrawCommand.PointingReticle })
+        assertEquals("local", simulated.lastRecognition?.backendId)
+        assertEquals(RecognitionTask.OBJECT_IDENTIFY, requests.single().task)
+        assertEquals(PrivacyPolicy.LOCAL_READBACK_ONLY, requests.single().privacy)
+        assertEquals(40, requests.single().croppedImage?.width)
+        val viewport = assertNotNull(simulated.magnifierFrame)
+        assertFalse(viewport.rgbaBytes.contentEquals(SyntheticSceneImageFactory.createFrame().rgbaBytes))
+
+        facade.startExternalSensorMode()
+        facade.cycleRecognitionMode()
+        val frame = externalFrame()
+        facade.pushExternalSensorFrame(frame)
+        runCurrent()
+        val external = states.last()
+        assertEquals("ARKit", external.sourceName)
+        assertEquals(RecognitionMode.HYBRID_CLOUD, external.recognitionMode)
+        assertEquals(PointingSource.TOUCH_RAY, external.pointingTarget?.source)
+        assertEquals("cloud", external.lastRecognition?.backendId)
+        assertEquals(2, requests.size)
+        assertEquals(PrivacyPolicy.CLOUD_ALLOWED, requests.last().privacy)
+        assertEquals(RecognitionTask.TEXT_OCR, requests.last().task)
+        assertEquals("sim_medicine_label", requests.last().targetIdHint)
+        assertEquals(32, requests.last().croppedImage?.width)
+        assertEquals(2, pulses.size)
+        assertEquals(170, external.hapticTelemetry.rightLevel)
+        assertEquals(0, external.hapticTelemetry.leftLevel)
+        assertEquals(frame.stamp, assertNotNull(external.magnifierFrame).stamp)
+        advanceTimeBy(601)
+        assertEquals("静止", states.last().hapticTelemetry.patternLabel)
+        facade.toggleMagnifierViewport()
+        runCurrent()
+        assertNull(states.last().magnifierFrame)
+        facade.toggleMagnifierViewport()
+        facade.pushExternalSensorFrame(frame.copy(health = TrackingHealth.LOST))
+        runCurrent()
+        assertNull(states.last().magnifierFrame)
+        assertTrue(renders.last().isEmpty())
+        facade.stop()
+        runCurrent()
+    }
+
+    @Test
+    fun normalSceneAndPrintedRegionsPassTheGateAndUseSimulationOnlyStub() = runTest {
+        val scene = SyntheticSceneImageFactory.createFrame()
+        val report = VisualFrameProcessor.assessQuality(scene)
+        assertTrue(report.isUsable, report.toString())
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val facade = IosAssistFacade(dispatcher, dispatcher)
+        val states = mutableListOf<AssistUiState>()
+        facade.addStateObserver { states += it }
+        facade.startSimulatedMode()
+        repeat(2) { facade.cycleSimulatedPointing() }
+        advanceTimeBy(501)
+        val sign = assertNotNull(states.last().lastRecognition)
+        assertEquals(RecognitionTask.TEXT_OCR, sign.task)
+        assertTrue(sign.summaryText.contains("安全出口"), sign.summaryText)
+        facade.cycleSimulatedPointing()
+        advanceTimeBy(100)
+        val label = assertNotNull(states.last().lastRecognition)
+        assertTrue(label.summaryText.contains("药盒"), label.summaryText)
+        assertEquals(0L, states.last().pointingTarget?.dwellMs)
+        facade.startExternalSensorMode()
+        facade.pushExternalSensorFrame(externalFrame())
+        runCurrent()
+        assertEquals("none", states.last().lastRecognition?.backendId)
+        assertTrue(states.last().lastRecognition!!.isError)
+        facade.stop()
+        runCurrent()
+    }
+
+    @Test
+    fun invalidImagesNeverReachCallbacksAndLateResultsAreIgnored() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val facade = IosAssistFacade(dispatcher, dispatcher)
+        val states = mutableListOf<AssistUiState>()
+        var reply: (() -> Unit)? = null
+        facade.addStateObserver { states += it }
+        facade.registerRecognitionBackend { request, done -> reply = { done(request.answer("late")) } }
+        facade.startExternalSensorMode()
+        val frame = externalFrame()
+        for (image in listOf(SyntheticSceneImageFactory.createGlareFrame(), SyntheticSceneImageFactory.createBlurryFrame())) {
+            facade.pushExternalSensorFrame(frame.copy(capturedImage = image.copy(stamp = frame.stamp)))
+            runCurrent()
+            assertNull(reply)
+            assertEquals("quality-gate", states.last().lastRecognition?.backendId)
+            facade.pushExternalSensorFrame(frame.copy(pointingRay = null))
+            runCurrent()
+        }
+        facade.pushExternalSensorFrame(frame)
+        runCurrent()
+        val complete = assertNotNull(reply)
+        facade.startSimulatedMode()
+        runCurrent()
+        complete()
+        runCurrent()
+        assertNull(states.last().lastRecognition)
+        facade.stop()
+        runCurrent()
+        val count = states.size
+        advanceTimeBy(1000)
+        assertEquals(count, states.size)
+    }
+
+    @Test
+    fun asyncProtocolBackendsWatchdogInterruptionAndAntiFlickerHoldWorkSafely() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val facade = IosAssistFacade(dispatcher, dispatcher)
+        val states = mutableListOf<AssistUiState>()
+        val cancelledIds = mutableListOf<Long>()
+
+        facade.addStateListener(object : IosStateListener {
+            override fun onStateChanged(state: AssistUiState) {
+                states += state
+            }
+        })
+        facade.registerAsyncCloudRecognitionBackend(object : IosPlatformAsyncRecognitionBackend {
+            override fun recognize(request: InferenceRequest, handler: IosRecognitionResultHandler) {
+                handler.onResult(request.answer("async-cloud").copy(isError = true))
+            }
+
+            override fun cancel(requestId: Long) {
+                cancelledIds += requestId
+            }
+        })
+        facade.registerAsyncRecognitionBackend(object : IosPlatformAsyncRecognitionBackend {
+            override fun recognize(request: InferenceRequest, handler: IosRecognitionResultHandler) {
+                if (!handler.isCancelled) {
+                    handler.onResult(request.answer("async-local"))
+                }
+            }
+        })
+
+        facade.startExternalSensorMode()
+        facade.cycleRecognitionMode()
+        facade.toggleLightPerceptionMode()
+
+        val f1 = externalFrame()
+        facade.pushExternalSensorFrame(f1)
+        runCurrent()
+        assertTrue(states.last().hasFreshEnvironmentFrame)
+        assertEquals("async-local", states.last().lastRecognition?.backendId)
+        val initialCells = assertNotNull(states.last().lightPerceptionGrid).cells
+
+        // Rapid 50 ms frame with new center CRITICAL obstacle must hold previous sector layout (< 4 Hz anti-flicker)
+        val centerHazardBoxes = listOf(
+            f1.meshSnapshot!!.boxes.first().copy(
+                id = "center_close",
+                center = com.blindassist.contracts.Vec3(0f, 1.1f, -0.82f),
+            ),
+        )
+        val f2 = f1.copy(
+            stamp = f1.stamp.copy(frameId = f1.stamp.frameId + 1, timeNs = f1.stamp.timeNs + 50_000_000L),
+            meshSnapshot = f1.meshSnapshot!!.copy(boxes = centerHazardBoxes),
+        )
+        facade.pushExternalSensorFrame(f2)
+        runCurrent()
+        assertEquals(initialCells, assertNotNull(states.last().lightPerceptionGrid).cells)
+
+        // After >= 260 ms, sector layout updates normally
+        val f3 = f2.copy(
+            stamp = f2.stamp.copy(frameId = f2.stamp.frameId + 1, timeNs = f1.stamp.timeNs + 300_000_000L),
+        )
+        facade.pushExternalSensorFrame(f3)
+        runCurrent()
+        assertFalse(initialCells == assertNotNull(states.last().lightPerceptionGrid).cells)
+
+        // Frame stall > 1500 ms triggers Fail-Closed LOST watchdog automatically
+        advanceTimeBy(1501)
+        runCurrent()
+        assertEquals(TrackingHealth.LOST, states.last().trackingHealth)
+        assertFalse(states.last().hasFreshEnvironmentFrame)
+        assertNull(states.last().lightPerceptionGrid)
+        assertNull(states.last().magnifierFrame)
+
+        facade.stop()
+        runCurrent()
+    }
+}

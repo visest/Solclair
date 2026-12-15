@@ -1,0 +1,146 @@
+package com.blindassist.feature.feedback
+
+import com.blindassist.contracts.FeedbackArbiter
+import com.blindassist.contracts.FeedbackEvent
+import com.blindassist.contracts.FeedbackOutputPort
+import com.blindassist.contracts.FeedbackPriority
+
+/**
+ * Feedback priority arbiter with:
+ * - Immediate preemption: CRITICAL obstacle alerts interrupt ongoing OCR/object speech.
+ * - Cooldown & deduplication for steady hazards to prevent voice spam.
+ * - Request cancellation when user moves finger away.
+ */
+class DefaultFeedbackArbiter(
+    private val output: FeedbackOutputPort,
+    private val criticalBeepCooldownNs: Long = 450_000_000L,
+    private val warnBeepCooldownNs: Long = 1_200_000_000L,
+    private val voiceCooldownNs: Long = 2_800_000_000L,
+    private val criticalHapticCooldownNs: Long = 420_000_000L,
+    private val warnHapticCooldownNs: Long = 950_000_000L,
+) : FeedbackArbiter {
+
+    private val lastPulseByKey = mutableMapOf<String, Long>()
+
+    private val lastBeepById = mutableMapOf<String, Long>()
+    private val lastVoiceByKey = mutableMapOf<String, Long>()
+    private var activeSpeechRequestId: Long? = null
+    private var activeSpeechPriority: FeedbackPriority = FeedbackPriority.LOW
+    private var activeSpeechUntilNs: Long = 0L
+
+    override fun submit(event: FeedbackEvent) {
+        val nowNs = event.stamp.timeNs
+        when (event) {
+            is FeedbackEvent.HapticPulse -> submitHaptic(event)
+            is FeedbackEvent.SpatialBeep -> handleBeep(event, nowNs)
+            is FeedbackEvent.VoiceAnnouncement -> handleVoice(event, nowNs)
+        }
+    }
+
+    override fun submitHaptic(event: FeedbackEvent.HapticPulse, distanceM: Float?): Boolean {
+        val key = event.cooldownKey ?: event.id
+        val now = event.stamp.timeNs
+        val critical = event.priority == FeedbackPriority.CRITICAL
+        val base = if (critical) criticalHapticCooldownNs else warnHapticCooldownNs
+        // Shorten by at most 25% near contact, leaving a quiet interval between pulses.
+        val nearRange = if (critical) 0.45f else 1.2f
+        val proximity = if (distanceM != null && distanceM.isFinite()) {
+            (1f - distanceM / nearRange).coerceIn(0f, 1f)
+        } else 0f
+        val cooldown = base - (base * 0.25 * proximity).toLong()
+        val last = lastPulseByKey[key]
+        if (last != null && now - last in 0 until cooldown) return false
+        pruneCooldownMap(lastPulseByKey, now)
+        lastPulseByKey[key] = now
+        output.triggerHaptic(event)
+        return true
+    }
+
+    override fun cancelRequest(requestId: Long) {
+        if (activeSpeechRequestId == requestId) {
+            output.stopSpeech()
+            activeSpeechRequestId = null
+            activeSpeechPriority = FeedbackPriority.LOW
+            activeSpeechUntilNs = 0L
+        }
+    }
+
+    override fun reset() {
+        lastPulseByKey.clear()
+        resetAudio()
+    }
+
+    override fun resetAudio() {
+        lastBeepById.clear()
+        lastVoiceByKey.clear()
+        activeSpeechRequestId = null
+        activeSpeechPriority = FeedbackPriority.LOW
+        activeSpeechUntilNs = 0L
+        output.stopSpeech()
+    }
+
+    private fun handleBeep(event: FeedbackEvent.SpatialBeep, nowNs: Long) {
+        val cooldown = if (event.priority == FeedbackPriority.CRITICAL) {
+            criticalBeepCooldownNs
+        } else {
+            warnBeepCooldownNs
+        }
+        val prev = lastBeepById[event.id]
+        if (prev != null && nowNs - prev < cooldown) return
+
+        if (event.priority == FeedbackPriority.CRITICAL &&
+            nowNs < activeSpeechUntilNs &&
+            activeSpeechPriority.level < FeedbackPriority.CRITICAL.level
+        ) {
+            output.stopSpeech()
+            activeSpeechRequestId = null
+            activeSpeechUntilNs = 0L
+        }
+
+        pruneCooldownMap(lastBeepById, nowNs)
+        lastBeepById[event.id] = nowNs
+        output.playSpatialBeep(event)
+    }
+
+    private fun handleVoice(event: FeedbackEvent.VoiceAnnouncement, nowNs: Long) {
+        val dedupKey = event.cooldownKey ?: event.text
+        val prev = lastVoiceByKey[dedupKey]
+        if (prev != null && nowNs - prev < voiceCooldownNs) return
+
+        val speechBusy = nowNs < activeSpeechUntilNs
+        if (speechBusy && event.priority.level < activeSpeechPriority.level) {
+            return
+        }
+
+        val shouldInterrupt = speechBusy && event.priority.level >= activeSpeechPriority.level
+        output.speak(event, interruptCurrent = shouldInterrupt)
+
+        pruneCooldownMap(lastVoiceByKey, nowNs)
+        lastVoiceByKey[dedupKey] = nowNs
+        activeSpeechRequestId = event.requestId
+        activeSpeechPriority = event.priority
+        // Estimate speech duration (~140 ms per character, min 1.2 s)
+        val estimatedDurationNs = (event.text.length.coerceAtLeast(8) * 140_000_000L)
+        activeSpeechUntilNs = nowNs + estimatedDurationNs
+    }
+
+    private fun pruneCooldownMap(
+        map: MutableMap<String, Long>,
+        nowNs: Long,
+        maxAgeNs: Long = 30_000_000_000L,
+        maxEntries: Int = 128,
+    ) {
+        if (map.size < maxEntries) return
+        val iter = map.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next()
+            if (nowNs - entry.value > maxAgeNs) {
+                iter.remove()
+            }
+        }
+        while (map.size >= maxEntries) {
+            val oldestKey = map.minByOrNull { it.value }?.key ?: break
+            map.remove(oldestKey)
+        }
+    }
+}

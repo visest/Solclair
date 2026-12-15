@@ -1,0 +1,304 @@
+package com.blindassist.shared.ios
+
+import com.blindassist.contracts.DrawCommand
+import com.blindassist.contracts.FeedbackEvent
+import com.blindassist.contracts.FeedbackOutputPort
+import com.blindassist.contracts.InferenceRequest
+import com.blindassist.contracts.LightPerceptionGrid
+import com.blindassist.contracts.PeripheralLightArrayPort
+import com.blindassist.contracts.PlatformCapabilities
+import com.blindassist.contracts.PrivacyPolicy
+import com.blindassist.contracts.RecognitionBackend
+import com.blindassist.contracts.RecognitionMode
+import com.blindassist.contracts.RecognitionResult
+import com.blindassist.contracts.RecognitionRouter
+import com.blindassist.contracts.RecognitionTask
+import com.blindassist.contracts.SceneRenderPort
+import com.blindassist.contracts.SensorFrame
+import com.blindassist.contracts.SensorInputPort
+import com.blindassist.feature.enhancement.DefaultEnhancementPlanner
+import com.blindassist.feature.feedback.DefaultFeedbackArbiter
+import com.blindassist.feature.input.DefaultSensorInputNormalizer
+import com.blindassist.feature.obstacle.DefaultObstaclePerceptionEngine
+import com.blindassist.feature.pointing.DefaultPointingLocatorEngine
+import com.blindassist.feature.recognition.DefaultRecognitionRouter
+import com.blindassist.orchestrator.AssistUiState
+import com.blindassist.orchestrator.BlindAssistOrchestrator
+import com.blindassist.testing.fakes.SimulatedImageQuality
+import com.blindassist.testing.fakes.SimulatedPointingMode
+import com.blindassist.testing.fakes.SimulatedRoomSensorInput
+import com.blindassist.testing.fakes.StubRecognitionBackend
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+
+/** Start asynchronous recognition and return promptly. Completion can arrive on any queue. */
+fun interface IosPlatformRecognitionBackend {
+    fun recognize(request: InferenceRequest, completion: (RecognitionResult) -> Unit)
+}
+
+/** Objective-C / Swift protocol handler avoiding KotlinUnit closure return-type bridging. */
+interface IosRecognitionResultHandler {
+    val isCancelled: Boolean
+    fun onResult(result: RecognitionResult)
+}
+
+/** Objective-C / Swift friendly async backend with explicit request cancellation hook. */
+interface IosPlatformAsyncRecognitionBackend {
+    fun recognize(request: InferenceRequest, handler: IosRecognitionResultHandler)
+    fun cancel(requestId: Long) {}
+}
+
+interface IosStateListener {
+    fun onStateChanged(state: AssistUiState)
+}
+
+interface IosPlatformFeedbackListener : FeedbackOutputPort
+interface IosPlatformRenderListener : SceneRenderPort
+interface IosPeripheralLightArrayListener : PeripheralLightArrayPort
+
+internal expect fun callbackDispatcher(): CoroutineDispatcher
+
+private class PlatformBackend(
+    private val callback: IosPlatformRecognitionBackend,
+    override val requiredPrivacy: PrivacyPolicy,
+) : RecognitionBackend {
+    private val cloud = requiredPrivacy == PrivacyPolicy.CLOUD_ALLOWED
+    override val backendId = if (cloud) "ios-cloud" else "ios-local"
+    override val priority = if (cloud) 100 else 50
+    override val supportedTasks = setOf(RecognitionTask.OBJECT_IDENTIFY, RecognitionTask.TEXT_OCR)
+
+    override suspend fun recognize(request: InferenceRequest): RecognitionResult =
+        suspendCancellableCoroutine { continuation ->
+            val completed = MutableStateFlow(false)
+            callback.recognize(request) { result ->
+                if (continuation.isActive && completed.compareAndSet(false, true)) continuation.resume(result)
+            }
+        }
+}
+
+private class PlatformAsyncBackend(
+    private val backend: IosPlatformAsyncRecognitionBackend,
+    override val requiredPrivacy: PrivacyPolicy,
+) : RecognitionBackend {
+    private val cloud = requiredPrivacy == PrivacyPolicy.CLOUD_ALLOWED
+    override val backendId = if (cloud) "ios-cloud" else "ios-local"
+    override val priority = if (cloud) 100 else 50
+    override val supportedTasks = setOf(RecognitionTask.OBJECT_IDENTIFY, RecognitionTask.TEXT_OCR)
+
+    override suspend fun recognize(request: InferenceRequest): RecognitionResult =
+        suspendCancellableCoroutine { continuation ->
+            val completed = MutableStateFlow(false)
+            val handler = object : IosRecognitionResultHandler {
+                override val isCancelled: Boolean
+                    get() = !continuation.isActive
+
+                override fun onResult(result: RecognitionResult) {
+                    if (continuation.isActive && completed.compareAndSet(false, true)) {
+                        continuation.resume(result)
+                    }
+                }
+            }
+            continuation.invokeOnCancellation {
+                backend.cancel(request.requestId)
+            }
+            backend.recognize(request, handler)
+        }
+}
+
+private class ExternalInput : SensorInputPort {
+    val latest = MutableStateFlow<SensorFrame?>(null)
+    override val frames = latest.filterNotNull()
+    override val capabilities = MutableStateFlow(
+        PlatformCapabilities("ARKit", true, true, false, true, true),
+    )
+}
+
+/** iOS delivers state and platform callbacks on the main queue. Call stop when the view closes. */
+class IosAssistFacade internal constructor(
+    dispatcher: CoroutineDispatcher,
+    imageDispatcher: CoroutineDispatcher,
+) {
+    constructor() : this(callbackDispatcher(), Dispatchers.Default)
+
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val simulated = SimulatedRoomSensorInput()
+    private val external = ExternalInput()
+    private val stub = StubRecognitionBackend()
+    private val observers = mutableListOf<Job>()
+    private var localBackend: RecognitionBackend? = null
+    private var cloudBackend: RecognitionBackend? = null
+    private var feedback: IosPlatformFeedbackListener? = null
+    private var renderer: IosPlatformRenderListener? = null
+    private var lightArrayListener: IosPeripheralLightArrayListener? = null
+    private var input: SensorInputPort? = null
+
+    private val output = object : FeedbackOutputPort {
+        override fun playSpatialBeep(event: FeedbackEvent.SpatialBeep) {
+            feedback?.playSpatialBeep(event)
+        }
+
+        override fun speak(event: FeedbackEvent.VoiceAnnouncement, interruptCurrent: Boolean) {
+            feedback?.speak(event, interruptCurrent)
+        }
+
+        override fun stopSpeech() {
+            feedback?.stopSpeech()
+        }
+
+        override fun triggerHaptic(event: FeedbackEvent.HapticPulse) {
+            feedback?.triggerHaptic(event)
+        }
+    }
+
+    private val scene = object : SceneRenderPort {
+        override fun render(commands: List<DrawCommand>) {
+            renderer?.render(commands)
+        }
+
+        override fun clear() {
+            renderer?.clear()
+        }
+    }
+
+    private val lightArray = object : PeripheralLightArrayPort {
+        override fun pushGrid(grid: LightPerceptionGrid) {
+            lightArrayListener?.pushGrid(grid)
+        }
+
+        override fun clear() {
+            lightArrayListener?.clear()
+        }
+    }
+
+    private val router = object : RecognitionRouter {
+        override suspend fun infer(request: InferenceRequest): RecognitionResult {
+            val backends = listOfNotNull(cloudBackend, localBackend, stub.takeIf { input === simulated })
+            return DefaultRecognitionRouter(backends).infer(request)
+        }
+    }
+
+    private val assist = BlindAssistOrchestrator(
+        inputNormalizer = DefaultSensorInputNormalizer(),
+        obstacleEngine = DefaultObstaclePerceptionEngine(),
+        enhancementPlanner = DefaultEnhancementPlanner(),
+        pointingEngine = DefaultPointingLocatorEngine(),
+        recognitionRouter = router,
+        feedbackArbiter = DefaultFeedbackArbiter(output),
+        sceneRenderer = scene,
+        imageDispatcher = imageDispatcher,
+        peripheralLightArray = lightArray,
+    )
+
+    private fun dispatch(action: () -> Unit) {
+        scope.launch { action() }
+    }
+
+    /** Register only on-device recognition here. Network backends use registerCloudRecognitionBackend. */
+    fun registerRecognitionBackend(backend: IosPlatformRecognitionBackend?) = dispatch {
+        localBackend = backend?.let { PlatformBackend(it, PrivacyPolicy.LOCAL_READBACK_ONLY) }
+    }
+
+    fun registerCloudRecognitionBackend(backend: IosPlatformRecognitionBackend?) = dispatch {
+        cloudBackend = backend?.let { PlatformBackend(it, PrivacyPolicy.CLOUD_ALLOWED) }
+    }
+
+    fun registerAsyncRecognitionBackend(backend: IosPlatformAsyncRecognitionBackend?) = dispatch {
+        localBackend = backend?.let { PlatformAsyncBackend(it, PrivacyPolicy.LOCAL_READBACK_ONLY) }
+    }
+
+    fun registerAsyncCloudRecognitionBackend(backend: IosPlatformAsyncRecognitionBackend?) = dispatch {
+        cloudBackend = backend?.let { PlatformAsyncBackend(it, PrivacyPolicy.CLOUD_ALLOWED) }
+    }
+
+    fun setFeedbackListener(listener: IosPlatformFeedbackListener?) = dispatch { feedback = listener }
+
+    fun setRenderListener(listener: IosPlatformRenderListener?) = dispatch { renderer = listener }
+
+    fun setLightArrayListener(listener: IosPeripheralLightArrayListener?) = dispatch {
+        if (lightArrayListener !== listener) {
+            lightArrayListener?.clear()
+            lightArrayListener = listener
+        }
+    }
+
+    fun addStateObserver(observer: (AssistUiState) -> Unit) = dispatch {
+        observers += scope.launch { assist.uiState.collect { observer(it) } }
+    }
+
+    fun addStateListener(listener: IosStateListener) = dispatch {
+        observers += scope.launch { assist.uiState.collect { listener.onStateChanged(it) } }
+    }
+
+    fun notifySensorInterrupted() = dispatch {
+        if (input === external) {
+            external.latest.value = null
+            assist.notifySensorInterrupted()
+        }
+    }
+
+    private fun start(source: SensorInputPort) = dispatch {
+        external.latest.value = null
+        input = source
+        assist.start(scope, source)
+    }
+
+    fun startSimulatedMode() = start(simulated)
+
+    fun startExternalSensorMode() = start(external)
+
+    fun pushExternalSensorFrame(frame: SensorFrame) = dispatch {
+        if (input === external) external.latest.value = frame
+    }
+
+    fun toggleEnhancement() = dispatch { assist.updateEnhancementConfig { it.copy(enabled = !it.enabled) } }
+
+    fun cycleContrastPreset() = dispatch { assist.cycleContrastPreset() }
+
+    fun toggleMagnifierViewport() = dispatch { assist.toggleMagnifierViewport() }
+
+    fun toggleLightPerceptionMode() = dispatch { assist.toggleLightPerceptionMode() }
+
+    fun cycleRecognitionMode() = dispatch {
+        val current = assist.uiState.value.recognitionMode
+        assist.setRecognitionMode(
+            if (current == RecognitionMode.OFFLINE_ONLY) RecognitionMode.HYBRID_CLOUD else RecognitionMode.OFFLINE_ONLY,
+        )
+    }
+
+    fun cycleSimulatedPointing() = dispatch {
+        val modes = SimulatedPointingMode.entries
+        simulated.setPointingMode(modes[(simulated.getPointingMode().ordinal + 1) % modes.size])
+    }
+
+    fun cycleSimulatedControllerMode() = dispatch { simulated.cycleControllerMode() }
+
+    fun toggleSimulatedApproach() = dispatch {
+        simulated.setCriticalApproach(!simulated.isCriticalApproachActive())
+    }
+
+    fun setSimulatedImageQuality(quality: SimulatedImageQuality) = dispatch { simulated.setImageQuality(quality) }
+
+    fun setVoiceMuted(muted: Boolean) = dispatch { assist.setVoiceMuted(muted) }
+
+    /** Releases Swift callbacks. Re-register them before starting another session. */
+    fun stop() = dispatch {
+        input = null
+        assist.stop()
+        external.latest.value = null
+        observers.forEach { it.cancel() }
+        observers.clear()
+        localBackend = null
+        cloudBackend = null
+        feedback = null
+        renderer = null
+        lightArrayListener = null
+    }
+}

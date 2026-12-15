@@ -4,6 +4,11 @@
 
     <uses-permission android:name="com.picovr.permission.SPATIAL_DATA" />
     <uses-permission android:name="com.picovr.permission.HAND_TRACKING" />
+    <uses-permission android:name="android.permission.CAMERA" />
+
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
 
     <application
         android:name=".platform.SpatialApplication"
@@ -15,6 +20,10 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.PicoSpatialStarterTheme"
         tools:targetApi="31">
+
+        <meta-data
+            android:name="pico.spatial.use_experimental_api"
+            android:value="1" />
 
         <activity
             android:name=".platform.LaunchActivity"

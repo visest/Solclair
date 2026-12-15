@@ -1,0 +1,127 @@
+package com.blindassist.contracts
+
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * Module 1: Platform-agnostic sensor input stream.
+ */
+interface SensorInputPort {
+    val frames: Flow<SensorFrame>
+    val capabilities: StateFlow<PlatformCapabilities>
+}
+
+/**
+ * Module 1 (pure normalizer): Validates tracking health, estimates velocity, filters invalid frames.
+ */
+interface SensorInputNormalizer {
+    fun normalize(raw: SensorFrame): SensorFrame
+    fun reset()
+}
+
+/**
+ * Module 2: Real-time obstacle perception (geometry + optional semantic cache).
+ */
+interface ObstaclePerceptionEngine {
+    fun evaluate(
+        frame: SensorFrame,
+        semanticCache: List<TrackedObject> = emptyList(),
+    ): List<Hazard>
+}
+
+/**
+ * Module 3: Low-vision MR visual enhancement planner.
+ */
+interface EnhancementPlanner {
+    fun plan(
+        frame: SensorFrame,
+        hazards: List<Hazard>,
+        pointingTarget: PointingTarget?,
+        config: EnhancementConfig = EnhancementConfig(),
+    ): List<DrawCommand>
+
+    fun planLightGrid(
+        frame: SensorFrame,
+        hazards: List<Hazard>,
+        config: EnhancementConfig = EnhancementConfig(),
+    ): LightPerceptionGrid? = null
+}
+
+/** Hardware port for external low-vision LED array glasses or visors over BLE or USB-Serial. */
+interface PeripheralLightArrayPort {
+    fun pushGrid(grid: LightPerceptionGrid)
+    fun clear()
+
+    companion object {
+        val NO_OP = object : PeripheralLightArrayPort {
+            override fun pushGrid(grid: LightPerceptionGrid) = Unit
+            override fun clear() = Unit
+        }
+    }
+}
+
+/**
+ * Module 4: Finger pointing locator and dwell-lock state machine.
+ */
+interface PointingLocatorEngine {
+    fun update(frame: SensorFrame): PointingTarget?
+    fun reset()
+}
+
+/**
+ * Module 5: Pluggable AI recognition engine (local LiteRT / offline OCR / cloud VLM).
+ */
+interface RecognitionBackend {
+    val backendId: String
+    val supportedTasks: Set<RecognitionTask>
+    val requiredPrivacy: PrivacyPolicy
+    val priority: Int
+
+    suspend fun recognize(request: InferenceRequest): RecognitionResult
+}
+
+interface RecognitionRouter {
+    suspend fun infer(request: InferenceRequest): RecognitionResult
+}
+
+/**
+ * Module 6: Feedback priority arbiter and audio/TTS output port.
+ */
+interface FeedbackOutputPort {
+    fun triggerHaptic(event: FeedbackEvent.HapticPulse) {}
+    fun playSpatialBeep(event: FeedbackEvent.SpatialBeep)
+    fun speak(event: FeedbackEvent.VoiceAnnouncement, interruptCurrent: Boolean)
+    fun stopSpeech()
+}
+
+interface FeedbackArbiter {
+    fun submit(event: FeedbackEvent)
+
+    /** Returns true only when the pulse was forwarded to the output. */
+    fun submitHaptic(event: FeedbackEvent.HapticPulse, distanceM: Float? = null): Boolean {
+        submit(event)
+        return true
+    }
+
+    fun resetAudio() = reset()
+    fun cancelRequest(requestId: Long)
+    fun reset()
+}
+
+/**
+ * Platform renderer port for applying abstract DrawCommands to the 3D spatial scene.
+ */
+interface SceneRenderPort {
+    fun render(commands: List<DrawCommand>)
+    fun clear()
+}
+
+/**
+ * Deferred Map/Navigation port (implemented later via phone companion or headset GNSS).
+ */
+interface NavigationPort {
+    val instructions: Flow<RouteInstruction>
+    val locationFix: StateFlow<LocationFix?>
+    suspend fun startGuidance(destination: GeoPoint)
+    fun stopGuidance()
+}

@@ -41,6 +41,7 @@ android {
 }
 
 dependencies {
+    implementation(libs.spatial.ml.securemr)
     implementation(project(":core:contracts"))
     implementation(project(":core:geometry"))
     implementation(project(":core:orchestrator"))
@@ -51,6 +52,7 @@ dependencies {
     implementation(project(":feature:recognition"))
     implementation(project(":feature:feedback"))
     implementation(project(":adapter:pico"))
+    implementation(project(":adapter:ai-android"))
     implementation(project(":testing:fakes"))
 
     implementation(libs.androidx.core.ktx)

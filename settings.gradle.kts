@@ -40,6 +40,8 @@ include(
     ":feature:pointing",
     ":feature:recognition",
     ":feature:feedback",
-    ":adapter:pico",
     ":testing:fakes",
+    ":shared:ios-kit",
+    ":adapter:pico",
+    ":adapter:ai-android",
 )
