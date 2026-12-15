@@ -51,6 +51,14 @@ enum class RenderedVideoScene(
         assetPath = "test_videos/scene4_real_2d_objects.mp4",
         titleZh = "实景2D视频4: 桌椅门廊与街景识别",
     ),
+    SCENE5_DYNAMIC_DISTRACTORS(
+        assetPath = "test_videos/scene5_dynamic_street_distractors.mp4",
+        titleZh = "3D动态5: 强干扰街景(车尾灯/倒影/红绿灯)",
+    ),
+    SCENE6_DYNAMIC_CROWD(
+        assetPath = "test_videos/scene6_dynamic_crowd_flow.mp4",
+        titleZh = "3D动态6: 双向穿行人群避障与抗干扰",
+    ),
 }
 
 /**
@@ -130,13 +138,23 @@ class RenderedVideoSceneSensorInput(
         var cursor = 0
         var loadedScene: RenderedVideoScene? = null
         var currentFrames: List<ByteArray> = emptyList()
+        var decodeRetries = 0
 
         while (true) {
             val scene = activeScene
             if (scene != loadedScene) {
                 val epochBeforeDecode = worldEpoch
                 val decoded = withContext(Dispatchers.IO) { getOrDecodeScene(scene) }
-                if (scene != activeScene || epochBeforeDecode != worldEpoch) continue
+                if (scene != activeScene || epochBeforeDecode != worldEpoch) {
+                    decodeRetries = 0
+                    continue
+                }
+                if (decoded.isEmpty() && decodeRetries < 5) {
+                    decodeRetries += 1
+                    delay(500L)
+                    continue
+                }
+                decodeRetries = 0
                 currentFrames = decoded
                 loadedScene = scene
                 cursor = 0
@@ -144,7 +162,13 @@ class RenderedVideoSceneSensorInput(
 
             val currentEpoch = worldEpoch
             if (scene != activeScene) continue
-            val activeStepMs = if (scene == RenderedVideoScene.SCENE4_REAL_2D_OBJECTS) 250L else frameIntervalMs
+            val activeStepMs = when (scene) {
+                RenderedVideoScene.SCENE4_REAL_2D_OBJECTS -> 250L
+                RenderedVideoScene.SCENE5_DYNAMIC_DISTRACTORS,
+                RenderedVideoScene.SCENE6_DYNAMIC_CROWD,
+                -> 200L
+                else -> frameIntervalMs
+            }
             frameId += 1L
             simTimeNs += activeStepMs * 1_000_000L
             val stamp = Stamp(frameId = frameId, timeNs = simTimeNs, worldEpoch = currentEpoch)
@@ -220,6 +244,9 @@ class RenderedVideoSceneSensorInput(
                 val rawBmp = retriever.getFrameAtTime(
                     tMs * 1000L,
                     MediaMetadataRetriever.OPTION_CLOSEST,
+                ) ?: retriever.getFrameAtTime(
+                    tMs * 1000L,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
                 )
                 if (rawBmp != null) {
                     val scaled = if (rawBmp.width != TARGET_W || rawBmp.height != TARGET_H) {
@@ -315,7 +342,99 @@ class RenderedVideoSceneSensorInput(
                     ),
                 )
             }
+            RenderedVideoScene.SCENE5_DYNAMIC_DISTRACTORS -> buildDynamicDistractorStreetBoxes(frameIdx)
+            RenderedVideoScene.SCENE6_DYNAMIC_CROWD -> buildDynamicCrowdBoxes(frameIdx)
         }
+
+    private fun buildDynamicDistractorStreetBoxes(frameIdx: Int): List<MeshBoxSummary> {
+        val t = (frameIdx % 45) * 0.20f
+        val list = ArrayList<MeshBoxSummary>(4)
+        list += MeshBoxSummary(
+            id = "vid5_caution_curb",
+            center = Vec3(-1.08f, 0.78f, -2.45f),
+            size = Vec3(0.62f, 0.90f, 0.20f),
+            semantic = SemanticClass.OBSTACLE_GENERIC,
+            label = "人行道警示围挡",
+            imageRoi = Roi(0.03f, 0.56f, 0.30f, 0.98f),
+        )
+        list += MeshBoxSummary(
+            id = "vid5_signal_pole",
+            center = Vec3(1.18f, 2.38f, -3.55f),
+            size = Vec3(0.46f, 1.12f, 0.30f),
+            semantic = SemanticClass.COLUMN,
+            label = "路口信号灯杆",
+            isPlanarSurfaceTarget = true,
+            imageRoi = Roi(0.68f, 0.04f, 0.95f, 0.48f),
+        )
+        if (t in 3.2f..8.4f) {
+            val u = (t - 3.2f) / 5.2f
+            val pedX = -2.1f + u * 4.2f
+            list += MeshBoxSummary(
+                id = "vid5_crosswalk_walker",
+                center = Vec3(pedX, 0.88f, -3.25f),
+                size = Vec3(0.48f, 1.72f, 0.42f),
+                semantic = SemanticClass.HUMAN,
+                isDynamic = true,
+            )
+        }
+        return list
+    }
+
+    private fun buildDynamicCrowdBoxes(frameIdx: Int): List<MeshBoxSummary> {
+        val t = (frameIdx % 45) * 0.20f
+        val humanSize = Vec3(0.48f, 1.72f, 0.42f)
+
+        val zAhead = -1.95f - 0.30f * t
+        val zLeft = -5.2f + ((t * 1.15f) % 5.4f)
+        val zRight = -5.8f + (((t + 1.8f) * 1.10f) % 5.6f)
+
+        val (cx1, cz1) = if (t <= 4.6f) {
+            val u = t / 4.6f
+            (-1.55f + u * 1.35f) to (-2.45f + u * 0.65f)
+        } else {
+            val u = (t - 4.6f) / 4.4f
+            (-0.20f + u * 2.10f) to (-1.80f - u * 0.50f)
+        }
+
+        val (cx2, cz2) = if (t <= 4.4f) {
+            val u = t / 4.4f
+            (-0.92f + u * 0.30f) to (-2.15f + u * 0.35f)
+        } else {
+            val u = (t - 4.4f) / 4.6f
+            (-0.62f - u * 1.15f) to (-1.80f + u * 1.10f)
+        }
+
+        val (ox, oz) = when {
+            t < 3.0f -> 0.12f to (-5.4f + t * 0.45f)
+            t <= 6.0f -> {
+                val u = (t - 3.0f) / 3.0f
+                (0.12f - u * 0.06f) to (-4.05f + u * 3.23f)
+            }
+            else -> {
+                val u = (t - 6.0f) / 3.0f
+                (0.06f + u * 1.35f) to (-0.82f - u * 0.35f)
+            }
+        }
+
+        return listOf(
+            MeshBoxSummary("ped_ahead", Vec3(-0.18f, 0.86f, zAhead), humanSize, SemanticClass.HUMAN, isDynamic = true),
+            MeshBoxSummary("ped_left_lane", Vec3(-1.48f, 0.86f, zLeft), humanSize, SemanticClass.HUMAN, isDynamic = true),
+            MeshBoxSummary("ped_right_lane", Vec3(1.50f, 0.86f, zRight), humanSize, SemanticClass.HUMAN, isDynamic = true),
+            MeshBoxSummary("ped_cross_1", Vec3(cx1, 0.86f, cz1), humanSize, SemanticClass.HUMAN, isDynamic = true),
+            MeshBoxSummary("ped_cross_2", Vec3(cx2, 0.86f, cz2), humanSize, SemanticClass.HUMAN, isDynamic = true),
+            MeshBoxSummary("ped_oncoming", Vec3(ox, 0.86f, oz), humanSize, SemanticClass.HUMAN, isDynamic = true),
+            MeshBoxSummary(
+                id = "vid6_concourse_exit",
+                center = Vec3(0.0f, 2.72f, -4.30f),
+                size = Vec3(1.16f, 0.42f, 0.12f),
+                semantic = SemanticClass.SCREEN,
+                label = "安全出口指示灯箱",
+                hasReadableText = true,
+                isPlanarSurfaceTarget = true,
+                imageRoi = Roi(0.35f, 0.14f, 0.65f, 0.30f),
+            ),
+        )
+    }
 
     private fun buildScenePointingRay(scene: RenderedVideoScene): Ray = when (scene) {
         RenderedVideoScene.SCENE1_CROSSWALK_SIGNAL ->
@@ -326,5 +445,9 @@ class RenderedVideoSceneSensorInput(
             Ray(Vec3(0.0f, 1.35f, -0.2f), Vec3(0.0f, 0.90f, -2.60f))
         RenderedVideoScene.SCENE4_REAL_2D_OBJECTS ->
             Ray(Vec3(0.0f, 1.35f, -0.2f), Vec3(0.0f, 0.0f, -1.90f))
+        RenderedVideoScene.SCENE5_DYNAMIC_DISTRACTORS ->
+            Ray(Vec3(0.1f, 1.35f, -0.2f), Vec3(1.08f, 1.03f, -3.35f))
+        RenderedVideoScene.SCENE6_DYNAMIC_CROWD ->
+            Ray(Vec3(0.0f, 1.35f, -0.2f), Vec3(0.0f, 1.37f, -4.10f))
     }
 }

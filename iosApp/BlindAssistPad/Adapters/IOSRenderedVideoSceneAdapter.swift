@@ -9,6 +9,8 @@ enum IOSRenderedVideoScene: Int, CaseIterable {
     case workzoneNoEntry = 1
     case indoorPublicSigns = 2
     case real2DObjects = 3
+    case dynamicDistractors = 4
+    case dynamicCrowd = 5
 
     var resourceName: String {
         switch self {
@@ -16,6 +18,8 @@ enum IOSRenderedVideoScene: Int, CaseIterable {
         case .workzoneNoEntry: return "scene2_workzone_no_entry"
         case .indoorPublicSigns: return "scene3_indoor_public_signs"
         case .real2DObjects: return "scene4_real_2d_objects"
+        case .dynamicDistractors: return "scene5_dynamic_street_distractors"
+        case .dynamicCrowd: return "scene6_dynamic_crowd_flow"
         }
     }
 
@@ -25,6 +29,8 @@ enum IOSRenderedVideoScene: Int, CaseIterable {
         case .workzoneNoEntry: return "3D视频2：施工警示与禁止通行"
         case .indoorPublicSigns: return "3D视频3：无障碍与安全出口牌"
         case .real2DObjects: return "实景2D视频4：桌椅门廊与街景识别"
+        case .dynamicDistractors: return "3D动态5：强干扰街景(车尾灯/倒影/红绿灯)"
+        case .dynamicCrowd: return "3D动态6：双向穿行人群避障与抗干扰"
         }
     }
 }
@@ -78,20 +84,25 @@ final class IOSRenderedVideoSceneAdapter {
 
     private func beginPlaybackLoop(scene: IOSRenderedVideoScene, images: [CGImage]) {
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.16, repeats: true) { [weak self] _ in
+        let stepSec: TimeInterval = (scene == .dynamicDistractors || scene == .dynamicCrowd) ? 0.20 : 0.16
+        let stepNs = Int64(stepSec * 1_000_000_000)
+        var simTimeNs: Int64 = 2_000_000_000
+        timer = Timer.scheduledTimer(withTimeInterval: stepSec, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.frameId += 1
-            let timeNs = self.frameId * 160_000_000
-            let stamp = Stamp(frameId: self.frameId, timeNs: timeNs, worldEpoch: self.worldEpoch)
+            simTimeNs += stepNs
+            let stamp = Stamp(frameId: self.frameId, timeNs: simTimeNs, worldEpoch: self.worldEpoch)
 
+            var currentIdx = 0
             var captured: CapturedImageFrame?
             if !images.isEmpty {
-                let cg = images[self.cursor % images.count]
+                currentIdx = self.cursor % images.count
+                let cg = images[currentIdx]
                 self.cursor = (self.cursor + 1) % images.count
                 captured = KmpImageConverter.fromCGImage(cg, stamp: stamp, targetWidth: 480, targetHeight: 360)
             }
 
-            let boxes = self.buildBoxes(for: scene)
+            let boxes = self.buildBoxes(for: scene, frameIdx: currentIdx)
             let pointReady = self.autoPointAtSign &&
                 (scene != .indoorPublicSigns || images.isEmpty || self.cursor >= images.count / 3)
             let ray = pointReady ? self.buildRay(for: scene) : nil
@@ -157,7 +168,7 @@ final class IOSRenderedVideoSceneAdapter {
         return frames
     }
 
-    private func buildBoxes(for scene: IOSRenderedVideoScene) -> [MeshBoxSummary] {
+    private func buildBoxes(for scene: IOSRenderedVideoScene, frameIdx: Int) -> [MeshBoxSummary] {
         switch scene {
         case .crosswalkSignal:
             return [
@@ -224,7 +235,7 @@ final class IOSRenderedVideoSceneAdapter {
                 )
             ]
         case .real2DObjects:
-            let slot = (self.cursor / 10) % 4
+            let slot = (frameIdx / 10) % 4
             return [
                 MeshBoxSummary(
                     id: "pure2d_slot_\(slot)",
@@ -236,6 +247,129 @@ final class IOSRenderedVideoSceneAdapter {
                     isDynamic: false,
                     isPlanarSurfaceTarget: true,
                     imageRoi: Roi(left: 0.14, top: 0.14, right: 0.86, bottom: 0.88)
+                )
+            ]
+        case .dynamicDistractors:
+            let t = Float(frameIdx % 45) * 0.20
+            var list: [MeshBoxSummary] = [
+                MeshBoxSummary(
+                    id: "vid5_caution_curb",
+                    center: Vec3(x: -1.08, y: 0.78, z: -2.45),
+                    size: Vec3(x: 0.62, y: 0.90, z: 0.20),
+                    semantic: .obstacleGeneric,
+                    label: "人行道警示围挡",
+                    hasReadableText: false,
+                    isDynamic: false,
+                    isPlanarSurfaceTarget: false,
+                    imageRoi: Roi(left: 0.03, top: 0.56, right: 0.30, bottom: 0.98)
+                ),
+                MeshBoxSummary(
+                    id: "vid5_signal_pole",
+                    center: Vec3(x: 1.18, y: 2.38, z: -3.55),
+                    size: Vec3(x: 0.46, y: 1.12, z: 0.30),
+                    semantic: .column,
+                    label: "路口信号灯杆",
+                    hasReadableText: false,
+                    isDynamic: false,
+                    isPlanarSurfaceTarget: true,
+                    imageRoi: Roi(left: 0.68, top: 0.04, right: 0.95, bottom: 0.48)
+                )
+            ]
+            if t >= 3.2 && t <= 8.4 {
+                let u = (t - 3.2) / 5.2
+                let pedX = -2.1 + u * 4.2
+                list.append(
+                    MeshBoxSummary(
+                        id: "vid5_crosswalk_walker",
+                        center: Vec3(x: pedX, y: 0.88, z: -3.25),
+                        size: Vec3(x: 0.48, y: 1.72, z: 0.42),
+                        semantic: .human,
+                        label: nil,
+                        hasReadableText: false,
+                        isDynamic: true,
+                        isPlanarSurfaceTarget: false,
+                        imageRoi: nil
+                    )
+                )
+            }
+            return list
+        case .dynamicCrowd:
+            let t = Float(frameIdx % 45) * 0.20
+            let humanSize = Vec3(x: 0.48, y: 1.72, z: 0.42)
+            let zAhead = -1.95 - 0.30 * t
+            let zLeft = -5.2 + (t * 1.15).truncatingRemainder(dividingBy: 5.4)
+            let zRight = -5.8 + ((t + 1.8) * 1.10).truncatingRemainder(dividingBy: 5.6)
+
+            let cx1: Float
+            let cz1: Float
+            if t <= 4.6 {
+                let u = t / 4.6
+                cx1 = -1.55 + u * 1.35
+                cz1 = -2.45 + u * 0.65
+            } else {
+                let u = (t - 4.6) / 4.4
+                cx1 = -0.20 + u * 2.10
+                cz1 = -1.80 - u * 0.50
+            }
+
+            let cx2: Float
+            let cz2: Float
+            if t <= 4.4 {
+                let u = t / 4.4
+                cx2 = -0.92 + u * 0.30
+                cz2 = -2.15 + u * 0.35
+            } else {
+                let u = (t - 4.4) / 4.6
+                cx2 = -0.62 - u * 1.15
+                cz2 = -1.80 + u * 1.10
+            }
+
+            let ox: Float
+            let oz: Float
+            if t < 3.0 {
+                ox = 0.12
+                oz = -5.4 + t * 0.45
+            } else if t <= 6.0 {
+                let u = (t - 3.0) / 3.0
+                ox = 0.12 - u * 0.06
+                oz = -4.05 + u * 3.23
+            } else {
+                let u = (t - 6.0) / 3.0
+                ox = 0.06 + u * 1.35
+                oz = -0.82 - u * 0.35
+            }
+
+            func humanBox(_ id: String, _ x: Float, _ z: Float) -> MeshBoxSummary {
+                MeshBoxSummary(
+                    id: id,
+                    center: Vec3(x: x, y: 0.86, z: z),
+                    size: humanSize,
+                    semantic: .human,
+                    label: nil,
+                    hasReadableText: false,
+                    isDynamic: true,
+                    isPlanarSurfaceTarget: false,
+                    imageRoi: nil
+                )
+            }
+
+            return [
+                humanBox("ped_ahead", -0.18, zAhead),
+                humanBox("ped_left_lane", -1.48, zLeft),
+                humanBox("ped_right_lane", 1.50, zRight),
+                humanBox("ped_cross_1", cx1, cz1),
+                humanBox("ped_cross_2", cx2, cz2),
+                humanBox("ped_oncoming", ox, oz),
+                MeshBoxSummary(
+                    id: "vid6_concourse_exit",
+                    center: Vec3(x: 0.0, y: 2.72, z: -4.30),
+                    size: Vec3(x: 1.16, y: 0.42, z: 0.12),
+                    semantic: .screen,
+                    label: "安全出口指示灯箱",
+                    hasReadableText: true,
+                    isDynamic: false,
+                    isPlanarSurfaceTarget: true,
+                    imageRoi: Roi(left: 0.35, top: 0.14, right: 0.65, bottom: 0.30)
                 )
             ]
         }
@@ -251,6 +385,10 @@ final class IOSRenderedVideoSceneAdapter {
             return Ray(origin: Vec3(x: 0.0, y: 1.35, z: -0.2), direction: Vec3(x: 0.0, y: 0.90, z: -2.60))
         case .real2DObjects:
             return Ray(origin: Vec3(x: 0.0, y: 1.35, z: -0.2), direction: Vec3(x: 0.0, y: 0.0, z: -1.90))
+        case .dynamicDistractors:
+            return Ray(origin: Vec3(x: 0.1, y: 1.35, z: -0.2), direction: Vec3(x: 1.08, y: 1.03, z: -3.35))
+        case .dynamicCrowd:
+            return Ray(origin: Vec3(x: 0.0, y: 1.35, z: -0.2), direction: Vec3(x: 0.0, y: 1.37, z: -4.10))
         }
     }
 }

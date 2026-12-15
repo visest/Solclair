@@ -29,6 +29,7 @@ object Salient2DSceneAnalyzer {
 
     private fun color(r: Int, g: Int, b: Int): Int = when {
         g >= 135 && (r >= 175 && b <= 75 || r >= 185 && b <= 85 && r - b >= 110) -> AMBER
+        r >= 152 && g >= 118 && b <= 58 && r >= g && r - b >= 100 && g - b >= 68 -> AMBER
         r >= 145 && r - g >= 65 && r - b >= 65 -> RED
         g >= 72 && g - r >= 22 && g - b >= 14 -> GREEN
         g >= 165 && g - r >= 48 && b <= g + 25 && (g - b >= 15 || b >= 110) -> GREEN
@@ -107,7 +108,43 @@ object Salient2DSceneAnalyzer {
             }
         }
         (crossing(frame) ?: crossingLadder(frame))?.let { detections += it }
-        return deduplicateNested(detections.sortedByDescending { it.confidence })
+        val filtered = rejectTwinVehicleTaillights(detections)
+        return deduplicateNested(filtered.sortedByDescending { it.confidence })
+    }
+
+    /**
+     * Suppresses horizontally paired symmetric red brake lights or amber turn/hazard lamps on the rear of a
+     * vehicle near/below the horizon (`centerY >= 0.36f`), while keeping elevated single or mast-mounted
+     * intersection traffic signals intact.
+     */
+    private fun rejectTwinVehicleTaillights(raw: List<Salient2DDetection>): List<Salient2DDetection> {
+        if (raw.size <= 1) return raw
+        return raw.filterIndexed { idx, cand ->
+            val isRedOrAmberLamp = cand.category == VisualSignCategory.TRAFFIC_LIGHT_RED ||
+                cand.category == VisualSignCategory.TRAFFIC_LIGHT_YELLOW
+            if (!isRedOrAmberLamp) return@filterIndexed true
+            val w1 = cand.roi.right - cand.roi.left
+            val h1 = cand.roi.bottom - cand.roi.top
+            val cx1 = (cand.roi.left + cand.roi.right) * 0.5f
+            val cy1 = (cand.roi.top + cand.roi.bottom) * 0.5f
+            if (cy1 < 0.36f) return@filterIndexed true
+            val hasVehicleTwin = raw.withIndex().any { (otherIdx, other) ->
+                if (otherIdx == idx || other.category != cand.category) return@any false
+                val w2 = other.roi.right - other.roi.left
+                val h2 = other.roi.bottom - other.roi.top
+                val cx2 = (other.roi.left + other.roi.right) * 0.5f
+                val cy2 = (other.roi.top + other.roi.bottom) * 0.5f
+                val maxW = maxOf(w1, w2)
+                val maxH = maxOf(h1, h2)
+                val area1 = w1 * h1
+                val area2 = w2 * h2
+                cy2 >= 0.36f &&
+                    minOf(area1, area2) >= maxOf(area1, area2) * 0.38f &&
+                    kotlin.math.abs(cy1 - cy2) <= maxH * 0.75f &&
+                    kotlin.math.abs(cx1 - cx2) in (maxW * 1.3f)..(maxW * 6.8f)
+            }
+            !hasVehicleTwin
+        }
     }
 
     private fun deduplicateNested(sorted: List<Salient2DDetection>): List<Salient2DDetection> {
@@ -166,13 +203,13 @@ object Salient2DSceneAnalyzer {
         val lampShape = kind != BLUE &&
             box.width >= minLampDim && box.height >= minLampDim &&
             count >= maxOf(24, (minLampDim * minLampDim) / 2) &&
-            ratio in 0.52f..1.65f && centerY in 0.02f..0.72f &&
+            ratio in 0.72f..1.42f && centerY in 0.02f..0.53f &&
             count >= box.area * 0.44f
         val plaqueShape = when (kind) {
             GREEN -> areaFraction >= 0.0018f && ratio in 1.35f..5.5f
             BLUE -> areaFraction >= 0.004f && ratio in 0.68f..1.55f
             RED -> areaFraction >= 0.004f && ratio in 0.70f..1.42f
-            else -> areaFraction >= 0.005f && ratio in 0.5f..2.5f
+            else -> areaFraction >= 0.005f && ratio in 0.62f..2.2f
         }
         if (!lampShape && !plaqueShape) return null
 
@@ -229,7 +266,9 @@ object Salient2DSceneAnalyzer {
 
         if (plaqueShape) {
             when (kind) {
-                GREEN -> if (surround < 0.35f && plaqueColor >= box.area * 0.35f &&
+                GREEN -> if ((surround < 0.35f || ratio >= 1.75f && whiteRatio >= 0.08f) &&
+                    plaqueColor >= box.area * 0.35f &&
+                    darkRatio <= 0.14f && (plaqueColor + white) >= box.area * 0.68f &&
                     whiteRatio in 0.05f..0.55f && glyph >= box.area * 0.03f
                 ) return found(VisualSignCategory.SIGN_EMERGENCY_EXIT, 0.77f + 0.14f * fill)
                 BLUE -> if (fill >= 0.35f && plaqueColor >= box.area * 0.35f &&
@@ -241,8 +280,10 @@ object Salient2DSceneAnalyzer {
                 RED -> if (surround < 0.45f && hasWhiteBar(frame, box)) {
                     return found(VisualSignCategory.SIGN_NO_ENTRY, 0.85f + 0.10f * fill)
                 }
-                AMBER -> if (plaqueColor >= box.area * 0.20f && darkRatio in 0.08f..0.48f &&
-                    (surround < 0.45f || areaFraction >= 0.02f) && hasInteriorInk(frame, box)
+                AMBER -> if (fill >= 0.36f && plaqueColor >= box.area * 0.20f && darkRatio in 0.08f..0.48f &&
+                    (surround < 0.45f || areaFraction >= 0.02f) &&
+                    hasCleanCautionVerticalMargins(frame, box) &&
+                    hasInteriorInk(frame, box)
                 ) return found(VisualSignCategory.SIGN_CAUTION_HAZARD, 0.78f + 0.12f * fill)
             }
         }
@@ -372,6 +413,33 @@ object Salient2DSceneAnalyzer {
         return true
     }
 
+    /**
+     * Real caution boards, diamonds, and triangles enclose their dark symbol inside yellow top & bottom margins,
+     * whereas a pedestrian wearing a yellow jacket with black backpack straps / dark shirt / sleeve gaps has
+     * dark vertical bands piercing directly through the top shoulder edge or bottom waist edge.
+     */
+    private fun hasCleanCautionVerticalMargins(frame: CapturedImageFrame, box: Bounds): Boolean {
+        val pixels = frame.rgbaBytes
+        val topH = maxOf(2, box.height / 10)
+        val botH = maxOf(2, box.height / 14)
+
+        fun darkFraction(y0: Int, y1: Int): Float {
+            val total = maxOf(1, (y1 - y0) * box.width)
+            var dark = 0
+            for (y in y0 until y1) {
+                var i = (y * frame.width + box.left) * 4
+                repeat(box.width) {
+                    if (luma(pixels.u(i), pixels.u(i + 1), pixels.u(i + 2)) <= 58) dark++
+                    i += 4
+                }
+            }
+            return dark.toFloat() / total
+        }
+
+        return darkFraction(box.top, minOf(box.bottom, box.top + topH)) <= 0.12f &&
+            darkFraction(maxOf(box.top, box.bottom - botH), box.bottom) <= 0.14f
+    }
+
     // Only count dark marks between yellow pixels, excluding corners around a round lamp.
     private fun hasInteriorInk(frame: CapturedImageFrame, box: Bounds): Boolean {
         val pixels = frame.rgbaBytes
@@ -448,7 +516,7 @@ object Salient2DSceneAnalyzer {
             val col = stripeColumn(frame, x, yStart, yEnd) ?: continue
             val prev = band
             if (prev == null || x - prev.right > frame.width / 8) {
-                if (hits >= 4 && prev != null && prev.width >= frame.width * 0.16f) break
+                if (hits >= 4 && prev != null && prev.width >= frame.width * 0.20f) break
                 hits = 1
                 band = col
             } else {
@@ -457,7 +525,7 @@ object Salient2DSceneAnalyzer {
             }
         }
         val found = band ?: return null
-        if (hits < 4 || found.width < frame.width * 0.16f) return null
+        if (hits < 4 || found.width < frame.width * 0.20f) return null
         return Salient2DDetection(
             VisualSignCategory.ZEBRA_CROSSING,
             found.roi(frame),

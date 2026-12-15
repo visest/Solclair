@@ -128,18 +128,27 @@ fun HomePage() {
     }
 
     val initialSourceMode = when (launchPreset) {
-        "video_signal", "video_workzone", "video_signs_ocr", "video_2d_objects" -> PicoInputSourceMode.VIDEO_3D_SCENE
+        "video_signal",
+        "video_workzone",
+        "video_signs_ocr",
+        "video_2d_objects",
+        "video_distractors",
+        "video_crowd",
+        "video_crowd_dark",
+        -> PicoInputSourceMode.VIDEO_3D_SCENE
         else -> PicoInputSourceMode.SIMULATED_ROOM
     }
     val initialVideoScene = when (launchPreset) {
         "video_workzone" -> RenderedVideoScene.SCENE2_WORKZONE_NO_ENTRY
         "video_signs_ocr" -> RenderedVideoScene.SCENE3_INDOOR_SIGNS
         "video_2d_objects" -> RenderedVideoScene.SCENE4_REAL_2D_OBJECTS
+        "video_distractors" -> RenderedVideoScene.SCENE5_DYNAMIC_DISTRACTORS
+        "video_crowd", "video_crowd_dark" -> RenderedVideoScene.SCENE6_DYNAMIC_CROWD
         else -> RenderedVideoScene.SCENE1_CROSSWALK_SIGNAL
     }
     val initialViewerMode = when (launchPreset) {
         "low_vision" -> DisplayViewerMode.LOW_VISION_CONTOUR
-        "dark_isolation" -> DisplayViewerMode.SEVERE_DARK_ISOLATION
+        "dark_isolation", "video_crowd_dark" -> DisplayViewerMode.SEVERE_DARK_ISOLATION
         else -> DisplayViewerMode.TESTER_TRANSLUCENT
     }
 

@@ -5,7 +5,7 @@ An open-source, modular **Mixed-Reality Blind Guidance & Low-Vision Visual Enhan
 ## Core Capabilities
 
 1. **Walking Obstacle Perception & Multi-Modal Guidance**
-   - 3D swept-body clearance, azimuth (`SpatialMath`), and Time-to-Collision (TTC) risk grading (`CRITICAL` / `WARN` / `LOW` / Fail-Closed `UNKNOWN` on tracking loss).
+   - 3D swept-body clearance, azimuth (`SpatialMath`), relative-velocity **Closest-Point-of-Approach (`CPA`) / `TTC` dynamic crowd filtering** (suppressing false alarms on receding same-direction and safe lateral passersby while promoting collision-course oncoming walkers early to `CRITICAL`), and Fail-Closed `UNKNOWN` on tracking loss.
    - **3D Positional Radar Audio**: PICO `ObjectAudioComponent` (`DistanceAttenuationMode.INVERSE_SQUARED`) + iOS `AVFoundation` spatial audio cues + preemptive Chinese TTS (`CRITICAL` immediately interrupts ongoing OCR readout).
    - **Directional Controller Haptics (`HapticPulsePlanner`)**: Dual-controller left/right/both spatial vibration pulses (`LocalHandControllerHaptic` on PICO; `CoreHaptics` on iPad) + single-controller cane-friendly cadence encoding with anti-desensitization duty cycle.
 
@@ -20,9 +20,9 @@ An open-source, modular **Mixed-Reality Blind Guidance & Low-Vision Visual Enhan
    - **100% Offline Bundled OCR + Optional Cloud VLM Fallback**: Bundled Google ML Kit Chinese OCR (`com.google.mlkit:text-recognition-chinese`) on PICO/Android and Apple `Vision` (`VNRecognizeTextRequest` `zh-Hans`/`en-US`) on iPadOS, plus pluggable OpenAI-compatible Multimodal Cloud VLM (`HYBRID_CLOUD` mode, uploading only cropped ROIs and automatically falling back to offline engines when unconfigured or offline).
 
 4. **Real-Time 2D Traffic-Light, Sign & Neural Everyday-Object Recognition + 3D/Real Video Verification**
-   - Pure-KMP `Salient2DSceneAnalyzer` (`< 1 ms` per `480×360` RGBA frame) + `Visual2DSignRecognitionBackend` detecting 8 key categories in both passive ~3 Hz scene watch and active pointing: Red/Yellow/Green Traffic Lights, Horizontal & Longitudinal Ladder Zebra Crossings, Emergency Exit Signs, ISO Wheelchair Accessible Plaques, No-Entry Signs, and Construction Caution Signs.
+   - Pure-KMP `Salient2DSceneAnalyzer` (`< 1 ms` per `480×360` RGBA frame, hardened against twin vehicle brake taillights, wet-road reflections, sunlit tree canopies, commercial banners, and bright pedestrian clothing) + `Visual2DSignRecognitionBackend` detecting 8 key categories in both passive ~3 Hz scene watch and active pointing: Red/Yellow/Green Traffic Lights, Horizontal & Longitudinal Ladder Zebra Crossings, Emergency Exit Signs, ISO Wheelchair Accessible Plaques, No-Entry Signs, and Construction Caution Signs.
    - Bundled 100% offline 2D neural object classification on both platforms (`MlKitOffline2DObjectBackend` via `com.google.mlkit:image-labeling` MobileNet on PICO/Android; `VNClassifyImageRequest` with Chinese semantic mapping on iPadOS) identifying everyday 2D objects (chairs, desks/tables, vehicles/cars, bicycles, doors, stairs, screens, bottles/cups) with zero network or GMS dependency.
-   - Four bundled `.mp4` test videos (`scene1_crosswalk_traffic_light.mp4`, `scene2_workzone_no_entry.mp4`, `scene3_indoor_public_signs.mp4`, `scene4_real_2d_objects.mp4`) decoded live on both PICO (`RenderedVideoSceneSensorInput`) and iPadOS (`IOSRenderedVideoSceneAdapter`).
+   - Six bundled `.mp4` test videos (`scene1_crosswalk_traffic_light.mp4`, `scene2_workzone_no_entry.mp4`, `scene3_indoor_public_signs.mp4`, `scene4_real_2d_objects.mp4`, `scene5_dynamic_street_distractors.mp4`, `scene6_dynamic_crowd_flow.mp4`) decoded live with synchronized 3D static & dynamic crowd trajectories on both PICO (`RenderedVideoSceneSensorInput`) and iPadOS (`IOSRenderedVideoSceneAdapter`).
 
 5. **Translucent Passthrough-First 3-State UI & Severe Low-Vision 88% Dark Isolation**
    - **State 1 (`TESTER_TRANSLUCENT`)**: Frosted translucent bottom AR-HUD + detachable right 3-tab testing sub-panel (true-color RGB + 2D sign/ROI overlay vs 3×3 Sobel magnifier, AMap companion pairing, 3D video switcher).

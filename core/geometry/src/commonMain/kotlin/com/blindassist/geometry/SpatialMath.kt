@@ -115,6 +115,13 @@ object SpatialMath {
         return sqrt(horizontalDist * horizontalDist + dy * dy)
     }
 
+    data class DynamicApproachMetrics(
+        val closingSpeedMps: Float,
+        val cpaClearanceM: Float,
+        val timeToCpaSec: Float?,
+        val effectiveTtcSec: Float?,
+    )
+
     /**
      * Estimates Time-To-Collision (seconds) given closing speed along vector from user to obstacle.
      */
@@ -129,6 +136,70 @@ object SpatialMath {
         val closingSpeed = velocity.x * toObs.x + velocity.z * toObs.z
         if (closingSpeed <= 0.10f) return null
         return max(0f, clearanceDistanceM) / closingSpeed
+    }
+
+    /**
+     * Evaluates 2D horizontal relative kinematics (Closest Point of Approach & corridor-gated TTC)
+     * between the walking user and a potentially moving obstacle/pedestrian.
+     */
+    fun evaluateDynamicApproach(
+        userPos: Vec3,
+        userVelocity: Vec3?,
+        obstaclePos: Vec3,
+        obstacleVelocity: Vec3?,
+        clearanceDistanceM: Float,
+        combinedRadiusM: Float = 0.62f,
+    ): DynamicApproachMetrics {
+        val uVx = userVelocity?.x ?: 0f
+        val uVz = userVelocity?.z ?: 0f
+        val oVx = obstacleVelocity?.x ?: 0f
+        val oVz = obstacleVelocity?.z ?: 0f
+
+        // Relative position r = p_obs - p_user; relative closing vector v_rel = v_user - v_obs
+        val rx = obstaclePos.x - userPos.x
+        val rz = obstaclePos.z - userPos.z
+        val rLen = sqrt(rx * rx + rz * rz)
+        val relVx = uVx - oVx
+        val relVz = uVz - oVz
+        val relSpeedSq = relVx * relVx + relVz * relVz
+
+        if (rLen < 1e-4f) {
+            return DynamicApproachMetrics(0f, 0f, 0f, 0f)
+        }
+        val closingSpeed = (rx * relVx + rz * relVz) / rLen
+        if (relSpeedSq < 0.01f || closingSpeed <= 0.10f) {
+            return DynamicApproachMetrics(
+                closingSpeedMps = closingSpeed,
+                cpaClearanceM = clearanceDistanceM,
+                timeToCpaSec = null,
+                effectiveTtcSec = null,
+            )
+        }
+
+        val tCpa = (rx * relVx + rz * relVz) / relSpeedSq
+        if (tCpa <= 0f) {
+            return DynamicApproachMetrics(
+                closingSpeedMps = closingSpeed,
+                cpaClearanceM = clearanceDistanceM,
+                timeToCpaSec = null,
+                effectiveTtcSec = null,
+            )
+        }
+
+        val missX = rx - relVx * tCpa
+        val missZ = rz - relVz * tCpa
+        val cpaCenterDist = sqrt(missX * missX + missZ * missZ)
+        val cpaClearance = max(0f, cpaCenterDist - combinedRadiusM)
+
+        // Only report an actionable collision TTC if the trajectory enters the personal safety corridor
+        val radialTtc = max(0f, clearanceDistanceM) / closingSpeed
+        val effectiveTtc = if (cpaClearance <= 0.55f) min(tCpa, radialTtc) else null
+        return DynamicApproachMetrics(
+            closingSpeedMps = closingSpeed,
+            cpaClearanceM = cpaClearance,
+            timeToCpaSec = tCpa,
+            effectiveTtcSec = effectiveTtc,
+        )
     }
 
     /**

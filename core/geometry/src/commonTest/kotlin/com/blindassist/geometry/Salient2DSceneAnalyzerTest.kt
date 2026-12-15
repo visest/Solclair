@@ -243,4 +243,50 @@ class Salient2DSceneAnalyzerTest {
             assertTrue(detect().isEmpty())
         }
     }
+
+    @Test
+    fun rejectsStreetDistractorsTwinTaillightsWetReflectionsTreeCanopyAndPedestrianClothes() {
+        // 1) Car rear with symmetric twin red brake taillights near/below horizon + wet asphalt red/green reflections
+        //    while an elevated red traffic light at y = 26 MUST still be detected cleanly!
+        Scene(scale = 2, background = 0x8f949c).apply {
+            // Road surface in lower half
+            rect(0, 56, 160, 64, 0x3b3e44)
+            // Elevated real red traffic signal on upper-left mast
+            lamp(0xf52620, y = 24)
+            // Dark car rear body ahead (x=66..118, y=46..74) with twin bright red brake lights at y=55
+            rect(66, 46, 52, 28, 0x181b20)
+            disk(74, 55, 5, 0xf2201d)
+            disk(110, 55, 5, 0xf2201d)
+            // Wet asphalt red & green reflections on lower road (y=86..104)
+            rect(26, 84, 14, 22, 0x1a1c20)
+            disk(33, 94, 6, 0x0ef04a)
+            rect(70, 86, 14, 20, 0x1a1c20)
+            disk(77, 96, 6, 0xf0221c)
+            checkOnly(VisualSignCategory.TRAFFIC_LIGHT_RED, Roi(24 / 160f, 18 / 120f, 37 / 160f, 31 / 120f))
+        }
+
+        // 2) Sunlit green tree canopy with dark branch shadows and bright sky holes + red commercial banner
+        //    without white horizontal bar + tall narrow yellow-black pedestrian jacket torso -> zero false positives!
+        Scene(scale = 2, background = 0xb8bec6).apply {
+            // Irregular green tree foliage with dark shaded pockets and sky gaps
+            disk(38, 28, 16, 0x1fa63c)
+            rect(26, 22, 10, 8, 0x192418)
+            rect(40, 30, 9, 8, 0x182216)
+            rect(34, 24, 5, 4, 0xeef4fa)
+            rect(43, 21, 4, 4, 0xeef4fa)
+            // Red storefront banner with small corner white dot (no central horizontal white bar)
+            rect(78, 16, 26, 24, 0xdc1e1a)
+            rect(82, 20, 5, 5, 0xffffff)
+            // Tall narrow yellow rain-jacket pedestrian torso (w=12, h=28 -> ratio=0.43) with black strap
+            rect(124, 48, 12, 28, 0xf4c214)
+            rect(128, 52, 3, 20, 0x161616)
+            // Close-up wide yellow jacket with sleeves + two black backpack straps piercing shoulder-to-waist
+            rect(56, 56, 36, 38, 0xf4c214)
+            rect(63, 56, 2, 38, 0x1e2024) // left armpit seam
+            rect(83, 56, 2, 38, 0x1e2024) // right armpit seam
+            rect(69, 56, 4, 38, 0x141416) // left backpack strap
+            rect(75, 56, 4, 38, 0x141416) // right backpack strap
+            assertTrue(detect().isEmpty(), detect().toString())
+        }
+    }
 }

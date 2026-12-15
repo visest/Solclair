@@ -410,4 +410,43 @@ class GuidanceIntegrationTest {
         // At t=100..450ms (350ms span), onset count must be at most 2 (>= 200ms onset-to-onset period, <= 4 Hz)
         assertEquals(listOf(100L, 300L), gridOnsets)
     }
+
+    @Test
+    fun multiPersonCrowdConsolidatesWarnChatterIntoCorridorGuidanceWhileKeepingCriticalPreemption() = runTest {
+        with(Session(this)) {
+            val pedLeft1 = Hazard("p1", Stamp(0, 0), Vec3(-0.7f, 0.9f, -1.7f), Vec3(0.5f, 1.7f, 0.5f), 1.65f, -24f, 2.2f, SemanticClass.HUMAN, "横向穿行行人", 0.9f, RiskLevel.WARN)
+            val pedLeft2 = Hazard("p2", Stamp(0, 0), Vec3(-0.4f, 0.9f, -1.9f), Vec3(0.5f, 1.7f, 0.5f), 1.85f, -14f, 2.4f, SemanticClass.HUMAN, "迎面行人", 0.9f, RiskLevel.WARN)
+            val pedLeft3 = Hazard("p3", Stamp(0, 0), Vec3(-0.9f, 0.9f, -1.5f), Vec3(0.5f, 1.7f, 0.5f), 1.55f, -30f, 2.0f, SemanticClass.HUMAN, "横向穿行行人", 0.9f, RiskLevel.WARN)
+
+            // t = 0 ms: left-heavy crowd enters -> emits a single consolidated right-corridor recommendation (zero WARN beep spam)
+            hazards = listOf(pedLeft1, pedLeft2)
+            frame(0)
+            assertEquals(listOf("前方人群穿行，建议靠右缓行"), voices.map { it.text })
+            assertTrue(beeps.isEmpty())
+
+            // t = 1200 ms & 2800 ms: new pedestrian IDs swap into rank #1 within the 8.5s quiet window -> zero extra voice chatter!
+            hazards = listOf(pedLeft3, pedLeft1, pedLeft2)
+            frame(1200)
+            hazards = listOf(pedLeft2.copy(distanceM = 1.48f), pedLeft3)
+            frame(2800)
+            assertEquals(1, voices.size)
+
+            // t = 3400 ms: an oncoming pedestrian breaches CRITICAL collision threshold -> preempts immediately!
+            val pedCritical = pedLeft2.copy(id = "p_crit", distanceM = 1.15f, azimuthDeg = 0f, ttcSec = 0.9f, risk = RiskLevel.CRITICAL)
+            hazards = listOf(pedCritical, pedLeft3)
+            frame(3400)
+            assertEquals(2, voices.size)
+            assertEquals(FeedbackPriority.CRITICAL, voices.last().priority)
+            assertTrue(voices.last().text.contains("迎面行人"))
+
+            // t = 3600 ms & 3800 ms: fast walker closes by 0.24 m every 200 ms -> beeps accelerate,
+            // but CRITICAL TTS does NOT cut off its own sentence mid-word within the 1.65 s utterance guard!
+            hazards = listOf(pedCritical.copy(distanceM = 0.91f), pedLeft3)
+            frame(3600)
+            hazards = listOf(pedCritical.copy(distanceM = 0.67f), pedLeft3)
+            frame(3800)
+            assertEquals(2, voices.size)
+            assertEquals(3, beeps.size)
+        }
+    }
 }
