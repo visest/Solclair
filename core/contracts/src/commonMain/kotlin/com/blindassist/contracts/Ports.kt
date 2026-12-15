@@ -131,6 +131,7 @@ interface NavigationPort {
     val instructions: Flow<RouteInstruction>
     val locationFix: StateFlow<LocationFix?>
     suspend fun startGuidance(destination: GeoPoint)
+    fun startDestinationByName(destinationName: String) = Unit
     fun stopGuidance()
 
     companion object {
@@ -140,6 +141,30 @@ interface NavigationPort {
             override val locationFix = MutableStateFlow<LocationFix?>(null).asStateFlow()
             override suspend fun startGuidance(destination: GeoPoint) = Unit
             override fun stopGuidance() = Unit
+        }
+    }
+}
+
+/**
+ * Cross-platform Always-On Wake-Word + Controller/Screen Push-To-Talk (PTT) voice control port.
+ * Starts automatically upon entering the application so blind and low-vision users can operate
+ * every feature 100% hands-free via wake word ("澄明" / "Solclair") or controller PTT button.
+ */
+interface VoiceControlPort {
+    val utterances: Flow<VoiceUtteranceEvent>
+    val listeningState: StateFlow<VoiceListeningState>
+    fun startAlwaysOnWakeListening()
+    fun triggerPushToTalk(source: VoiceTriggerSource = VoiceTriggerSource.CONTROLLER_PTT)
+    fun stopListening()
+
+    companion object {
+        val NO_OP: VoiceControlPort = object : VoiceControlPort {
+            override val utterances: Flow<VoiceUtteranceEvent> = emptyFlow()
+            override val listeningState: StateFlow<VoiceListeningState> =
+                MutableStateFlow(VoiceListeningState.WAKE_ARMED).asStateFlow()
+            override fun startAlwaysOnWakeListening() = Unit
+            override fun triggerPushToTalk(source: VoiceTriggerSource) = Unit
+            override fun stopListening() = Unit
         }
     }
 }

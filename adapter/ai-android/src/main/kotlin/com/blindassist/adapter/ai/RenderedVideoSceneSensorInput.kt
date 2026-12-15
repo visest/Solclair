@@ -7,6 +7,8 @@ import android.util.Log
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import com.blindassist.contracts.CapturedImageFrame
 import com.blindassist.contracts.ControllerMode
 import com.blindassist.contracts.DepthFrame
@@ -26,13 +28,17 @@ import com.blindassist.contracts.SensorInputPort
 import com.blindassist.contracts.Stamp
 import com.blindassist.contracts.TrackingHealth
 import com.blindassist.contracts.Vec3
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 enum class RenderedVideoScene(
@@ -89,8 +95,8 @@ class RenderedVideoSceneSensorInput(
 
     companion object {
         private const val TAG = "BlindAssistVideoInput"
-        private const val TARGET_W = 480
-        private const val TARGET_H = 360
+        private const val TARGET_W = 640
+        private const val TARGET_H = 480
     }
 
     private data class RecordedDepthSample(
@@ -101,8 +107,10 @@ class RenderedVideoSceneSensorInput(
     )
 
     private val appContext = context.applicationContext
-    private val decodedCache = HashMap<RenderedVideoScene, List<ByteArray>>()
-    private val depthCache = HashMap<RenderedVideoScene, List<RecordedDepthSample>>()
+    private val decodeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val decodedCache = ConcurrentHashMap<RenderedVideoScene, CopyOnWriteArrayList<ByteArray>>()
+    private val activeDecodeJobs = ConcurrentHashMap<RenderedVideoScene, Job>()
+    private val depthCache = ConcurrentHashMap<RenderedVideoScene, List<RecordedDepthSample>>()
 
     @Volatile
     private var activeScene: RenderedVideoScene = initialScene
@@ -160,25 +168,25 @@ class RenderedVideoSceneSensorInput(
         var simTimeNs = 2_000_000_000L
         var cursor = 0
         var loadedScene: RenderedVideoScene? = null
-        var currentFrames: List<ByteArray> = emptyList()
+        var currentFrames: CopyOnWriteArrayList<ByteArray>? = null
         var decodeRetries = 0
 
         while (true) {
             val scene = activeScene
             if (scene != loadedScene) {
                 val epochBeforeDecode = worldEpoch
-                val decoded = withContext(Dispatchers.IO) { getOrDecodeScene(scene) }
+                val streamList = withContext(Dispatchers.IO) { ensureFirstFrameAndScheduleRest(scene) }
                 if (scene != activeScene || epochBeforeDecode != worldEpoch) {
                     decodeRetries = 0
                     continue
                 }
-                if (decoded.isEmpty() && decodeRetries < 5) {
+                if (streamList.isEmpty() && decodeRetries < 5) {
                     decodeRetries += 1
-                    delay(500L)
+                    delay(200L)
                     continue
                 }
                 decodeRetries = 0
-                currentFrames = decoded
+                currentFrames = streamList
                 loadedScene = scene
                 cursor = 0
             }
@@ -199,10 +207,11 @@ class RenderedVideoSceneSensorInput(
             val stamp = Stamp(frameId = frameId, timeNs = simTimeNs, worldEpoch = currentEpoch)
 
             var currentIdx = 0
-            val rgba = if (currentFrames.isNotEmpty()) {
-                currentIdx = cursor % currentFrames.size
+            val availCount = currentFrames?.size ?: 0
+            val rgba = if (availCount > 0 && currentFrames != null) {
+                currentIdx = cursor % availCount
                 val item = currentFrames[currentIdx]
-                cursor = (cursor + 1) % currentFrames.size
+                cursor = (cursor + 1) % availCount.coerceAtLeast(1)
                 item
             } else {
                 null
@@ -251,7 +260,7 @@ class RenderedVideoSceneSensorInput(
             } ?: Pose(Vec3(0f, 1.60f, 0f))
 
             val pointReady = autoPointAtSign &&
-                (scene != RenderedVideoScene.SCENE3_INDOOR_SIGNS || currentFrames.isEmpty() || cursor >= currentFrames.size / 3)
+                (scene != RenderedVideoScene.SCENE3_INDOOR_SIGNS || availCount == 0 || cursor >= availCount / 3)
             val ray = if (pointReady) buildScenePointingRay(scene) else null
 
             emit(
@@ -284,52 +293,80 @@ class RenderedVideoSceneSensorInput(
         }
     }
 
+    /**
+     * Decodes Frame 0 synchronously in < 100 ms so startup is never black, then streams the remaining
+     * frames progressively into [CopyOnWriteArrayList] on a background IO worker.
+     */
     @Synchronized
-    private fun getOrDecodeScene(scene: RenderedVideoScene): List<ByteArray> {
-        decodedCache[scene]?.let { return it }
-        val retriever = MediaMetadataRetriever()
-        val frames = mutableListOf<ByteArray>()
+    private fun ensureFirstFrameAndScheduleRest(scene: RenderedVideoScene): CopyOnWriteArrayList<ByteArray> {
+        decodedCache[scene]?.takeIf { it.isNotEmpty() }?.let { return it }
+
+        val list = CopyOnWriteArrayList<ByteArray>()
         val tempFile = File(appContext.cacheDir, "blind_assist_${scene.name.lowercase()}.mp4")
+        var durationMs = 6000L
+        val firstRetriever = MediaMetadataRetriever()
         try {
-            appContext.assets.open(scene.assetPath).use { input ->
-                tempFile.outputStream().use { output -> input.copyTo(output) }
-            }
-            retriever.setDataSource(tempFile.absolutePath)
-            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                ?.toLongOrNull()?.coerceAtLeast(500L) ?: 6000L
-            // Sample at 5 fps (200 ms step) across the video for crisp playback & fast cold decode
-            var tMs = 0L
-            while (tMs < durationMs) {
-                val rawBmp = retriever.getFrameAtTime(
-                    tMs * 1000L,
-                    MediaMetadataRetriever.OPTION_CLOSEST,
-                ) ?: retriever.getFrameAtTime(
-                    tMs * 1000L,
-                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                )
-                if (rawBmp != null) {
-                    val scaled = if (rawBmp.width != TARGET_W || rawBmp.height != TARGET_H) {
-                        Bitmap.createScaledBitmap(rawBmp, TARGET_W, TARGET_H, true).also {
-                            rawBmp.recycle()
-                        }
-                    } else {
-                        rawBmp
-                    }
-                    frames += ImageFrameBitmapConverter.fromBitmap(scaled, Stamp(0L, 0L, 1L)).rgbaBytes
-                    scaled.recycle()
+            if (!tempFile.exists() || tempFile.length() < 256L) {
+                appContext.assets.open(scene.assetPath).use { input ->
+                    tempFile.outputStream().use { output -> input.copyTo(output) }
                 }
-                tMs += 200L
             }
-            Log.i(TAG, "Decoded ${frames.size} video frames from ${scene.assetPath}")
+            firstRetriever.setDataSource(tempFile.absolutePath)
+            durationMs = firstRetriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()?.coerceAtLeast(500L) ?: 6000L
+            decodeFrameAtMs(firstRetriever, 0L)?.let { list.add(it) }
+            if (durationMs > 250L) {
+                decodeFrameAtMs(firstRetriever, 200L)?.let { list.add(it) }
+            }
         } catch (t: Throwable) {
-            Log.w(TAG, "Video decode error for ${scene.assetPath}: ${t.javaClass.simpleName}")
+            Log.w(TAG, "Initial frame decode error for ${scene.assetPath}: ${t.javaClass.simpleName}")
         } finally {
-            runCatching { retriever.release() }
+            runCatching { firstRetriever.release() }
         }
-        if (frames.isNotEmpty()) {
-            decodedCache[scene] = frames
+
+        if (list.isNotEmpty()) {
+            decodedCache[scene] = list
+            if (durationMs > 400L && activeDecodeJobs[scene]?.isActive != true) {
+                val finalDuration = durationMs
+                activeDecodeJobs[scene] = decodeScope.launch {
+                    val bgRetriever = MediaMetadataRetriever()
+                    try {
+                        bgRetriever.setDataSource(tempFile.absolutePath)
+                        var tMs = 400L
+                        while (tMs < finalDuration) {
+                            decodeFrameAtMs(bgRetriever, tMs)?.let { list.add(it) }
+                            tMs += 200L
+                        }
+                        Log.i(TAG, "Background decoded ${list.size} frames from ${scene.assetPath}")
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Background decode error for ${scene.assetPath}: ${t.javaClass.simpleName}")
+                    } finally {
+                        runCatching { bgRetriever.release() }
+                    }
+                }
+            }
         }
-        return frames
+        return list
+    }
+
+    private fun decodeFrameAtMs(retriever: MediaMetadataRetriever, tMs: Long): ByteArray? {
+        val rawBmp = retriever.getFrameAtTime(
+            tMs * 1000L,
+            MediaMetadataRetriever.OPTION_CLOSEST,
+        ) ?: retriever.getFrameAtTime(
+            tMs * 1000L,
+            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+        ) ?: return null
+        val scaled = if (rawBmp.width != TARGET_W || rawBmp.height != TARGET_H) {
+            Bitmap.createScaledBitmap(rawBmp, TARGET_W, TARGET_H, true).also {
+                rawBmp.recycle()
+            }
+        } else {
+            rawBmp
+        }
+        val bytes = ImageFrameBitmapConverter.fromBitmap(scaled, Stamp(0L, 0L, 1L)).rgbaBytes
+        scaled.recycle()
+        return bytes
     }
 
     @Synchronized

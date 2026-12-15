@@ -2,6 +2,7 @@ package com.blindassist.feature.obstacle
 
 import com.blindassist.contracts.Hazard
 import com.blindassist.contracts.MeshBoxSummary
+import com.blindassist.contracts.NormalizedPoint
 import com.blindassist.contracts.ObstaclePerceptionEngine
 import com.blindassist.contracts.RiskLevel
 import com.blindassist.contracts.Roi
@@ -68,6 +69,7 @@ class DefaultObstaclePerceptionEngine(
         val semantic: SemanticClass,
         val label: String?,
         val imageRoi: Roi?,
+        val contourPolygon: List<NormalizedPoint>,
         val lastSeenNs: Long,
         val hits: Int,
     )
@@ -234,6 +236,24 @@ class DefaultObstaclePerceptionEngine(
                     baseLabel
                 }
 
+                val projectedFallback = if (box.contourPolygon.isEmpty()) {
+                    DepthSpaceProjector.projectBoxToViewportContour(
+                        center = box.center,
+                        size = box.size,
+                        headPose = frame.headPose,
+                        hfovDeg = depth?.hfovDeg ?: 66.0f,
+                        vfovDeg = depth?.vfovDeg ?: 51.85f,
+                    )
+                } else {
+                    null
+                }
+                val finalRoi = box.imageRoi ?: projectedFallback?.first
+                val finalContour = if (box.contourPolygon.isNotEmpty()) {
+                    box.contourPolygon
+                } else {
+                    projectedFallback?.second.orEmpty()
+                }
+
                 Hazard(
                     id = box.id,
                     stamp = frame.stamp,
@@ -250,6 +270,8 @@ class DefaultObstaclePerceptionEngine(
                         0.72f
                     },
                     risk = effectiveRisk,
+                    imageRoi = finalRoi,
+                    contourPolygon = finalContour,
                 )
             }
             .sortedWith(compareByDescending<Hazard> { it.risk.severity }.thenBy { it.distanceM })
@@ -515,6 +537,7 @@ class DefaultObstaclePerceptionEngine(
                     cluster.semantic
                 }
                 val stableLabel = if (stableSemantic == SemanticClass.HUMAN) "行人" else cluster.label ?: prev.label
+                val smoothedContour = smoothContourVertices(prev.contourPolygon, cluster.contourPolygon)
                 val updated = PersistentDepthTrack(
                     id = prev.id,
                     center = smoothedCenter,
@@ -523,6 +546,7 @@ class DefaultObstaclePerceptionEngine(
                     semantic = stableSemantic,
                     label = stableLabel,
                     imageRoi = cluster.imageRoi ?: prev.imageRoi,
+                    contourPolygon = smoothedContour,
                     lastSeenNs = nowNs,
                     hits = (prev.hits + 1).coerceAtMost(64),
                 )
@@ -535,6 +559,7 @@ class DefaultObstaclePerceptionEngine(
                     semantic = stableSemantic,
                     label = stableLabel,
                     isDynamic = cluster.isDynamic || stableSemantic == SemanticClass.HUMAN,
+                    contourPolygon = smoothedContour,
                 )
             } else {
                 val newId = "depth_trk_${nextDepthTrackSeq++}"
@@ -549,6 +574,7 @@ class DefaultObstaclePerceptionEngine(
                     semantic = cluster.semantic,
                     label = cluster.label,
                     imageRoi = cluster.imageRoi,
+                    contourPolygon = cluster.contourPolygon,
                     lastSeenNs = nowNs,
                     hits = 1,
                 )
@@ -577,6 +603,7 @@ class DefaultObstaclePerceptionEngine(
                 label = trk.label,
                 isDynamic = trk.semantic == SemanticClass.HUMAN,
                 imageRoi = trk.imageRoi,
+                contourPolygon = trk.contourPolygon,
             )
         }
 
@@ -619,6 +646,20 @@ class DefaultObstaclePerceptionEngine(
             align < -0.55f -> "迎面行人"
             abs(align) <= 0.55f -> "横向穿行行人"
             else -> "前方行人"
+        }
+    }
+
+    private fun smoothContourVertices(
+        prev: List<NormalizedPoint>,
+        curr: List<NormalizedPoint>,
+    ): List<NormalizedPoint> {
+        if (curr.isEmpty()) return prev
+        if (prev.size != curr.size) return curr
+        return List(curr.size) { idx ->
+            NormalizedPoint(
+                u = prev[idx].u * 0.46f + curr[idx].u * 0.54f,
+                v = prev[idx].v * 0.46f + curr[idx].v * 0.54f,
+            )
         }
     }
 

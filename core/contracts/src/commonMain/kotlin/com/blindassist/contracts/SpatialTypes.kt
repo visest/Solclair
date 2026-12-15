@@ -64,6 +64,14 @@ data class Roi(
 }
 
 /**
+ * Normalized 2D viewport coordinate in [0f, 1f] (top-left origin), used for full-silhouette outer contours.
+ */
+data class NormalizedPoint(
+    val u: Float,
+    val v: Float,
+)
+
+/**
  * Unified monotonic timestamp and spatial coordinate epoch.
  * [worldEpoch] increments whenever SLAM relocalizes or recenter resets the origin.
  */
@@ -151,6 +159,8 @@ data class MeshBoxSummary(
     val isPlanarSurfaceTarget: Boolean = false,
     /** Optional projection supplied by a calibrated sensor or the simulator. */
     val imageRoi: Roi? = null,
+    /** Optional closed outer silhouette polygon in normalized [0, 1] viewport coordinates completely enclosing the object. */
+    val contourPolygon: List<NormalizedPoint> = emptyList(),
 )
 
 data class MeshSnapshot(

@@ -1,12 +1,14 @@
 package com.blindassist.orchestrator
 
 import com.blindassist.contracts.AcousticProfile
+import com.blindassist.contracts.AssistUserTier
 import com.blindassist.contracts.CapturedImageFrame
 import com.blindassist.contracts.ContrastPreset
 import com.blindassist.contracts.ControllerMode
 import com.blindassist.contracts.DepthFrame
 import com.blindassist.contracts.DisplayViewerMode
 import com.blindassist.contracts.DrawCommand
+import com.blindassist.contracts.ElevationHazardMarker
 import com.blindassist.contracts.EnhancementConfig
 import com.blindassist.contracts.EnhancementPlanner
 import com.blindassist.contracts.FeedbackArbiter
@@ -42,7 +44,14 @@ import com.blindassist.contracts.Stamp
 import com.blindassist.contracts.TrackingHealth
 import com.blindassist.contracts.Vec3
 import com.blindassist.contracts.VisualSignCategory
+import com.blindassist.contracts.VoiceControlPort
+import com.blindassist.contracts.VoiceControlTelemetry
+import com.blindassist.contracts.VoiceListeningState
+import com.blindassist.contracts.VoiceTriggerSource
+import com.blindassist.contracts.WalkableGroundOverlay
+import com.blindassist.contracts.formatTerseDistanceZh
 import com.blindassist.feature.feedback.HapticPulsePlanner
+import com.blindassist.geometry.SpatialMath
 import com.blindassist.geometry.DepthSpaceProjector
 import com.blindassist.geometry.Salient2DSceneAnalyzer
 import com.blindassist.geometry.VisualFrameProcessor
@@ -85,6 +94,12 @@ data class AssistUiState(
     val latestCameraFrame: CapturedImageFrame? = null,
     val navigationTelemetry: NavigationTelemetry = NavigationTelemetry(),
     val rangefinder: RangefinderReading = RangefinderReading(),
+    val userTier: AssistUserTier = AssistUserTier.SIGHTED,
+    val walkableOverlay: WalkableGroundOverlay = WalkableGroundOverlay(),
+    val elevationMarkers: List<ElevationHazardMarker> = emptyList(),
+    val voiceTelemetry: VoiceControlTelemetry = VoiceControlTelemetry(),
+    val voiceRequestedDrawerOpen: Boolean? = null,
+    val voiceSceneCycleCounter: Long = 0L,
 )
 
 private val AssistUiState.audioEnabled: Boolean
@@ -107,6 +122,7 @@ class BlindAssistOrchestrator(
     private val imageDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val peripheralLightArray: PeripheralLightArrayPort = PeripheralLightArrayPort.NO_OP,
     private val navigationPort: NavigationPort = NavigationPort.NO_OP,
+    private val voiceControlPort: VoiceControlPort = VoiceControlPort.NO_OP,
 ) {
     @Deprecated("Preserves the original constructor for compiled clients", level = DeprecationLevel.HIDDEN)
     constructor(
@@ -184,14 +200,43 @@ class BlindAssistOrchestrator(
     private var rangeAnchorB: Vec3? = null
     private var lastValidRangeReading: RangefinderReading? = null
     private var lastValidRangeNs: Long = 0L
+    private var activeScope: CoroutineScope? = null
+    private var voiceUtteranceJob: Job? = null
+    private var voiceStateJob: Job? = null
+    private var commandWindowExpiryJob: Job? = null
+    private var commandWindowActive: Boolean = false
+    private var prevControllerPttPressed: Boolean = false
+    private var syntheticVoiceReqCounter: Long = 900_000L
 
     fun start(
         scope: CoroutineScope,
         sensorInput: SensorInputPort,
     ) {
         stop()
+        activeScope = scope
         val sourceName = sensorInput.capabilities.value.platformName
         _uiState.update { it.copy(sourceName = sourceName) }
+
+        voiceControlPort.startAlwaysOnWakeListening()
+        voiceStateJob = scope.launch {
+            voiceControlPort.listeningState.collect { st ->
+                _uiState.update { cur ->
+                    val effective = if (commandWindowActive && st == VoiceListeningState.WAKE_ARMED) {
+                        VoiceListeningState.COMMAND_WINDOW
+                    } else {
+                        st
+                    }
+                    cur.copy(voiceTelemetry = cur.voiceTelemetry.copy(state = effective))
+                }
+            }
+        }
+        voiceUtteranceJob = scope.launch {
+            voiceControlPort.utterances.collect { evt ->
+                if (evt.isFinal) {
+                    submitVoiceTranscript(evt.transcript, evt.source)
+                }
+            }
+        }
 
         capabilitiesJob = scope.launch {
             sensorInput.capabilities.collect { caps ->
@@ -232,6 +277,16 @@ class BlindAssistOrchestrator(
         capabilitiesJob = null
         navigationJob?.cancel()
         navigationJob = null
+        voiceUtteranceJob?.cancel()
+        voiceUtteranceJob = null
+        voiceStateJob?.cancel()
+        voiceStateJob = null
+        commandWindowExpiryJob?.cancel()
+        commandWindowExpiryJob = null
+        commandWindowActive = false
+        prevControllerPttPressed = false
+        activeScope = null
+        voiceControlPort.stopListening()
         lastFrameStamp = Stamp(0, 0)
         frameReceivedAt = TimeSource.Monotonic.markNow()
         hazardAudio.reset()
@@ -263,6 +318,7 @@ class BlindAssistOrchestrator(
                 voiceMuted = it.voiceMuted,
                 acousticProfile = it.acousticProfile,
                 rangefinder = RangefinderReading(enabled = rangefinderEnabled),
+                userTier = it.userTier,
             )
         }
         inputNormalizer.reset()
@@ -285,9 +341,17 @@ class BlindAssistOrchestrator(
             peripheralLightArray.clear()
         }
         _uiState.update {
+            val syncedTier = when {
+                next.viewerMode == DisplayViewerMode.SEVERE_DARK_ISOLATION -> AssistUserTier.SEVERE_DARK
+                next.viewerMode == DisplayViewerMode.LOW_VISION_CONTOUR -> AssistUserTier.LOW_VISION
+                it.userTier == AssistUserTier.TOTALLY_BLIND &&
+                    previous.viewerMode == DisplayViewerMode.TESTER_TRANSLUCENT -> AssistUserTier.TOTALLY_BLIND
+                else -> AssistUserTier.SIGHTED
+            }
             it.copy(
                 enhancementConfig = next,
                 viewerMode = next.viewerMode,
+                userTier = syncedTier,
                 magnifierFrame = if (sceneChanged) null else it.magnifierFrame,
                 drawCommandCount = if (next.enabled) it.drawCommandCount else 0,
                 lightPerceptionGrid = if (next.enableLightPerceptionBlocks) it.lightPerceptionGrid else null,
@@ -301,6 +365,356 @@ class BlindAssistOrchestrator(
         val modes = DisplayViewerMode.entries
         setViewerMode(modes[(uiState.value.viewerMode.ordinal + 1) % modes.size])
     }
+
+    /**
+     * Switches between the 4 dedicated user-experience modes (Sighted / Low-Vision Foam / Severe Dark 88% / Totally Blind).
+     */
+    fun setUserTier(tier: AssistUserTier) {
+        when (tier) {
+            AssistUserTier.SIGHTED -> {
+                _uiState.update { it.copy(userTier = AssistUserTier.SIGHTED, acousticProfile = AcousticProfile.QUIET_EDGE_ONLY) }
+                updateEnhancementConfig {
+                    it.copy(
+                        viewerMode = DisplayViewerMode.TESTER_TRANSLUCENT,
+                        enableLightPerceptionBlocks = false,
+                    )
+                }
+            }
+            AssistUserTier.LOW_VISION -> {
+                _uiState.update { it.copy(userTier = AssistUserTier.LOW_VISION) }
+                updateEnhancementConfig {
+                    it.copy(
+                        viewerMode = DisplayViewerMode.LOW_VISION_CONTOUR,
+                        enableMagnifierViewport = true,
+                        enableLightPerceptionBlocks = false,
+                    )
+                }
+            }
+            AssistUserTier.SEVERE_DARK -> {
+                _uiState.update { it.copy(userTier = AssistUserTier.SEVERE_DARK) }
+                updateEnhancementConfig {
+                    it.copy(
+                        viewerMode = DisplayViewerMode.SEVERE_DARK_ISOLATION,
+                        backgroundDimAlpha = it.backgroundDimAlpha.coerceIn(0.88f, 0.96f),
+                        enableMagnifierViewport = true,
+                    )
+                }
+            }
+            AssistUserTier.TOTALLY_BLIND -> {
+                setVoiceMuted(false)
+                setAcousticProfile(AcousticProfile.STANDARD)
+                _uiState.update { it.copy(userTier = AssistUserTier.TOTALLY_BLIND) }
+                updateEnhancementConfig {
+                    it.copy(
+                        viewerMode = DisplayViewerMode.TESTER_TRANSLUCENT,
+                        enableLightPerceptionBlocks = false,
+                    )
+                }
+                speakImmediateSceneBrief(prefix = "全盲导盲")
+            }
+        }
+    }
+
+    fun cycleUserTier() {
+        val tiers = AssistUserTier.entries
+        setUserTier(tiers[(uiState.value.userTier.ordinal + 1) % tiers.size])
+    }
+
+    /**
+     * Eyes-free on-demand terse spoken scene summary for Totally Blind users (or controller shortcut).
+     */
+    fun speakImmediateSceneBrief(prefix: String? = null) {
+        val cur = uiState.value
+        val parts = ArrayList<String>(3)
+        if (!prefix.isNullOrBlank()) parts += prefix
+        val primary = cur.primaryHazard
+        val topSign = cur.salient2DDetections.firstOrNull()
+        if (primary != null && primary.distanceM > 0.1f) {
+            val dir = SpatialMath.describeDirectionZh(primary.azimuthDeg)
+            val lbl = primary.label ?: primary.semantic.displayNameZh
+            parts += "$dir$lbl${formatTerseDistanceZh(primary.distanceM)}"
+        } else {
+            val clearM = cur.rangefinder.horizontalClearanceM ?: cur.rangefinder.slantDistanceM
+            if (clearM != null && clearM.isFinite()) {
+                parts += "前方净空${formatTerseDistanceZh(clearM)}"
+            } else {
+                parts += "前方畅通"
+            }
+        }
+        if (topSign != null) {
+            parts += topSign.formatAnnouncementZh()
+        }
+        val nearestElev = cur.elevationMarkers.minByOrNull { it.distanceM }
+        if (nearestElev != null && nearestElev.distanceM <= 3.6f) {
+            parts += "前方${formatTerseDistanceZh(nearestElev.distanceM)}${nearestElev.labelZh}"
+        }
+        val text = parts.joinToString("，")
+        val stamp = lastFrameStamp.copy(
+            timeNs = lastFrameStamp.timeNs + frameReceivedAt.elapsedNow().inWholeNanoseconds,
+        )
+        if (!cur.voiceMuted) {
+            feedbackArbiter.submit(
+                FeedbackEvent.VoiceAnnouncement(
+                    id = "eyes_free_brief",
+                    priority = FeedbackPriority.HIGH,
+                    stamp = stamp,
+                    text = text,
+                    cooldownKey = null,
+                ),
+            )
+        }
+        _uiState.update { it.copy(lastAnnouncement = text) }
+    }
+
+    /**
+     * Triggered by PICO Controller Grip/Voice button, iPad two-finger double-tap, or voice droplet icon:
+     * immediately ducks ongoing TTS speech so the mic hears the user cleanly, emits a subtle confirmation
+     * pulse, opens the direct command window, and starts platform PTT listening.
+     */
+    fun triggerVoicePushToTalk(source: VoiceTriggerSource = VoiceTriggerSource.CONTROLLER_PTT) {
+        feedbackArbiter.resetAudio()
+        openCommandWindow(durationMs = 9000L)
+        val stamp = currentVoiceStamp()
+        feedbackArbiter.submitHaptic(
+            FeedbackEvent.HapticPulse(
+                id = "voice_ptt_tick",
+                priority = FeedbackPriority.HIGH,
+                stamp = stamp,
+                target = HapticTarget.BOTH,
+                level = 130,
+                frequencyHz = 180,
+                durationMs = 70,
+                patternLabel = "语音按键唤醒",
+            ),
+        )
+        _uiState.update {
+            it.copy(
+                voiceTelemetry = it.voiceTelemetry.copy(
+                    state = VoiceListeningState.PTT_ACTIVE,
+                    lastActionSummaryZh = "正在聆听指令...",
+                ),
+            )
+        }
+        voiceControlPort.triggerPushToTalk(source)
+    }
+
+    /**
+     * Entry point for recognized speech transcripts from both PICO Android `SpeechRecognizer` and
+     * iPadOS `SFSpeechRecognizer`. Parses wake-word & PTT commands identically across platforms.
+     */
+    fun submitVoiceTranscript(
+        transcript: String,
+        source: VoiceTriggerSource = VoiceTriggerSource.WAKE_WORD,
+    ): Boolean {
+        val clean = transcript.trim()
+        if (clean.isEmpty()) return false
+
+        // Anti-self-echo guard: ignore passive wake-word transcripts that merely echo our own last announcement
+        if (source == VoiceTriggerSource.WAKE_WORD && !commandWindowActive && clean == uiState.value.lastAnnouncement) {
+            return false
+        }
+
+        return when (val outcome = VoiceCommandParser.parse(clean, source, commandWindowActive)) {
+            is VoiceParseOutcome.Ignored -> false
+            is VoiceParseOutcome.WakeAcknowledged -> {
+                openCommandWindow(durationMs = 8500L)
+                speakVoiceControlFeedback("在，请说")
+                _uiState.update {
+                    it.copy(
+                        voiceTelemetry = it.voiceTelemetry.copy(
+                            state = VoiceListeningState.COMMAND_WINDOW,
+                            lastTranscript = clean,
+                            lastActionSummaryZh = "已唤醒，请说指令",
+                        ),
+                    )
+                }
+                true
+            }
+            is VoiceParseOutcome.Matched -> {
+                commandWindowActive = false
+                commandWindowExpiryJob?.cancel()
+                executeVoiceIntent(outcome.intent, outcome.confirmationZh, clean)
+                true
+            }
+        }
+    }
+
+    private fun openCommandWindow(durationMs: Long) {
+        commandWindowActive = true
+        commandWindowExpiryJob?.cancel()
+        commandWindowExpiryJob = activeScope?.launch {
+            delay(durationMs)
+            commandWindowActive = false
+            _uiState.update {
+                if (it.voiceTelemetry.state == VoiceListeningState.COMMAND_WINDOW ||
+                    it.voiceTelemetry.state == VoiceListeningState.PTT_ACTIVE
+                ) {
+                    it.copy(voiceTelemetry = it.voiceTelemetry.copy(state = VoiceListeningState.WAKE_ARMED))
+                } else {
+                    it
+                }
+            }
+        }
+    }
+
+    private fun executeVoiceIntent(
+        intent: VoiceCommandIntent,
+        defaultConfirmationZh: String,
+        rawTranscript: String,
+    ) {
+        var spokenReply: String? = defaultConfirmationZh
+        when (intent) {
+            is VoiceCommandIntent.SwitchTier -> {
+                setUserTier(intent.tier)
+                if (intent.tier == AssistUserTier.TOTALLY_BLIND) {
+                    // setUserTier(TOTALLY_BLIND) already speaks the scene brief
+                    spokenReply = null
+                }
+            }
+            VoiceCommandIntent.AnnounceRoadBrief -> {
+                speakImmediateSceneBrief()
+                spokenReply = null
+            }
+            VoiceCommandIntent.AnnounceRange -> {
+                setRangefinderEnabled(true)
+                val rf = uiState.value.rangefinder
+                val d = rf.slantDistanceM
+                val c = rf.horizontalClearanceM
+                spokenReply = if (d != null && c != null) {
+                    "前方${(d * 10f).toInt() / 10f}米，净空${(c * 10f).toInt() / 10f}米"
+                } else {
+                    "当前无测距回波"
+                }
+            }
+            is VoiceCommandIntent.SetRangefinder -> {
+                setRangefinderEnabled(intent.enabled)
+            }
+            VoiceCommandIntent.MeasureWidth -> {
+                setRangefinderEnabled(true)
+                markRangefinderWidthPoint()
+                val sp = uiState.value.rangefinder.measuredSpanM
+                spokenReply = if (sp != null) {
+                    val w = (sp * 100f).toInt() / 100f
+                    if (uiState.value.rangefinder.isSpanPassable == true) "净宽${w}米，可通行" else "净宽${w}米，偏窄"
+                } else {
+                    "已记录左边界，请对准右边界再说测宽"
+                }
+            }
+            VoiceCommandIntent.ReadTextOcr -> {
+                triggerVoiceSemanticRecognition(requestTextOcr = true)
+            }
+            VoiceCommandIntent.IdentifyObject -> {
+                triggerVoiceSemanticRecognition(requestTextOcr = false)
+            }
+            is VoiceCommandIntent.ToggleMagnifier -> {
+                val targetVal = intent.enabled ?: !uiState.value.enhancementConfig.enableMagnifierViewport
+                updateEnhancementConfig { it.copy(enableMagnifierViewport = targetVal) }
+            }
+            is VoiceCommandIntent.StartNavigation -> {
+                navigationPort.startDestinationByName(intent.destinationName)
+            }
+            VoiceCommandIntent.StopNavigation -> {
+                navigationPort.stopGuidance()
+            }
+            is VoiceCommandIntent.SetVoiceMuted -> {
+                if (!intent.muted) {
+                    setVoiceMuted(false)
+                } else {
+                    // Speak short confirmation before muting
+                    speakVoiceControlFeedback("已静音")
+                    setVoiceMuted(true)
+                    spokenReply = null
+                }
+            }
+            is VoiceCommandIntent.SetAcousticProfile -> {
+                setAcousticProfile(intent.profile)
+            }
+            is VoiceCommandIntent.SetInspectorOpen -> {
+                _uiState.update { it.copy(voiceRequestedDrawerOpen = intent.open) }
+            }
+            VoiceCommandIntent.NextDemoScene -> {
+                _uiState.update { it.copy(voiceSceneCycleCounter = it.voiceSceneCycleCounter + 1L) }
+            }
+        }
+
+        if (spokenReply != null) {
+            speakVoiceControlFeedback(spokenReply)
+        }
+        _uiState.update {
+            it.copy(
+                voiceTelemetry = it.voiceTelemetry.copy(
+                    state = VoiceListeningState.WAKE_ARMED,
+                    lastTranscript = rawTranscript,
+                    lastActionSummaryZh = spokenReply ?: defaultConfirmationZh,
+                ),
+            )
+        }
+    }
+
+    private fun triggerVoiceSemanticRecognition(requestTextOcr: Boolean) {
+        val scope = activeScope ?: return
+        val cur = uiState.value
+        val img = cur.latestCameraFrame
+        val stamp = currentVoiceStamp()
+        val reqId = ++syntheticVoiceReqCounter
+        val roi = cur.pointingTarget?.roi
+            ?: cur.salient2DDetections.firstOrNull()?.roi
+            ?: Roi(0.22f, 0.20f, 0.78f, 0.80f)
+        val synthTarget = PointingTarget(
+            requestId = reqId,
+            stamp = stamp,
+            targetId = cur.pointingTarget?.targetId ?: "voice_gaze_target",
+            targetLabelHint = cur.pointingTarget?.targetLabelHint ?: cur.salient2DDetections.firstOrNull()?.category?.displayNameZh,
+            worldHitPoint = cur.pointingTarget?.worldHitPoint ?: cur.rangefinder.hitPointWorld,
+            roi = roi,
+            dwellMs = 500L,
+            isLocked = true,
+            hasReadableTextHint = requestTextOcr,
+            requestTextOcr = requestTextOcr,
+            confidence = 0.92f,
+            source = PointingSource.CONTROLLER,
+        )
+        lastTriggeredRequestId = reqId
+        lastTriggeredOcrMode = requestTextOcr
+        if (img != null && cur.enhancementConfig.enableMagnifierViewport) {
+            updateViewport(scope, img, synthTarget, cur.enhancementConfig)
+        }
+        val syntheticFrame = SensorFrame(
+            stamp = stamp,
+            headPose = Pose.IDENTITY,
+            imageRef = img?.let {
+                com.blindassist.contracts.FrameRef(
+                    id = "voice_frame_$reqId",
+                    stamp = stamp,
+                    width = it.width,
+                    height = it.height,
+                    accessDomain = com.blindassist.contracts.FrameAccessDomain.READBACK_ALLOWED,
+                )
+            },
+            capturedImage = img,
+        )
+        triggerRecognition(scope, syntheticFrame, synthTarget, img)
+    }
+
+    private fun speakVoiceControlFeedback(text: String) {
+        val stamp = currentVoiceStamp()
+        if (!uiState.value.voiceMuted) {
+            feedbackArbiter.submit(
+                FeedbackEvent.VoiceAnnouncement(
+                    id = "voice_ctrl_ack_${stamp.timeNs}",
+                    priority = FeedbackPriority.HIGH,
+                    stamp = stamp,
+                    text = text,
+                    cooldownKey = null,
+                ),
+            )
+        }
+        _uiState.update { it.copy(lastAnnouncement = text) }
+    }
+
+    private fun currentVoiceStamp(): Stamp = lastFrameStamp.copy(
+        timeNs = lastFrameStamp.timeNs + frameReceivedAt.elapsedNow().inWholeNanoseconds,
+    )
 
     fun setBackgroundDimAlpha(alpha: Float) {
         if (alpha.isFinite()) updateEnhancementConfig { it.copy(backgroundDimAlpha = alpha.coerceIn(0.70f, 0.96f)) }
@@ -410,6 +824,24 @@ class BlindAssistOrchestrator(
         }
     }
 
+    fun pinRangefinderWidthSpan(pointA: Vec3, pointB: Vec3) {
+        rangeAnchorA = pointA
+        rangeAnchorB = pointB
+        val dx = pointB.x - pointA.x
+        val dz = pointB.z - pointA.z
+        val span = kotlin.math.sqrt(dx * dx + dz * dz)
+        _uiState.update {
+            it.copy(
+                rangefinder = it.rangefinder.copy(
+                    anchorA = pointA,
+                    anchorB = pointB,
+                    measuredSpanM = span,
+                    isSpanPassable = span >= 0.75f,
+                ),
+            )
+        }
+    }
+
     private fun silenceAudio() {
         hazardAudio.reset()
         feedbackArbiter.resetAudio()
@@ -444,6 +876,8 @@ class BlindAssistOrchestrator(
                 magnifierFrame = null,
                 lightPerceptionGrid = null,
                 rangefinder = RangefinderReading(enabled = rangefinderEnabled),
+                walkableOverlay = WalkableGroundOverlay(),
+                elevationMarkers = emptyList(),
             )
         }
     }
@@ -458,6 +892,12 @@ class BlindAssistOrchestrator(
         }
 
         val frame = inputNormalizer.normalize(rawFrame)
+        if (frame.voicePttButtonActive && !prevControllerPttPressed) {
+            prevControllerPttPressed = true
+            triggerVoicePushToTalk(VoiceTriggerSource.CONTROLLER_PTT)
+        } else if (!frame.voicePttButtonActive) {
+            prevControllerPttPressed = false
+        }
         lastFrameStamp = frame.stamp
         frameReceivedAt = TimeSource.Monotonic.markNow()
         if (currentWorldEpoch != frame.stamp.worldEpoch) {
@@ -555,6 +995,17 @@ class BlindAssistOrchestrator(
             )
             stabilizeRangefinderReading(rawRange, frame.stamp.timeNs)
         }
+        val (walkwayOverlay, elevationList) = if (frame.health == TrackingHealth.LOST) {
+            WalkableGroundOverlay() to emptyList()
+        } else {
+            DepthSpaceProjector.analyzeWalkwayAndElevation(
+                depthFrame = frame.depthFrame,
+                meshSnapshot = frame.meshSnapshot,
+                headPose = frame.headPose,
+                hazards = hazards,
+                detections = activeSigns,
+            )
+        }
         val showViewport = config.enabled && config.enableMagnifierViewport && image != null
         if (!showViewport) resetViewport()
         _uiState.update {
@@ -574,6 +1025,8 @@ class BlindAssistOrchestrator(
                 lightPerceptionGrid = lightGrid,
                 hasFreshEnvironmentFrame = hasFreshEnv,
                 rangefinder = rangeReading,
+                walkableOverlay = walkwayOverlay,
+                elevationMarkers = elevationList,
             )
         }
 

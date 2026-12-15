@@ -185,6 +185,11 @@ class AmapCompanionNavigationGateway(
         startSimulatedWalkingRoute()
     }
 
+    override fun startDestinationByName(destinationName: String) {
+        val cleanDest = sanitizeLabel(destinationName, 40) ?: "中关村地铁站A口"
+        startSimulatedWalkingRoute(cleanDest)
+    }
+
     override fun stopGuidance() {
         simRouteJob?.cancel()
         simRouteJob = null

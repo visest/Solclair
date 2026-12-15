@@ -34,6 +34,8 @@ targets:
         UIRequiresFullScreen: true
         NSCameraUsageDescription: "用于采集实景空间画面，实现障碍物轮廓增强、局部电子放大以及手指指向识物与文字朗读。"
         NSLocationWhenInUseUsageDescription: "用于在高德或 Apple MapKit 步行路线引导中计算转向距离与剩余路程。"
+        NSMicrophoneUsageDescription: "用于进入应用后自动监听“澄明”语音唤醒词及全语音免手操控。"
+        NSSpeechRecognitionUsageDescription: "用于实时中文语音指令识别（切换模式、播报路况、测距、读字识物与步行导航）。"
         NSBluetoothAlwaysUsageDescription: "用于可选连接外接 5×3 弱视微光 LED 阵列辅助眼镜。"
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationLandscapeLeft
@@ -67,3 +69,4 @@ targets:
       - sdk: Security.framework
       - sdk: CoreLocation.framework
       - sdk: MapKit.framework
+      - sdk: Speech.framework

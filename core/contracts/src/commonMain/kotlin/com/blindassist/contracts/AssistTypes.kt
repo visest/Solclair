@@ -9,9 +9,26 @@ fun formatTerseDistanceZh(distanceM: Float): String = when {
 }
 
 enum class DisplayViewerMode(val displayNameZh: String) {
-    TESTER_TRANSLUCENT("测试者半透明副屏"),
-    LOW_VISION_CONTOUR("弱视无干扰轮廓态"),
-    SEVERE_DARK_ISOLATION("重度弱视压暗高亮态"),
+    TESTER_TRANSLUCENT("健全实景液态玻璃"),
+    LOW_VISION_CONTOUR("弱视高明度云廓"),
+    SEVERE_DARK_ISOLATION("重度防眩高光隔离"),
+}
+
+/**
+ * Four primary user-experience modes on the Scheme 1 Apple Liquid Glass dock:
+ * - [SIGHTED]: Clean corner-bracket selection frames + translucent walkable safe zone + curb elevation markers.
+ * - [LOW_VISION]: ~75% darkened surroundings + regular rounded geometric blocks filled with luminous cloud-foam texture.
+ * - [SEVERE_DARK]: 88%–95% maximum dark isolation dome + high-luminance cloud-foam blocks & optional 3 Hz peripheral wings.
+ * - [TOTALLY_BLIND]: Eyes-free 440–1046 Hz harmonic spatial sonar + dual-controller haptics + full voice control.
+ */
+enum class AssistUserTier(
+    val labelZh: String,
+    val subtitleZh: String,
+) {
+    SIGHTED("健全视界", "精准选框 · 安全走廊"),
+    LOW_VISION("弱视泡沫", "压暗衬底 · 云雾几何体"),
+    SEVERE_DARK("重度压黑", "88%极暗隔离 · 泡沫高光"),
+    TOTALLY_BLIND("全盲听触", "音阶声呐 · 全语音盲操"),
 }
 
 enum class AcousticProfile(val displayNameZh: String) {
@@ -157,3 +174,57 @@ data class RangefinderReading(
     val hasValidEcho: Boolean
         get() = slantDistanceM != null && slantDistanceM.isFinite()
 }
+
+/**
+ * Perspective ground-plane safe walkable corridor polygon in normalized `[0, 1]` viewport coordinates.
+ */
+data class WalkableGroundOverlay(
+    val polygon: List<NormalizedPoint> = emptyList(),
+    val safeClearanceM: Float = 0f,
+    val isStopBeforeRedOrDrop: Boolean = false,
+) {
+    val isVisible: Boolean
+        get() = polygon.size >= 4 && safeClearanceM >= 0.55f
+}
+
+/**
+ * Ground elevation-difference warning band (curb drop-off, step, or stairway edge) in normalized `[0, 1]` viewport coordinates.
+ */
+data class ElevationHazardMarker(
+    val id: String,
+    val leftPoint: NormalizedPoint,
+    val rightPoint: NormalizedPoint,
+    val distanceM: Float,
+    val heightDeltaCm: Int,
+    val isDropOff: Boolean = true,
+    val labelZh: String,
+)
+
+enum class VoiceListeningState(val labelZh: String) {
+    WAKE_ARMED("“澄明”唤醒待命"),
+    COMMAND_WINDOW("请直接说指令..."),
+    PTT_ACTIVE("按键聆听中..."),
+    EXECUTED("语音指令已执行"),
+    UNAVAILABLE("语音待授权"),
+}
+
+enum class VoiceTriggerSource {
+    WAKE_WORD,
+    CONTROLLER_PTT,
+    SCREEN_PTT,
+}
+
+data class VoiceUtteranceEvent(
+    val transcript: String,
+    val source: VoiceTriggerSource,
+    val isFinal: Boolean = true,
+    val timestampMs: Long = 0L,
+)
+
+data class VoiceControlTelemetry(
+    val enabled: Boolean = true,
+    val state: VoiceListeningState = VoiceListeningState.WAKE_ARMED,
+    val wakeWordHintZh: String = "澄明",
+    val lastTranscript: String? = null,
+    val lastActionSummaryZh: String? = null,
+)

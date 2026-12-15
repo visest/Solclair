@@ -149,19 +149,20 @@ class DefaultEnhancementPlanner : EnhancementPlanner {
 
     private fun colorFor(risk: RiskLevel, preset: ContrastPreset): RgbaColor = when (preset) {
         ContrastPreset.HIGH_CONTRAST_YELLOW -> when (risk) {
-            RiskLevel.CRITICAL -> RgbaColor(1.0f, 0.12f, 0.12f, 1.0f)
-            RiskLevel.WARN -> RgbaColor(1.0f, 0.92f, 0.0f, 1.0f)
-            else -> RgbaColor(0.25f, 0.95f, 1.0f, 0.85f)
+            // High-luminance Solclair Dawn palette: Rose-Coral, Sunlit Champagne-Gold, Celestial Sky-Mint
+            RiskLevel.CRITICAL -> RgbaColor(1.0f, 0.62f, 0.66f, 0.96f)
+            RiskLevel.WARN -> RgbaColor(1.0f, 0.89f, 0.60f, 0.94f)
+            else -> RgbaColor(0.64f, 0.97f, 0.94f, 0.88f)
         }
         ContrastPreset.DANGER_RED_CYAN -> when (risk) {
-            RiskLevel.CRITICAL -> RgbaColor(1.0f, 0.05f, 0.30f, 1.0f)
-            RiskLevel.WARN -> RgbaColor(1.0f, 0.55f, 0.0f, 1.0f)
-            else -> RgbaColor(0.0f, 1.0f, 0.95f, 0.85f)
+            RiskLevel.CRITICAL -> RgbaColor(1.0f, 0.52f, 0.60f, 0.96f)
+            RiskLevel.WARN -> RgbaColor(1.0f, 0.78f, 0.48f, 0.94f)
+            else -> RgbaColor(0.56f, 0.95f, 1.0f, 0.88f)
         }
         ContrastPreset.MONOCHROME_WHITE -> when (risk) {
-            RiskLevel.CRITICAL -> RgbaColor(1.0f, 1.0f, 1.0f, 1.0f)
-            RiskLevel.WARN -> RgbaColor(0.90f, 0.90f, 0.90f, 0.95f)
-            else -> RgbaColor(0.70f, 0.70f, 0.70f, 0.80f)
+            RiskLevel.CRITICAL -> RgbaColor(1.0f, 0.99f, 0.97f, 0.98f)
+            RiskLevel.WARN -> RgbaColor(0.96f, 0.96f, 0.94f, 0.94f)
+            else -> RgbaColor(0.86f, 0.90f, 0.94f, 0.85f)
         }
     }
 }

@@ -14,10 +14,12 @@
 1. **行进间三维避障、原始 Z-Depth 深度点云聚类与多模态引导**
    - 纯 KMP 针孔毫米级 Z-Depth 三维反投影与连通域障碍物/行人聚类（`DepthSpaceProjector`，打通 iPad Pro `ARFrame.sceneDepth` LiDAR 与 PICO 深度流，零预置空间网格依赖），结合跨帧相对速度 **`CPA` / `TTC` 人群碰撞过滤**（自动抑制同向渐远与侧道安全擦肩行人误警，仅对迎面碰撞行人提前预警）及定位丢失 Fail-Closed 保护。
    - **4 档中频泛音 3D 雷达提示音 + 3–6 字极简电报体 TTS**：在安全中频段（`440 / 587 / 784 / 1046 Hz` 四度音阶）随距离靠近逐档升调并加快脉冲节拍（`< 0.8 m` 双短音，含 `0.12 m` 迟滞防抖、停步自动消音与 TTS 播报期 `-9 dB` 压低避让）；行进语音统一精简至 `3–6` 字（`< 0.8 s`，如 `"红灯停，5米"`、`"前1米，来人"`、`"人多，靠右"`），同时支持双/单手柄空间方位震动编码。
-2. **三轨制弱视 MR 视觉增强与三态 UI**
-   - **三轨增强**：① 真实空间网格三维边缘线框叠加（路径 B）；② 平面标识框定与防眩晕**局部 `3×3` Sobel 电子放大视窗**；③ 极重度弱视 **`5×3` 微光感知区块矩阵**（`3 Hz` 安全慢脉冲，严禁 `10–25 Hz` 光敏频段）及 17 字节 `0xA5` 外接 LED 导盲眼镜协议。
-   - **三态界面**：**态 1（测试者半透明副屏）** -> **态 2（弱视无干扰轮廓态，自动收起全部副屏）** -> **态 3（重度弱视 `88%` 压暗高亮态，压暗实景眩光背景、实心自发光高亮前景障碍）**。
-3. **双模指向识物与离线/云端中文 OCR 朗读**
+2. **四态人群分层视觉与方案一水滴光学液态玻璃界面**
+   - **水滴灵动光学液态玻璃（Optical Liquid Glass）**：双端统一采用实时背景模糊折射水滴胶囊界面；**健全视界**提供清爽圆角 L 型框选、实时激光测距与两点通道净宽测量；**弱视泡沫**自动压暗 `74%` 非必要背景，以**规则圆角几何块填充高明度云雾泡沫质感**突出障碍与行人；**重度压黑**保留 `88%` 暗场隔离球幕与 `3 Hz` 安全慢呼吸微光翼（兼容 17 字节 `0xA5` 外接 LED 阵列协议）；**全盲听触**专注三维声呐与双手柄触觉反馈。
+   - **地面可通行安全区染色与高差预警**：基于三维深度点云实时投影半透明翡翠绿可通行安全走廊，并在路沿、台阶及高度突变处绘制琥珀色高差警示带。
+3. **启动即用全语音免手操控（PICO + iPadOS 双端同步）**
+   - 进入应用即自动开启 **`“澄明”` / `“你好澄明”` / `“Solclair”` 唤醒词监听**，同时支持按下 **PICO 手柄 `X / Y / A / B` 键**或 **iPad 屏幕任意位置双击**免唤醒直说（覆盖四态模式切换、前方路况播报、激光测距、通道测宽、读字识物与高德步行导航）。
+4. **双模指向识物与离线/云端中文 OCR 朗读**
    - 支持手柄射线、裸手食指 `400 ms` 驻留+捏合、iPad 屏幕点选；前置防幻觉画质门控（拦截反光/过暗/模糊）；内置 100% 离线中文 OCR（ML Kit / Apple Vision）与离线 2D 神经网络日常物体识别，可选接入 OpenAI 兼容多模态云端 VLM（无网自动回退本地，读字模式完整保留原文）。
 4. **实时 2D 红绿灯/公共标识米制测距识别 + Blender Cycles 真实街景验证 + 手机高德步行伴侣**
    - `< 1 ms` 实时检测红/黄/绿灯、横/纵向斑马线、安全出口、无障碍、禁行与施工警示并融合深度图测距（`MAE ≈ 0.10–0.12 m`），针对药房绿十字、餐饮招牌、机动车双红刹车灯、积水倒影与行人衣物专项抗干扰硬化；内置 **Blender 5.0.1 Cycles** 物理光追真实街景视频与毫米级 `.depth` 传感器流；支持局域网手机浏览器高德步行导航伴侣（`:8765`）。
@@ -60,9 +62,10 @@ An open-source, modular **Mixed-Reality Blind Guidance & Low-Vision Visual Enhan
    - Pure-KMP `Salient2DSceneAnalyzer` (`< 1 ms` per `480×360` RGBA frame) + `DepthSpaceProjector.enrichDetectionsWithDistance` measuring live 3D metric distance (`MAE ≈ 0.10–0.12 m`) to traffic lights, crosswalks, caution boards, and exit signs, hardened against urban commercial clutter, brake taillights, and wet-road glare.
    - Bundled offline 2D neural object classification (`MlKitOffline2DObjectBackend` MobileNet on PICO/Android; `VNClassifyImageRequest` on iPadOS) + 8 bundled test streams including **Blender 5.0.1 (`bpy`) Cycles** photorealistic street & crowd `.mp4` + noisy millimeter `.depth` sensor streams.
 
-5. **Translucent Passthrough-First 3-State UI & Scheme A Phone Companion Navigation (AMap)**
-   - **State 1 (`TESTER_TRANSLUCENT`)**, **State 2 (`LOW_VISION_CONTOUR`)**, and **State 3 (`SEVERE_DARK_ISOLATION` 88% background dimming)**.
-   - Zero-install LAN mobile browser companion (`http://<headset-ip>:8765`, `AmapCompanionNavigationGateway`) + iPadOS `IOSNavigationAdapter` (AMap / OSRM / Apple MapKit + simulated walking replay).
+5. **Scheme 1 Optical Water-Droplet Liquid Glass, 4-Tier UX & Hands-Free Voice Control**
+   - **4-Tier Visual & Acoustic Modes**: **Sighted (`健全视界`)** with clean L-corner selection brackets, walkable emerald safe-zone carpet, amber curb elevation warnings, and laser rangefinder; **Low-Vision Foam (`弱视泡沫`)** with `74%` background darkening and regular rounded-rectangle cloud-foam high-luminance blocks; **Severe Dark (`重度压黑`)** with `88%` dark isolation and `3 Hz` peripheral light wings; **Totally Blind (`全盲听触`)** with 4-tier harmonic sonar and dual-controller haptics.
+   - **Immediate Full-App Voice Control**: Always-on `"澄明"` / `"Solclair"` wake-word listening on startup + PICO Controller `X/Y/A/B` Push-To-Talk and iPadOS screen double-tap Push-To-Talk.
+   - Zero-install LAN mobile browser companion (`http://<headset-ip>:8765`, `AmapCompanionNavigationGateway`) + iPadOS `IOSNavigationAdapter` (AMap / OSRM / Apple MapKit + voice-triggered route launch).
 
 ### Architecture & Module Isolation
 

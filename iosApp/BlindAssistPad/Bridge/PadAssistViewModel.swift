@@ -12,7 +12,7 @@ enum PadSensorSourceMode: Int, CaseIterable {
     var labelZh: String {
         switch self {
         case .simulatedRoom: return "虚拟室内"
-        case .rendered3DVideo: return "3D渲染视频"
+        case .rendered3DVideo: return "实景深度流"
         case .liveARKit: return "ARKit实景"
         }
     }
@@ -44,6 +44,23 @@ private final class StateListenerBridge: NSObject, IosStateListener {
     }
 }
 
+private final class NavigationCommandBridge: NSObject, IosNavigationCommandListener {
+    var onStartDestination: ((String) -> Void)?
+    var onStop: (() -> Void)?
+
+    func onStartDestination(destinationName: String) {
+        DispatchQueue.main.async { [weak self] in
+            self?.onStartDestination?(destinationName)
+        }
+    }
+
+    func onStopNavigation() {
+        DispatchQueue.main.async { [weak self] in
+            self?.onStop?()
+        }
+    }
+}
+
 @MainActor
 final class PadAssistViewModel: ObservableObject {
 
@@ -58,6 +75,7 @@ final class PadAssistViewModel: ObservableObject {
     @Published var showColorAnnotatedPreview: Bool = true
     @Published private(set) var fullScreenLightVisor: Bool = false
     @Published private(set) var slowPulseBrightPhase: Bool = true
+    @Published private(set) var foamBreathPhaseRad: Double = 0.0
     @Published private(set) var ledPacketHex: String = "待机"
     @Published var showCloudSettings: Bool = false
     @Published var destinationInput: String = "中关村地铁站A口"
@@ -67,6 +85,7 @@ final class PadAssistViewModel: ObservableObject {
     let arAdapter = ARKitSensingAdapter()
     let videoAdapter = IOSRenderedVideoSceneAdapter()
     let navigationAdapter = IOSNavigationAdapter()
+    let voiceAdapter = IOSVoiceControlAdapter()
     let cloudBackend = IOSCloudVLMBackend()
 
     private let facade = IosAssistFacade()
@@ -74,10 +93,13 @@ final class PadAssistViewModel: ObservableObject {
     private let audioHapticAdapter = IOSAudioHapticAdapter()
     private let renderBridge = RenderListenerBridge()
     private let stateBridge = StateListenerBridge()
+    private let navCmdBridge = NavigationCommandBridge()
     private var pulseTimer: Timer?
+    private var breathTimer: Timer?
     private var lastCameraStampId: Int64 = -1
     private var lastMagnifierStampId: Int64 = -1
     private var lastNonEmptyDrawTime: TimeInterval = 0
+    private var observedSceneCycleCounter: Int64 = 0
 
     init() {
         audioHapticAdapter.onLedPacketUpdated = { [weak self] hex in
@@ -100,6 +122,27 @@ final class PadAssistViewModel: ObservableObject {
         stateBridge.onState = { [weak self] state in
             self?.applyNewState(state)
         }
+        navCmdBridge.onStartDestination = { [weak self] dest in
+            guard let self else { return }
+            let clean = dest.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty {
+                self.destinationInput = clean
+            }
+            if self.useLiveARKit {
+                self.navigationAdapter.startLiveWalkingNavigation(destinationQuery: self.destinationInput)
+            } else {
+                self.navigationAdapter.startSimulatedWalkingReplay(destination: self.destinationInput)
+            }
+        }
+        navCmdBridge.onStop = { [weak self] in
+            self?.navigationAdapter.stop()
+        }
+        voiceAdapter.onStateChanged = { [weak self] state in
+            self?.facade.pushVoiceListeningState(state: state)
+        }
+        voiceAdapter.onUtterance = { [weak self] transcript, source in
+            self?.facade.submitVoiceTranscript(transcript: transcript, source: source)
+        }
         arAdapter.onSensorFrame = { [weak self] frame in
             guard self?.sourceMode == .liveARKit else { return }
             self?.facade.pushExternalSensorFrame(frame: frame)
@@ -116,6 +159,7 @@ final class PadAssistViewModel: ObservableObject {
             self?.facade.pushNavigationTelemetry(telemetry: telemetry)
         }
         startSession()
+        startFoamBreathTimer()
     }
 
     func startSession() {
@@ -124,6 +168,8 @@ final class PadAssistViewModel: ObservableObject {
         facade.setFeedbackListener(listener: audioHapticAdapter)
         facade.setRenderListener(listener: renderBridge)
         facade.setLightArrayListener(listener: audioHapticAdapter)
+        facade.setNavigationCommandListener(listener: navCmdBridge)
+        facade.setVoiceControlListener(listener: voiceAdapter)
         facade.addStateListener(listener: stateBridge)
 
         applySourceMode(sourceMode)
@@ -131,6 +177,14 @@ final class PadAssistViewModel: ObservableObject {
 
     private func applyNewState(_ state: AssistUiState) {
         uiState = state
+
+        if let requestedOpen = state.voiceRequestedDrawerOpen?.boolValue {
+            drawerExpanded = requestedOpen
+        }
+        if state.voiceSceneCycleCounter > observedSceneCycleCounter {
+            observedSceneCycleCounter = state.voiceSceneCycleCounter
+            cycleVideoScene()
+        }
 
         if let camFrame = state.latestCameraFrame {
             if camFrame.stamp.frameId != lastCameraStampId {
@@ -196,38 +250,31 @@ final class PadAssistViewModel: ObservableObject {
         videoAdapter.autoPointAtSign = videoAutoPointAtSign
     }
 
-    func setViewerMode(_ mode: DisplayViewerMode) {
-        facade.setViewerMode(mode: mode)
-        if mode == .testerTranslucent {
-            drawerExpanded = true
+    func setUserTier(_ tier: AssistUserTier) {
+        facade.setUserTier(tier: tier)
+        if tier == .lowVision || tier == .severeDark {
+            drawerExpanded = false
         }
     }
 
-    func cycleViewerMode() {
-        facade.cycleViewerMode()
-        drawerExpanded = true
+    func cycleUserTier() {
+        facade.cycleUserTier()
     }
 
-    func toggleDrawerOrReturnTester() {
-        if uiState?.viewerMode != .testerTranslucent {
-            facade.setViewerMode(mode: .testerTranslucent)
-            drawerExpanded = true
-        } else {
-            drawerExpanded.toggle()
-        }
+    func triggerVoicePushToTalk(source: VoiceTriggerSource = .screenPtt) {
+        facade.triggerVoicePushToTalk(source: source)
     }
 
-    func cycleBackgroundDarkness() {
-        let cur = uiState?.enhancementConfig.backgroundDimAlpha ?? 0.88
-        let next: Float
-        if cur < 0.83 {
-            next = 0.88
-        } else if cur < 0.93 {
-            next = 0.95
-        } else {
-            next = 0.78
-        }
-        facade.setBackgroundDimAlpha(alpha: next)
+    func submitSimulatedVoiceCommand(_ transcript: String) {
+        facade.submitVoiceTranscript(transcript: transcript, source: .wakeWord)
+    }
+
+    func speakImmediateSceneBrief() {
+        facade.speakImmediateSceneBrief()
+    }
+
+    func toggleDrawer() {
+        drawerExpanded.toggle()
     }
 
     func cycleAcousticProfile() {
@@ -249,10 +296,6 @@ final class PadAssistViewModel: ObservableObject {
 
     func stopNavigation() {
         navigationAdapter.stop()
-    }
-
-    func toggleContours() {
-        facade.toggleEnhancement()
     }
 
     func cycleContrast() {
@@ -322,10 +365,24 @@ final class PadAssistViewModel: ObservableObject {
     func shutdown() {
         pulseTimer?.invalidate()
         pulseTimer = nil
+        breathTimer?.invalidate()
+        breathTimer = nil
+        voiceAdapter.onStopListening()
         navigationAdapter.stop()
         videoAdapter.stop()
         arAdapter.stop()
         facade.stop()
+    }
+
+    private func startFoamBreathTimer() {
+        breathTimer?.invalidate()
+        breathTimer = Timer.scheduledTimer(withTimeInterval: 0.18, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.foamBreathPhaseRad = (self.foamBreathPhaseRad + (Double.pi / 18.0))
+                    .truncatingRemainder(dividingBy: Double.pi * 2.0)
+            }
+        }
     }
 
     private func syncSlowPulseTimer(active: Bool) {

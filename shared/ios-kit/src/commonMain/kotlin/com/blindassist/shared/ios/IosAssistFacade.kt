@@ -1,7 +1,12 @@
 package com.blindassist.shared.ios
 
 import com.blindassist.contracts.AcousticProfile
+import com.blindassist.contracts.AssistUserTier
 import com.blindassist.contracts.DisplayViewerMode
+import com.blindassist.contracts.VoiceControlPort
+import com.blindassist.contracts.VoiceListeningState
+import com.blindassist.contracts.VoiceTriggerSource
+import com.blindassist.contracts.VoiceUtteranceEvent
 import com.blindassist.contracts.DrawCommand
 import com.blindassist.contracts.FeedbackEvent
 import com.blindassist.contracts.FeedbackOutputPort
@@ -37,6 +42,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
@@ -67,6 +73,17 @@ interface IosStateListener {
 interface IosPlatformFeedbackListener : FeedbackOutputPort
 interface IosPlatformRenderListener : SceneRenderPort
 interface IosPeripheralLightArrayListener : PeripheralLightArrayPort
+
+interface IosNavigationCommandListener {
+    fun onStartDestination(destinationName: String)
+    fun onStopNavigation()
+}
+
+interface IosVoiceControlListener {
+    fun onStartAlwaysOnWake()
+    fun onTriggerPushToTalk(source: VoiceTriggerSource)
+    fun onStopListening()
+}
 
 internal expect fun callbackDispatcher(): CoroutineDispatcher
 
@@ -137,6 +154,35 @@ class IosAssistFacade internal constructor(
     private val external = ExternalInput()
     private val navigation = object : NavigationPort by NavigationPort.NO_OP {
         override val telemetry = MutableStateFlow(NavigationTelemetry())
+
+        override fun startDestinationByName(destinationName: String) {
+            navigationCommandListener?.onStartDestination(destinationName)
+        }
+
+        override fun stopGuidance() {
+            navigationCommandListener?.onStopNavigation()
+        }
+    }
+    private val voiceListeningFlow = MutableStateFlow(VoiceListeningState.UNAVAILABLE)
+    private val voiceUtteranceFlow = MutableSharedFlow<VoiceUtteranceEvent>(extraBufferCapacity = 16)
+    private val voicePort = object : VoiceControlPort {
+        override val listeningState = voiceListeningFlow
+        override val utterances = voiceUtteranceFlow
+
+        override fun startAlwaysOnWakeListening() {
+            voiceListeningFlow.value = VoiceListeningState.WAKE_ARMED
+            voiceControlListener?.onStartAlwaysOnWake()
+        }
+
+        override fun triggerPushToTalk(source: VoiceTriggerSource) {
+            voiceListeningFlow.value = VoiceListeningState.PTT_ACTIVE
+            voiceControlListener?.onTriggerPushToTalk(source)
+        }
+
+        override fun stopListening() {
+            voiceListeningFlow.value = VoiceListeningState.UNAVAILABLE
+            voiceControlListener?.onStopListening()
+        }
     }
     private val stub = StubRecognitionBackend()
     private val observers = mutableListOf<Job>()
@@ -145,6 +191,8 @@ class IosAssistFacade internal constructor(
     private var feedback: IosPlatformFeedbackListener? = null
     private var renderer: IosPlatformRenderListener? = null
     private var lightArrayListener: IosPeripheralLightArrayListener? = null
+    private var navigationCommandListener: IosNavigationCommandListener? = null
+    private var voiceControlListener: IosVoiceControlListener? = null
     private var input: SensorInputPort? = null
 
     private val output = object : FeedbackOutputPort {
@@ -203,6 +251,7 @@ class IosAssistFacade internal constructor(
         imageDispatcher = imageDispatcher,
         peripheralLightArray = lightArray,
         navigationPort = navigation,
+        voiceControlPort = voicePort,
     )
 
     private fun dispatch(action: () -> Unit) {
@@ -235,6 +284,18 @@ class IosAssistFacade internal constructor(
             lightArrayListener?.clear()
             lightArrayListener = listener
         }
+    }
+
+    fun setNavigationCommandListener(listener: IosNavigationCommandListener?) = dispatch {
+        navigationCommandListener = listener
+    }
+
+    fun setVoiceControlListener(listener: IosVoiceControlListener?) = dispatch {
+        voiceControlListener = listener
+    }
+
+    fun pushVoiceListeningState(state: VoiceListeningState) = dispatch {
+        voiceListeningFlow.value = state
     }
 
     fun addStateObserver(observer: (AssistUiState) -> Unit) = dispatch {
@@ -277,6 +338,20 @@ class IosAssistFacade internal constructor(
     fun setViewerMode(mode: DisplayViewerMode) = dispatch { assist.setViewerMode(mode) }
 
     fun cycleViewerMode() = dispatch { assist.cycleViewerMode() }
+
+    fun setUserTier(tier: AssistUserTier) = dispatch { assist.setUserTier(tier) }
+
+    fun cycleUserTier() = dispatch { assist.cycleUserTier() }
+
+    fun speakImmediateSceneBrief() = dispatch { assist.speakImmediateSceneBrief() }
+
+    fun triggerVoicePushToTalk(source: VoiceTriggerSource = VoiceTriggerSource.SCREEN_PTT) = dispatch {
+        assist.triggerVoicePushToTalk(source)
+    }
+
+    fun submitVoiceTranscript(transcript: String, source: VoiceTriggerSource = VoiceTriggerSource.WAKE_WORD) = dispatch {
+        assist.submitVoiceTranscript(transcript, source)
+    }
 
     fun setBackgroundDimAlpha(alpha: Float) = dispatch { assist.setBackgroundDimAlpha(alpha) }
 
@@ -331,5 +406,7 @@ class IosAssistFacade internal constructor(
         feedback = null
         renderer = null
         lightArrayListener = null
+        navigationCommandListener = null
+        voiceControlListener = null
     }
 }

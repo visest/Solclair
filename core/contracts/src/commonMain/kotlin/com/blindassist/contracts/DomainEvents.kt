@@ -14,6 +14,7 @@ data class SensorFrame(
     val controllerMode: ControllerMode = ControllerMode.NONE,
     val primaryTriggerActive: Boolean = false,
     val secondaryTriggerActive: Boolean = false,
+    val voicePttButtonActive: Boolean = false,
     val capturedImage: CapturedImageFrame? = null,
 )
 
@@ -38,6 +39,8 @@ data class Hazard(
     val label: String?,
     val confidence: Float,
     val risk: RiskLevel,
+    val imageRoi: Roi? = null,
+    val contourPolygon: List<NormalizedPoint> = emptyList(),
 )
 
 data class PointingTarget(

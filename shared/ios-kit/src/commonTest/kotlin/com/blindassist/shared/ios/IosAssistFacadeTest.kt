@@ -418,4 +418,56 @@ class IosAssistFacadeTest {
         facade.stop()
         runCurrent()
     }
+
+    @Test
+    fun handsFreeVoiceControlSwitchesModesAndDispatchesNavigationOnIos() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val facade = IosAssistFacade(dispatcher, dispatcher)
+        val states = mutableListOf<AssistUiState>()
+        val navDestinations = mutableListOf<String>()
+        var wakeArmedCalls = 0
+        var pttCalls = 0
+
+        facade.addStateObserver { states += it }
+        facade.setNavigationCommandListener(object : IosNavigationCommandListener {
+            override fun onStartDestination(destinationName: String) {
+                navDestinations += destinationName
+            }
+
+            override fun onStopNavigation() {
+                navDestinations += "STOP"
+            }
+        })
+        facade.setVoiceControlListener(object : IosVoiceControlListener {
+            override fun onStartAlwaysOnWake() {
+                wakeArmedCalls += 1
+            }
+
+            override fun onTriggerPushToTalk(source: com.blindassist.contracts.VoiceTriggerSource) {
+                pttCalls += 1
+            }
+
+            override fun onStopListening() = Unit
+        })
+
+        facade.startSimulatedMode()
+        runCurrent()
+        assertEquals(1, wakeArmedCalls)
+        assertEquals(com.blindassist.contracts.VoiceListeningState.WAKE_ARMED, states.last().voiceTelemetry.state)
+
+        facade.submitVoiceTranscript("澄明切换到弱视泡沫", com.blindassist.contracts.VoiceTriggerSource.WAKE_WORD)
+        runCurrent()
+        assertEquals(com.blindassist.contracts.AssistUserTier.LOW_VISION, states.last().userTier)
+
+        facade.triggerVoicePushToTalk(com.blindassist.contracts.VoiceTriggerSource.SCREEN_PTT)
+        runCurrent()
+        assertEquals(1, pttCalls)
+
+        facade.submitVoiceTranscript("导航去中关村地铁站", com.blindassist.contracts.VoiceTriggerSource.SCREEN_PTT)
+        runCurrent()
+        assertEquals(listOf("中关村地铁站"), navDestinations)
+
+        facade.stop()
+        runCurrent()
+    }
 }

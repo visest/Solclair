@@ -77,10 +77,10 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
     )
 
     private data class BoxNode(
-        val entity: ModelEntity,
-        val material: UnlitMaterial,
-        val rimEntity: ModelEntity,
-        val rimMaterial: UnlitMaterial,
+        val container: Entity,
+        val puffs: List<ModelEntity>,
+        val coreMaterial: UnlitMaterial,
+        val haloMaterial: UnlitMaterial,
         var lastPos: Vector3,
         var lastSize: Vector3,
         val isWireframeFootprint: Boolean,
@@ -124,9 +124,9 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
             clearMeshSurfaceEntities()
             knownAnchors.clear()
             destroyDimmerDome()
-            activeBoxes.values.forEach {
-                it.rimEntity.destroy()
-                it.entity.destroy()
+            activeBoxes.values.forEach { node ->
+                node.puffs.forEach { it.destroy() }
+                node.container.destroy()
             }
             activeBoxes.clear()
             reticleNode?.entity?.destroy()
@@ -191,32 +191,11 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
                         meshPolicy = cmd
                     }
                     is DrawCommand.PlanarTargetHighlight -> {
-                        seenBoxIds += cmd.id
-                        upsertBox(
-                            id = cmd.id,
-                            center = cmd.center,
-                            size = Vec3(
-                                cmd.size.x.coerceAtLeast(0.08f),
-                                cmd.size.y.coerceAtLeast(0.08f),
-                                cmd.size.z.coerceIn(0.02f, 0.12f),
-                            ),
-                            rgba = cmd.color,
-                            wireframe = dimmerCmd?.enabled != true,
-                        )
+                        // Full-silhouette Luminous Cloud-Contour Envelopes render on the crisp anti-aliased
+                        // spatial viewport overlay, avoiding dark-premultiplied 3D alpha sphere artifacts.
                     }
                     is DrawCommand.HighlightBox -> {
-                        seenBoxIds += cmd.id
-                        upsertBox(
-                            id = cmd.id,
-                            center = cmd.center,
-                            size = Vec3(
-                                cmd.size.x.coerceAtLeast(0.08f),
-                                cmd.size.y.coerceAtLeast(0.08f),
-                                cmd.size.z.coerceAtLeast(0.08f),
-                            ),
-                            rgba = cmd.color,
-                            wireframe = cmd.wireframe,
-                        )
+                        // Rendered by LuminousCloudContourOverlay with 98%-luminance scalloped Bézier cloud arcs.
                     }
                     is DrawCommand.PointingReticle -> {
                         reticleCommand = cmd
@@ -235,9 +214,9 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
                 }
                 .map { it.key }
             for (staleId in staleIds) {
-                activeBoxes.remove(staleId)?.let {
-                    it.rimEntity.destroy()
-                    it.entity.destroy()
+                activeBoxes.remove(staleId)?.let { node ->
+                    node.puffs.forEach { it.destroy() }
+                    node.container.destroy()
                 }
             }
 
@@ -425,74 +404,91 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
         rgba: RgbaColor,
         wireframe: Boolean,
     ) {
-        // Minimalist unobstructed rendering:
-        // - In wireframe mode (Sighted Tester & Low-Vision Contour), render a sleek ground-contact footprint pad
-        //   + low-profile perimeter collar at the base of the obstacle instead of a full-height diagonal-mesh cube,
-        //   leaving the upper 95% of the real person/chair/sign completely unobstructed.
-        // - In solid mode (Severe 88% Dark Isolation), render the full-height luminous obstacle volume + pure-white rim.
-        val baseThickness = size.y.coerceAtMost(0.048f).coerceAtLeast(0.024f)
-        val effectiveSize = if (wireframe) {
-            Vector3(size.x, baseThickness, size.z)
-        } else {
-            Vector3(size.x, size.y, size.z)
-        }
-        val rimSize = Vector3(
-            effectiveSize.x + 0.018f,
-            effectiveSize.y + if (wireframe) 0.008f else 0.016f,
-            effectiveSize.z + 0.018f,
+        // Organic 3D Cloud-Puff Halo Cluster (replaces harsh rigid createBox / diagonal wireframe lines):
+        // Renders a soft ground-hugging luminous cloud cushion of overlapping translucent spheres in 3D space,
+        // while the full-silhouette scalloped Cloud-Contour Envelope wraps 100% of the object's viewport contour.
+        val floorY = center.y - size.y * 0.5f + 0.06f
+        val effectivePos = Vector3(center.x, floorY, center.z)
+        val effectiveSize = Vector3(
+            size.x.coerceIn(0.24f, 1.80f),
+            size.y.coerceIn(0.24f, 1.95f),
+            size.z.coerceIn(0.24f, 1.60f),
         )
-        val effectivePos = if (wireframe) {
-            Vector3(center.x, center.y - size.y * 0.5f + baseThickness * 0.5f, center.z)
-        } else {
-            Vector3(center.x, center.y, center.z)
-        }
 
-        val bodyColor = if (wireframe) {
-            Color4(rgba.r, rgba.g, rgba.b, 0.36f)
-        } else {
-            Color4(rgba.r, rgba.g, rgba.b, 1.0f)
-        }
-        val rimColor = if (wireframe) {
-            Color4(rgba.r, rgba.g, rgba.b, 0.96f)
-        } else {
-            Color4(1f, 1f, 1f, 1f)
-        }
+        // High-luminance pastel pearl core + soft dawn halo (never opaque brick yellow!)
+        val coreAlpha = if (wireframe) 0.26f else 0.52f
+        val haloAlpha = if (wireframe) 0.14f else 0.30f
+        val coreColor = Color4(
+            (rgba.r * 0.45f + 0.55f).coerceIn(0f, 1f),
+            (rgba.g * 0.45f + 0.54f).coerceIn(0f, 1f),
+            (rgba.b * 0.45f + 0.53f).coerceIn(0f, 1f),
+            coreAlpha,
+        )
+        val haloColor = Color4(rgba.r, rgba.g, rgba.b, haloAlpha)
 
         val existing = activeBoxes[id]
         if (existing != null && existing.isWireframeFootprint != wireframe) {
-            existing.rimEntity.destroy()
-            existing.entity.destroy()
+            existing.puffs.forEach { it.destroy() }
+            existing.container.destroy()
             activeBoxes.remove(id)
         }
 
         val nowMs = SystemClock.elapsedRealtime()
         val current = activeBoxes[id]
         if (current == null) {
-            val mesh = MeshResource.createBox(effectiveSize)
-            val blend = if (wireframe) BlendingMode.TRANSPARENT else BlendingMode.OPAQUE
-            val material = UnlitMaterial.create(blend).apply {
-                setBaseColor(bodyColor)
+            val container = Entity()
+            container.components[TransformComponent::class.java]?.setPosition(effectivePos)
+
+            val coreMat = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+                setBaseColor(coreColor)
                 setPolygonFillMode(PolygonFillMode.FILL)
             }
-            val entity = ModelEntity(mesh, material).apply {
-                components[TransformComponent::class.java]?.setPosition(effectivePos)
+            val haloMat = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+                setBaseColor(haloColor)
+                setPolygonFillMode(PolygonFillMode.FILL)
             }
-            val rimMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
-                setBaseColor(rimColor)
-                setPolygonFillMode(PolygonFillMode.LINE)
+
+            val rx = (effectiveSize.x * 0.34f).coerceIn(0.10f, 0.46f)
+            val rz = (effectiveSize.z * 0.34f).coerceIn(0.10f, 0.42f)
+            val baseR = ((rx + rz) * 0.42f).coerceIn(0.09f, 0.32f)
+
+            val puffSpecs = listOf(
+                Triple(Vector3(0f, 0.02f, 0f), baseR * 1.18f, true),
+                Triple(Vector3(-rx * 0.72f, 0.0f, -rz * 0.25f), baseR * 0.88f, false),
+                Triple(Vector3(rx * 0.72f, 0.0f, -rz * 0.25f), baseR * 0.88f, false),
+                Triple(Vector3(-rx * 0.46f, 0.01f, rz * 0.52f), baseR * 0.78f, false),
+                Triple(Vector3(rx * 0.46f, 0.01f, rz * 0.52f), baseR * 0.78f, false),
+                Triple(Vector3(0f, 0.03f, -rz * 0.62f), baseR * 0.84f, true),
+            )
+            val puffs = puffSpecs.map { (offset, rad, isCore) ->
+                ModelEntity(
+                    MeshResource.createSphere(rad),
+                    if (isCore) coreMat else haloMat,
+                ).apply {
+                    components[TransformComponent::class.java]?.apply {
+                        setPosition(offset)
+                        // Flatten spheres vertically into soft billowing cloud cushions
+                        scaleVector = Vector3(1.18f, 0.36f, 1.12f)
+                    }
+                    container.addChild(this)
+                }
             }
-            val rimEntity = ModelEntity(MeshResource.createBox(rimSize), rimMat).apply {
-                components[TransformComponent::class.java]?.setPosition(effectivePos)
-            }
-            rootEntity.addChild(entity)
-            rootEntity.addChild(rimEntity)
-            activeBoxes[id] = BoxNode(entity, material, rimEntity, rimMat, effectivePos, effectiveSize, wireframe, nowMs)
+            rootEntity.addChild(container)
+            activeBoxes[id] = BoxNode(
+                container = container,
+                puffs = puffs,
+                coreMaterial = coreMat,
+                haloMaterial = haloMat,
+                lastPos = effectivePos,
+                lastSize = effectiveSize,
+                isWireframeFootprint = wireframe,
+                lastSeenMs = nowMs,
+            )
         } else {
             current.lastSeenMs = nowMs
-            current.material.setBaseColor(bodyColor)
-            current.rimMaterial.setBaseColor(rimColor)
+            current.coreMaterial.setBaseColor(coreColor)
+            current.haloMaterial.setBaseColor(haloColor)
 
-            // Smooth small sub-voxel position & size jitter so 3D spatial markers never vibrate
             val prevPos = current.lastPos
             val dx = effectivePos.x - prevPos.x
             val dy = effectivePos.y - prevPos.y
@@ -507,29 +503,8 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
                 effectivePos
             }
             current.lastPos = smoothedPos
-
-            val prevSz = current.lastSize
-            val smoothedSize = if (abs(effectiveSize.x - prevSz.x) < 0.40f && abs(effectiveSize.z - prevSz.z) < 0.40f) {
-                Vector3(
-                    prevSz.x * 0.65f + effectiveSize.x * 0.35f,
-                    prevSz.y * 0.65f + effectiveSize.y * 0.35f,
-                    prevSz.z * 0.65f + effectiveSize.z * 0.35f,
-                )
-            } else {
-                effectiveSize
-            }
-            if (sizeChanged(current.lastSize, smoothedSize)) {
-                val smoothedRim = Vector3(
-                    smoothedSize.x + 0.018f,
-                    smoothedSize.y + if (wireframe) 0.008f else 0.016f,
-                    smoothedSize.z + 0.018f,
-                )
-                current.entity.components[ModelComponent::class.java]?.mesh = MeshResource.createBox(smoothedSize)
-                current.rimEntity.components[ModelComponent::class.java]?.mesh = MeshResource.createBox(smoothedRim)
-                current.lastSize = smoothedSize
-            }
-            current.entity.components[TransformComponent::class.java]?.setPosition(smoothedPos)
-            current.rimEntity.components[TransformComponent::class.java]?.setPosition(smoothedPos)
+            current.lastSize = effectiveSize
+            current.container.components[TransformComponent::class.java]?.setPosition(smoothedPos)
         }
     }
 

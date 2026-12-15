@@ -88,6 +88,7 @@ class PicoSensingAdapter(
         const val PERMISSION_SPATIAL_DATA = "com.picovr.permission.SPATIAL_DATA"
         const val PERMISSION_HAND_TRACKING = "com.picovr.permission.HAND_TRACKING"
         const val PERMISSION_CAMERA = "android.permission.CAMERA"
+        const val PERMISSION_RECORD_AUDIO = "android.permission.RECORD_AUDIO"
         private const val CAM_TARGET_W = 480
         private const val CAM_TARGET_H = 360
         private const val CAM_MIN_INTERVAL_NS = 250_000_000L // 4 Hz camera readback throttle
@@ -128,6 +129,16 @@ class PicoSensingAdapter(
     private var latestControllerAction: ControllerActionData? = null
 
     @Volatile
+    private var prevControllerPttPressed: Boolean = false
+
+    /**
+     * Rising-edge callback invoked whenever the user presses Left X/Y or Right A/B on a PICO controller
+     * for hands-free Push-To-Talk voice control across all input modes.
+     */
+    @Volatile
+    var onControllerVoicePttPressed: (() -> Unit)? = null
+
+    @Volatile
     private var latestCapturedImage: CapturedImageFrame? = null
 
     @Volatile
@@ -136,6 +147,14 @@ class PicoSensingAdapter(
     private val controllerActionListener =
         ControllerTrackingProvider.ControllerActionListener { actionData ->
             latestControllerAction = actionData
+            val pttNow = actionData.left.xButtonPressed ||
+                actionData.left.yButtonPressed ||
+                actionData.right.aButtonPressed ||
+                actionData.right.bButtonPressed
+            if (pttNow && !prevControllerPttPressed) {
+                onControllerVoicePttPressed?.invoke()
+            }
+            prevControllerPttPressed = pttNow
         }
 
     private val _capabilities = MutableStateFlow(
@@ -166,6 +185,23 @@ class PicoSensingAdapter(
     fun startSensors() {
         sensorsRequested = true
         ensureProvidersStarted()
+    }
+
+    /**
+     * Keeps PICO controller X/Y/A/B Push-To-Talk button monitoring active even when the viewport is
+     * replaying a 3D depth scene or simulated room.
+     */
+    fun startControllerButtonWatch() = synchronized(stateLock) {
+        if (controllerProvider == null) {
+            try {
+                controllerProvider = ControllerTrackingProvider().also { provider ->
+                    provider.addControllerActionListener(controllerActionListener)
+                    provider.start()
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "ControllerTrackingProvider unavailable for PTT watch: ${t.javaClass.simpleName}")
+            }
+        }
     }
 
     private fun ensureProvidersStarted() = synchronized(stateLock) {
@@ -235,18 +271,21 @@ class PicoSensingAdapter(
         )
     }
 
-    fun stopSensors() = synchronized(stateLock) {
+    fun stopSensors(keepControllerButtonWatch: Boolean = true) = synchronized(stateLock) {
         sensorsRequested = false
         meshWasRunning = false
         meshJob?.cancel()
         meshJob = null
         runCatching { MeshTrackingManager.stop() }
-        runCatching {
-            controllerProvider?.removeControllerActionListener(controllerActionListener)
-            controllerProvider?.stop()
+        if (!keepControllerButtonWatch) {
+            runCatching {
+                controllerProvider?.removeControllerActionListener(controllerActionListener)
+                controllerProvider?.stop()
+            }
+            controllerProvider = null
+            latestControllerAction = null
+            prevControllerPttPressed = false
         }
-        controllerProvider = null
-        latestControllerAction = null
         runCatching { handProvider?.stop() }
         handProvider = null
         stopCamera2ReadbackLocked()
@@ -257,7 +296,7 @@ class PicoSensingAdapter(
     }
 
     fun release() {
-        stopSensors()
+        stopSensors(keepControllerButtonWatch = false)
         scope.cancel()
     }
 
@@ -358,6 +397,7 @@ class PicoSensingAdapter(
                     controllerMode = controllerInteraction.mode,
                     primaryTriggerActive = primaryTrigger,
                     secondaryTriggerActive = secondaryTrigger,
+                    voicePttButtonActive = controllerInteraction.voicePttPressed,
                     capturedImage = captured,
                 ),
             )
@@ -510,23 +550,27 @@ class PicoSensingAdapter(
         val ray: Ray?,
         val primaryTrigger: Boolean,
         val secondaryTrigger: Boolean,
+        val voicePttPressed: Boolean,
     )
 
     private fun extractControllerPointing(
         tracking: ControllerTrackingData?,
         actions: ControllerActionData?,
     ): ControllerInteraction {
+        val leftAct = actions?.left
+        val rightAct = actions?.right
+        val voicePtt = (leftAct?.let { it.xButtonPressed || it.yButtonPressed } == true) ||
+            (rightAct?.let { it.aButtonPressed || it.bButtonPressed } == true)
+
         val leftPose = tracking?.left
         val rightPose = tracking?.right
         val mode = when {
             leftPose != null && rightPose != null -> ControllerMode.DUAL
             leftPose != null -> ControllerMode.SINGLE_LEFT
             rightPose != null -> ControllerMode.SINGLE_RIGHT
-            else -> return ControllerInteraction(ControllerMode.NONE, null, false, false)
+            else -> return ControllerInteraction(ControllerMode.NONE, null, false, false, voicePtt)
         }
 
-        val leftAct = actions?.left
-        val rightAct = actions?.right
         val leftTriggered = leftAct != null &&
             (leftAct.triggerPressed || leftAct.triggerValue > 0.72f || leftAct.gripPressed || leftAct.gripValue > 0.72f)
         val rightTriggered = rightAct != null &&
@@ -554,6 +598,7 @@ class PicoSensingAdapter(
             ray = ray,
             primaryTrigger = primary,
             secondaryTrigger = secondary,
+            voicePttPressed = voicePtt,
         )
     }
 
