@@ -41,6 +41,7 @@ import com.blindassist.adapter.ai.AmapCompanionNavigationGateway
 import com.blindassist.adapter.ai.AndroidRenderedSimSensorInput
 import com.blindassist.adapter.ai.CloudVlmConfig
 import com.blindassist.adapter.ai.ImageFrameBitmapConverter
+import com.blindassist.adapter.ai.MlKitOffline2DObjectBackend
 import com.blindassist.adapter.ai.MlKitOfflineChineseOcrBackend
 import com.blindassist.adapter.ai.OfflineSceneObjectBackend
 import com.blindassist.adapter.ai.OpenAiCompatibleCloudVlmBackend
@@ -127,12 +128,13 @@ fun HomePage() {
     }
 
     val initialSourceMode = when (launchPreset) {
-        "video_signal", "video_workzone", "video_signs_ocr" -> PicoInputSourceMode.VIDEO_3D_SCENE
+        "video_signal", "video_workzone", "video_signs_ocr", "video_2d_objects" -> PicoInputSourceMode.VIDEO_3D_SCENE
         else -> PicoInputSourceMode.SIMULATED_ROOM
     }
     val initialVideoScene = when (launchPreset) {
         "video_workzone" -> RenderedVideoScene.SCENE2_WORKZONE_NO_ENTRY
         "video_signs_ocr" -> RenderedVideoScene.SCENE3_INDOOR_SIGNS
+        "video_2d_objects" -> RenderedVideoScene.SCENE4_REAL_2D_OBJECTS
         else -> RenderedVideoScene.SCENE1_CROSSWALK_SIGNAL
     }
     val initialViewerMode = when (launchPreset) {
@@ -143,7 +145,9 @@ fun HomePage() {
 
     var sourceMode by remember { mutableStateOf(initialSourceMode) }
     var activeVideoScene by remember { mutableStateOf(initialVideoScene) }
-    var videoAutoPoint by remember { mutableStateOf(launchPreset == "video_signs_ocr") }
+    var videoAutoPoint by remember {
+        mutableStateOf(launchPreset == "video_signs_ocr" || launchPreset == "video_2d_objects")
+    }
     var drawerExpanded by remember { mutableStateOf(true) }
     var activeTab by remember { mutableStateOf(TesterDrawerTab.VISION) }
     var showColorAnnotatedPreview by remember { mutableStateOf(true) }
@@ -201,6 +205,7 @@ fun HomePage() {
     }
 
     val signBackend = remember { Visual2DSignRecognitionBackend() }
+    val mlKit2DObjectBackend = remember { MlKitOffline2DObjectBackend() }
     val mlKitOcrBackend = remember { MlKitOfflineChineseOcrBackend() }
     val offlineObjectBackend = remember { OfflineSceneObjectBackend() }
     val cloudVlmBackend = remember {
@@ -214,7 +219,7 @@ fun HomePage() {
             enhancementPlanner = DefaultEnhancementPlanner(),
             pointingEngine = DefaultPointingLocatorEngine(dwellThresholdMs = 400L),
             recognitionRouter = DefaultRecognitionRouter(
-                listOf(cloudVlmBackend, signBackend, mlKitOcrBackend, offlineObjectBackend),
+                listOf(cloudVlmBackend, signBackend, mlKit2DObjectBackend, mlKitOcrBackend, offlineObjectBackend),
             ),
             feedbackArbiter = DefaultFeedbackArbiter(audioOutput),
             sceneRenderer = renderer,
@@ -306,6 +311,7 @@ fun HomePage() {
             picoSensing.release()
             renderer.release()
             audioOutput.release()
+            mlKit2DObjectBackend.close()
             mlKitOcrBackend.close()
             runCatching { bottomHudEntity.destroy() }
             runCatching { rightDrawerEntity.destroy() }

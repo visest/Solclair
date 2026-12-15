@@ -132,18 +132,31 @@ final class IOSVisionLocalBackend: NSObject, IosPlatformAsyncRecognitionBackend 
         try? vnHandler.perform([classifyReq])
         if handler.isCancelled { return }
 
-        let topVisionLabel = classifyReq.results?
-            .first(where: { $0.confidence >= 0.25 })?
-            .identifier
-            .replacingOccurrences(of: "_", with: " ")
+        let matchedLabels: [String] = (classifyReq.results ?? [])
+            .filter { $0.confidence >= 0.25 }
+            .compactMap { obs in
+                Self.translateVisionIdentifierZh(obs.identifier).map { zh in
+                    "\(zh)(\(Int((obs.confidence * 100).rounded()))%)"
+                }
+            }
+
+        var uniqueZh: [String] = []
+        for item in matchedLabels {
+            let base = item.components(separatedBy: "(").first ?? item
+            if !uniqueZh.contains(where: { $0.hasPrefix(base) }) {
+                uniqueZh.append(item)
+            }
+            if uniqueZh.count >= 2 { break }
+        }
+        let topVisionLabel = uniqueZh.isEmpty ? nil : uniqueZh.joined(separator: " / ")
 
         let resolved: String
         if let hint, !hint.isEmpty, let topVisionLabel {
-            resolved = "\(hint)（特征：\(topVisionLabel)）"
-        } else if let hint, !hint.isEmpty {
-            resolved = hint
+            resolved = "\(hint) · 2D特征：\(topVisionLabel)"
         } else if let topVisionLabel {
             resolved = topVisionLabel
+        } else if let hint, !hint.isEmpty {
+            resolved = hint
         } else {
             resolved = "前方目标物体"
         }
@@ -159,6 +172,26 @@ final class IOSVisionLocalBackend: NSObject, IosPlatformAsyncRecognitionBackend 
                 isError: false
             )
         )
+    }
+
+    private static func translateVisionIdentifierZh(_ rawId: String) -> String? {
+        let norm = rawId.lowercased().replacingOccurrences(of: "_", with: " ")
+        let mapping: [(String, String)] = [
+            ("couch", "沙发"), ("sofa", "沙发"), ("chair", "座椅"), ("stool", "凳子"),
+            ("table", "桌子"), ("desk", "书桌"), ("cabinet", "储物柜"), ("shelf", "置物架"),
+            ("door", "门扇"), ("window", "窗户"), ("curtain", "窗帘"), ("stairs", "楼梯台阶"),
+            ("plant", "盆栽绿植"), ("flowerpot", "花盆绿植"), ("tree", "树木"),
+            ("television", "电视屏幕"), ("monitor", "显示器"), ("laptop", "笔记本电脑"),
+            ("bottle", "水瓶"), ("cup", "杯子"), ("mug", "马克杯"), ("book", "书籍"),
+            ("bag", "背包箱包"), ("box", "盒体包装"), ("lamp", "照明灯具"),
+            ("car", "汽车"), ("vehicle", "车辆"), ("bicycle", "自行车"), ("pedestrian", "行人"),
+            ("crosswalk", "斑马线"), ("traffic light", "交通信号灯"), ("sign", "标识牌"),
+            ("floor", "室内地面"), ("corridor", "走廊通道"), ("living room", "客厅空间")
+        ]
+        for (key, zh) in mapping where norm.contains(key) {
+            return zh
+        }
+        return nil
     }
 }
 

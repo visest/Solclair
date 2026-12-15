@@ -8,12 +8,14 @@ enum IOSRenderedVideoScene: Int, CaseIterable {
     case crosswalkSignal = 0
     case workzoneNoEntry = 1
     case indoorPublicSigns = 2
+    case real2DObjects = 3
 
     var resourceName: String {
         switch self {
         case .crosswalkSignal: return "scene1_crosswalk_traffic_light"
         case .workzoneNoEntry: return "scene2_workzone_no_entry"
         case .indoorPublicSigns: return "scene3_indoor_public_signs"
+        case .real2DObjects: return "scene4_real_2d_objects"
         }
     }
 
@@ -22,6 +24,7 @@ enum IOSRenderedVideoScene: Int, CaseIterable {
         case .crosswalkSignal: return "3D视频1：斑马线与红绿灯切换"
         case .workzoneNoEntry: return "3D视频2：施工警示与禁止通行"
         case .indoorPublicSigns: return "3D视频3：无障碍与安全出口牌"
+        case .real2DObjects: return "实景2D视频4：桌椅门廊与街景识别"
         }
     }
 }
@@ -220,6 +223,21 @@ final class IOSRenderedVideoSceneAdapter {
                     imageRoi: Roi(left: 0.36, top: 0.18, right: 0.64, bottom: 0.36)
                 )
             ]
+        case .real2DObjects:
+            let slot = (self.cursor / 10) % 4
+            return [
+                MeshBoxSummary(
+                    id: "pure2d_slot_\(slot)",
+                    center: Vec3(x: 0.0, y: 1.35, z: -2.10),
+                    size: Vec3(x: 0.85, y: 0.85, z: 0.25),
+                    semantic: .obstacleGeneric,
+                    label: nil,
+                    hasReadableText: false,
+                    isDynamic: false,
+                    isPlanarSurfaceTarget: true,
+                    imageRoi: Roi(left: 0.14, top: 0.14, right: 0.86, bottom: 0.88)
+                )
+            ]
         }
     }
 
@@ -231,6 +249,8 @@ final class IOSRenderedVideoSceneAdapter {
             return Ray(origin: Vec3(x: 0.1, y: 1.3, z: -0.2), direction: Vec3(x: 0.58, y: 0.25, z: -2.05))
         case .indoorPublicSigns:
             return Ray(origin: Vec3(x: 0.0, y: 1.35, z: -0.2), direction: Vec3(x: 0.0, y: 0.90, z: -2.60))
+        case .real2DObjects:
+            return Ray(origin: Vec3(x: 0.0, y: 1.35, z: -0.2), direction: Vec3(x: 0.0, y: 0.0, z: -1.90))
         }
     }
 }

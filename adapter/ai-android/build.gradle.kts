@@ -26,4 +26,5 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.mlkit.text.recognition.chinese)
+    implementation(libs.mlkit.image.labeling)
 }

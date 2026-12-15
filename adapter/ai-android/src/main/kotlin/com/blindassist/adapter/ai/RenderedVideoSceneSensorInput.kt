@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.util.Log
+import java.io.File
 import com.blindassist.contracts.CapturedImageFrame
 import com.blindassist.contracts.ControllerMode
 import com.blindassist.contracts.FrameAccessDomain
@@ -45,6 +46,10 @@ enum class RenderedVideoScene(
     SCENE3_INDOOR_SIGNS(
         assetPath = "test_videos/scene3_indoor_public_signs.mp4",
         titleZh = "3D视频3: 无障碍与安全出口牌",
+    ),
+    SCENE4_REAL_2D_OBJECTS(
+        assetPath = "test_videos/scene4_real_2d_objects.mp4",
+        titleZh = "实景2D视频4: 桌椅门廊与街景识别",
     ),
 }
 
@@ -139,12 +144,15 @@ class RenderedVideoSceneSensorInput(
 
             val currentEpoch = worldEpoch
             if (scene != activeScene) continue
+            val activeStepMs = if (scene == RenderedVideoScene.SCENE4_REAL_2D_OBJECTS) 250L else frameIntervalMs
             frameId += 1L
-            simTimeNs += frameIntervalMs * 1_000_000L
+            simTimeNs += activeStepMs * 1_000_000L
             val stamp = Stamp(frameId = frameId, timeNs = simTimeNs, worldEpoch = currentEpoch)
 
+            var currentIdx = 0
             val rgba = if (currentFrames.isNotEmpty()) {
-                val item = currentFrames[cursor % currentFrames.size]
+                currentIdx = cursor % currentFrames.size
+                val item = currentFrames[currentIdx]
                 cursor = (cursor + 1) % currentFrames.size
                 item
             } else {
@@ -160,7 +168,7 @@ class RenderedVideoSceneSensorInput(
                 )
             }
 
-            val boxes = buildSynchronized3DBoxes(scene, cursor)
+            val boxes = buildSynchronized3DBoxes(scene, currentIdx)
             val pointReady = autoPointAtSign &&
                 (scene != RenderedVideoScene.SCENE3_INDOOR_SIGNS || currentFrames.isEmpty() || cursor >= currentFrames.size / 3)
             val ray = if (pointReady) buildScenePointingRay(scene) else null
@@ -189,7 +197,7 @@ class RenderedVideoSceneSensorInput(
                     capturedImage = captured,
                 ),
             )
-            delay(frameIntervalMs)
+            delay(activeStepMs)
         }
     }
 
@@ -198,10 +206,12 @@ class RenderedVideoSceneSensorInput(
         decodedCache[scene]?.let { return it }
         val retriever = MediaMetadataRetriever()
         val frames = mutableListOf<ByteArray>()
+        val tempFile = File(appContext.cacheDir, "blind_assist_${scene.name.lowercase()}.mp4")
         try {
-            appContext.assets.openFd(scene.assetPath).use { afd ->
-                retriever.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+            appContext.assets.open(scene.assetPath).use { input ->
+                tempFile.outputStream().use { output -> input.copyTo(output) }
             }
+            retriever.setDataSource(tempFile.absolutePath)
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull()?.coerceAtLeast(500L) ?: 6000L
             // Sample at 5 fps (200 ms step) across the video for crisp playback & fast cold decode
@@ -289,6 +299,22 @@ class RenderedVideoSceneSensorInput(
                     imageRoi = Roi(0.36f, 0.18f, 0.64f, 0.36f),
                 ),
             )
+            RenderedVideoScene.SCENE4_REAL_2D_OBJECTS -> {
+                // Pure 2D blind object recognition (`label = null`, generic ID): neural 2D classifier identifies
+                // the cropped 2D object pixels without any 3D mesh semantic cheat hint.
+                val slot = (frameIdx / 10) % 4
+                listOf(
+                    MeshBoxSummary(
+                        id = "pure2d_slot_$slot",
+                        center = Vec3(0.0f, 1.35f, -2.10f),
+                        size = Vec3(0.85f, 0.85f, 0.25f),
+                        semantic = SemanticClass.OBSTACLE_GENERIC,
+                        label = null,
+                        isPlanarSurfaceTarget = true,
+                        imageRoi = Roi(0.14f, 0.14f, 0.86f, 0.88f),
+                    ),
+                )
+            }
         }
 
     private fun buildScenePointingRay(scene: RenderedVideoScene): Ray = when (scene) {
@@ -298,5 +324,7 @@ class RenderedVideoSceneSensorInput(
             Ray(Vec3(0.1f, 1.3f, -0.2f), Vec3(0.58f, 0.25f, -2.05f))
         RenderedVideoScene.SCENE3_INDOOR_SIGNS ->
             Ray(Vec3(0.0f, 1.35f, -0.2f), Vec3(0.0f, 0.90f, -2.60f))
+        RenderedVideoScene.SCENE4_REAL_2D_OBJECTS ->
+            Ray(Vec3(0.0f, 1.35f, -0.2f), Vec3(0.0f, 0.0f, -1.90f))
     }
 }

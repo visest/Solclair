@@ -29,8 +29,8 @@ object Salient2DSceneAnalyzer {
 
     private fun color(r: Int, g: Int, b: Int): Int = when {
         g >= 135 && (r >= 175 && b <= 75 || r >= 185 && b <= 85 && r - b >= 110) -> AMBER
-        r >= 150 && r - g >= 65 && r - b >= 65 -> RED
-        g >= 105 && g - r >= 32 && g - b >= 22 -> GREEN
+        r >= 145 && r - g >= 65 && r - b >= 65 -> RED
+        g >= 72 && g - r >= 22 && g - b >= 14 -> GREEN
         g >= 165 && g - r >= 48 && b <= g + 25 && (g - b >= 15 || b >= 110) -> GREEN
         b >= 130 && b - r >= 45 && b - g >= 18 -> BLUE
         else -> 0
@@ -106,7 +106,7 @@ object Salient2DSceneAnalyzer {
                 classify(frame, box, kind.toInt(), count)?.let { detections += it }
             }
         }
-        crossing(frame)?.let { detections += it }
+        (crossing(frame) ?: crossingLadder(frame))?.let { detections += it }
         return deduplicateNested(detections.sortedByDescending { it.confidence })
     }
 
@@ -162,16 +162,16 @@ object Salient2DSceneAnalyzer {
         val ratio = box.width.toFloat() / box.height
         val areaFraction = box.area.toFloat() / (frame.width * frame.height)
         val centerY = (box.top + box.bottom) * 0.5f / frame.height
-        val minLampDim = maxOf(6, minOf(frame.width, frame.height) / 36)
+        val minLampDim = maxOf(6, minOf(frame.width, frame.height) / 48)
         val lampShape = kind != BLUE &&
             box.width >= minLampDim && box.height >= minLampDim &&
             count >= maxOf(24, (minLampDim * minLampDim) / 2) &&
-            ratio in 0.55f..1.65f && centerY in 0.03f..0.72f &&
-            count >= box.area * 0.46f
-        val plaqueShape = areaFraction >= 0.004f && when (kind) {
-            GREEN -> ratio in 1.35f..4.5f
-            BLUE -> ratio in 0.68f..1.55f
-            RED -> ratio in 0.70f..1.42f
+            ratio in 0.52f..1.65f && centerY in 0.02f..0.72f &&
+            count >= box.area * 0.44f
+        val plaqueShape = when (kind) {
+            GREEN -> areaFraction >= 0.0018f && ratio in 1.35f..5.5f
+            BLUE -> areaFraction >= 0.004f && ratio in 0.68f..1.55f
+            RED -> areaFraction >= 0.004f && ratio in 0.70f..1.42f
             else -> areaFraction >= 0.005f && ratio in 0.5f..2.5f
         }
         if (!lampShape && !plaqueShape) return null
@@ -195,7 +195,9 @@ object Salient2DSceneAnalyzer {
                 val g = pixels.u(i + 1)
                 val b = pixels.u(i + 2)
                 i += 4
-                if (r >= 175 && g >= 175 && b >= 175) {
+                if (r >= 175 && g >= 175 && b >= 175 ||
+                    r >= 150 && g >= 156 && b >= 142 && maxOf(r, g, b) - minOf(r, g, b) <= 54
+                ) {
                     white++
                     if (middle || x in innerLeft until innerRight) glyph++
                     if (!middle || x !in innerLeft until innerRight) outerWhite++
@@ -207,7 +209,7 @@ object Salient2DSceneAnalyzer {
                     RED -> if (r >= 175 && r - g >= 70 && r - b >= 70) hot++
                     GREEN -> {
                         if (g >= 165 && g - r >= 48 && b <= g + 25 && (g - b >= 15 || b >= 110)) hot++
-                        if (g - b >= 22) plaqueColor++
+                        if (g - r >= 22 && g - b >= 14) plaqueColor++
                     }
                     BLUE -> if (r <= 125 && b - r >= 65 && b - g >= 28) plaqueColor++
                     AMBER -> {
@@ -232,7 +234,7 @@ object Salient2DSceneAnalyzer {
                 ) return found(VisualSignCategory.SIGN_EMERGENCY_EXIT, 0.77f + 0.14f * fill)
                 BLUE -> if (fill >= 0.35f && plaqueColor >= box.area * 0.35f &&
                     whiteRatio in 0.042f..0.50f && glyph >= box.area * 0.025f &&
-                    hasBlueBottomBand(frame, box)
+                    hasBlueAllFourMargins(frame, box)
                 ) {
                     return found(VisualSignCategory.SIGN_ACCESSIBLE, 0.76f + 0.14f * fill)
                 }
@@ -245,7 +247,7 @@ object Salient2DSceneAnalyzer {
             }
         }
 
-        if (!lampShape || hot < box.area * 0.38f || outerWhite >= box.area * 0.18f) return null
+        if (!lampShape || hot < count * 0.48f || outerWhite >= box.area * 0.18f) return null
         if (surround < (if (kind == AMBER) 0.40f else 0.42f)) return null
         if (kind == AMBER && hasOuterAmberPlate(frame, box)) return null
         val signal = when (kind) {
@@ -307,19 +309,28 @@ object Salient2DSceneAnalyzer {
         return amber >= ringArea * 0.08f
     }
 
-    private fun hasBlueBottomBand(frame: CapturedImageFrame, box: Bounds): Boolean {
-        val bandTop = maxOf(box.top, box.bottom - maxOf(2, box.height / 5))
+    private fun hasBlueAllFourMargins(frame: CapturedImageFrame, box: Bounds): Boolean {
         val pixels = frame.rgbaBytes
-        var blue = 0
-        val total = maxOf(1, (box.bottom - bandTop) * box.width)
-        for (y in bandTop until box.bottom) {
-            var i = (y * frame.width + box.left) * 4
-            repeat(box.width) {
-                if (color(pixels.u(i), pixels.u(i + 1), pixels.u(i + 2)) == BLUE) blue++
-                i += 4
+        val bandH = maxOf(2, box.height / 5)
+        val bandW = maxOf(2, box.width / 5)
+
+        fun ratioInRect(x0: Int, y0: Int, x1: Int, y1: Int): Float {
+            val total = maxOf(1, (x1 - x0) * (y1 - y0))
+            var blue = 0
+            for (y in y0 until y1) {
+                var i = (y * frame.width + x0) * 4
+                repeat(x1 - x0) {
+                    if (color(pixels.u(i), pixels.u(i + 1), pixels.u(i + 2)) == BLUE) blue++
+                    i += 4
+                }
             }
+            return blue.toFloat() / total
         }
-        return blue >= total * 0.25f
+
+        return ratioInRect(box.left, box.top, box.right, minOf(box.bottom, box.top + bandH)) >= 0.25f &&
+            ratioInRect(box.left, maxOf(box.top, box.bottom - bandH), box.right, box.bottom) >= 0.25f &&
+            ratioInRect(box.left, box.top, minOf(box.right, box.left + bandW), box.bottom) >= 0.25f &&
+            ratioInRect(maxOf(box.left, box.right - bandW), box.top, box.right, box.bottom) >= 0.25f
     }
 
     private fun hasWhiteBar(frame: CapturedImageFrame, box: Bounds): Boolean {
@@ -417,6 +428,116 @@ object Salient2DSceneAnalyzer {
         while (bottom < end && stripeRow(frame, bottom) != null) bottom++
         val roi = Bounds(found.left, top, found.right, bottom).roi(frame)
         return Salient2DDetection(VisualSignCategory.ZEBRA_CROSSING, roi, 0.70f + hits * 0.015f, frame.stamp)
+    }
+
+    /**
+     * Detects pedestrian-facing longitudinal "ladder" crosswalks where horizontal white bars
+     * alternate vertically with sunlit or shaded gray asphalt along the Y axis.
+     */
+    private fun crossingLadder(frame: CapturedImageFrame): Salient2DDetection? {
+        val yStart = frame.height * 48 / 100
+        val yEnd = frame.height * 94 / 100
+        if (yEnd - yStart < 20) return null
+        val xStart = frame.width * 10 / 100
+        val xEnd = frame.width * 90 / 100
+        val colSamples = 20
+        var band: Bounds? = null
+        var hits = 0
+        for (s in 0 until colSamples) {
+            val x = xStart + (xEnd - xStart - 1) * s / (colSamples - 1)
+            val col = stripeColumn(frame, x, yStart, yEnd) ?: continue
+            val prev = band
+            if (prev == null || x - prev.right > frame.width / 8) {
+                if (hits >= 4 && prev != null && prev.width >= frame.width * 0.16f) break
+                hits = 1
+                band = col
+            } else {
+                hits++
+                band = Bounds(minOf(prev.left, col.left), minOf(prev.top, col.top), maxOf(prev.right, col.right), maxOf(prev.bottom, col.bottom))
+            }
+        }
+        val found = band ?: return null
+        if (hits < 4 || found.width < frame.width * 0.16f) return null
+        return Salient2DDetection(
+            VisualSignCategory.ZEBRA_CROSSING,
+            found.roi(frame),
+            (0.72f + hits * 0.015f).coerceAtMost(0.92f),
+            frame.stamp,
+        )
+    }
+
+    private fun stripeColumn(frame: CapturedImageFrame, x: Int, yStart: Int, yEnd: Int): Bounds? {
+        val pixels = frame.rgbaBytes
+        val w = frame.width
+        val minRun = maxOf(2, frame.height / 140)
+        val maxGap = maxOf(4, frame.height / 45)
+        var last = 0
+        var transitions = 0
+        var top = yEnd
+        var bottom = yStart
+        var whitePixels = 0
+        var whiteLumaSum = 0L
+        var darkPixels = 0
+        var darkLumaSum = 0L
+
+        fun isLadderCol(): Boolean {
+            val span = bottom - top
+            if (transitions < 6 || span < frame.height * 0.16f || whitePixels < 4 || darkPixels < 4) return false
+            val whiteMean = whiteLumaSum / whitePixels
+            val darkMean = darkLumaSum / darkPixels
+            return whiteMean - darkMean >= 52 &&
+                whitePixels >= span * 0.16f && whitePixels <= span * 0.80f
+        }
+
+        var run = 0
+        var previousPixel = 0
+        var lastEnd = yStart
+        for (y in yStart until yEnd) {
+            val i = (y * w + x) * 4
+            val r = pixels.u(i)
+            val g = pixels.u(i + 1)
+            val b = pixels.u(i + 2)
+            // Neutral achromatic road/paint check (rejects warm brown wooden planks where R - B > 28)
+            val chroma = maxOf(r, g, b) - minOf(r, g, b)
+            val value = luma(r, g, b)
+            val paint = when {
+                chroma > 26 -> 0
+                value >= 190 -> 1
+                value in 30..162 -> -1
+                else -> 0
+            }
+            run = if (paint == previousPixel) run + 1 else 1
+            previousPixel = paint
+            if (paint == 0 || run < minRun) continue
+            if (run == minRun) {
+                if (y + 1 - run - lastEnd > maxGap) {
+                    if (isLadderCol()) break
+                    last = 0
+                    transitions = 0
+                    top = yEnd
+                    bottom = yStart
+                    whitePixels = 0
+                    whiteLumaSum = 0L
+                    darkPixels = 0
+                    darkLumaSum = 0L
+                }
+                if (last != 0 && last != paint) transitions++
+                if (paint == 1) top = minOf(top, y + 1 - run)
+                last = paint
+            }
+            lastEnd = y + 1
+            if (paint == 1) {
+                bottom = lastEnd
+                val added = if (run == minRun) run else 1
+                whitePixels += added
+                whiteLumaSum += value.toLong() * added
+            } else {
+                val added = if (run == minRun) run else 1
+                darkPixels += added
+                darkLumaSum += value.toLong() * added
+            }
+        }
+        return if (isLadderCol()) Bounds(x, top, minOf(w, x + maxOf(4, w / 24)), bottom) else null
     }
 
     private fun stripeRow(frame: CapturedImageFrame, y: Int): Bounds? {

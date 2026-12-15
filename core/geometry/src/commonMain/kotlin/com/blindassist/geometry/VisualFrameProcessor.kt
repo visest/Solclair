@@ -46,14 +46,23 @@ object VisualFrameProcessor {
         val previousRow = FloatArray(w)
         var sum = 0.0
         var glare = 0
+        var crispPairs = 0
         var gradients = 0.0
         for (y in 0 until h) {
             for (x in 0 until w) {
                 val luma = frame.rgbaBytes.luminance((y * w + x) * 4)
                 sum += luma
                 if (luma > 245f) glare++
-                if (x > 0) gradients += abs(luma - previousRow[x - 1])
-                if (y > 0) gradients += abs(luma - previousRow[x])
+                if (x > 0) {
+                    val dx = abs(luma - previousRow[x - 1])
+                    gradients += dx
+                    if (dx >= 18f) crispPairs++
+                }
+                if (y > 0) {
+                    val dy = abs(luma - previousRow[x])
+                    gradients += dy
+                    if (dy >= 18f) crispPairs++
+                }
                 previousRow[x] = luma
             }
         }
@@ -61,10 +70,12 @@ object VisualFrameProcessor {
         val ratio = glare.toFloat() / (w * h)
         val pairs = (w - 1) * h + (h - 1) * w
         val sharpness = (gradients / pairs.coerceAtLeast(1)).toFloat()
+        val crispRatio = crispPairs.toFloat() / pairs.coerceAtLeast(1)
+        val isBlurry = sharpness < 4.5f && (sharpness < 1.6f || crispRatio < 0.008f)
         val issue = when {
             ratio > 0.40f -> "画面反光严重，请调整角度"
             mean < 22f -> "画面过暗，请增加照明后重试"
-            sharpness < 4.5f -> "画面模糊，请靠近并保持稳定后重试"
+            isBlurry -> "画面模糊，请靠近并保持稳定后重试"
             else -> null
         }
         return ImageQualityReport(mean, ratio, sharpness, issue == null, issue)
