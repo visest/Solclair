@@ -174,6 +174,26 @@ private fun AssistUserTier.shortOrnamentLabelZh(): String = when (this) {
     AssistUserTier.TOTALLY_BLIND -> "全盲"
 }
 
+internal data class ReplayPreset(val scene: RenderedVideoScene, val autoPoint: Boolean = false)
+
+/** Viewer tiers share the crossing. Only explicit recognition demos inject pointing input. */
+internal fun replayForPreset(preset: String): ReplayPreset = when (preset) {
+    "video_signal" -> ReplayPreset(RenderedVideoScene.SCENE1_CROSSWALK_SIGNAL)
+    "video_workzone" -> ReplayPreset(RenderedVideoScene.SCENE2_WORKZONE_NO_ENTRY)
+    "video_signs_ocr", "detail_4_clinical_bioptic" ->
+        ReplayPreset(RenderedVideoScene.SCENE3_INDOOR_SIGNS, autoPoint = true)
+    "video_2d_objects" -> ReplayPreset(RenderedVideoScene.SCENE4_REAL_2D_OBJECTS, autoPoint = true)
+    "video_distractors" -> ReplayPreset(RenderedVideoScene.SCENE5_DYNAMIC_DISTRACTORS)
+    "video_crowd", "video_crowd_dark" -> ReplayPreset(RenderedVideoScene.SCENE6_DYNAMIC_CROWD)
+    "blender_crowd", "blender_crowd_dark", "ultra_light_wings", "detail_2_crowd",
+    "detail_2_sighted_crowd", "detail_5_blind_sonar", "detail_5_voice_sonar" ->
+        ReplayPreset(RenderedVideoScene.SCENE8_BLENDER_CROWD)
+    "detail_4_street_bioptic" -> ReplayPreset(RenderedVideoScene.SCENE8_BLENDER_CROWD, autoPoint = true)
+    "solclair_entry" -> ReplayPreset(RenderedVideoScene.SCENE9_SOLCLAIR_ENTRY)
+    "detail_3_lowvision_ocr" -> ReplayPreset(RenderedVideoScene.SCENE9_SOLCLAIR_ENTRY, autoPoint = true)
+    else -> ReplayPreset(RenderedVideoScene.SCENE7_BLENDER_STREET)
+}
+
 /** Full Space Mixed stage. The camera plate, overlays and controls share one cropped viewport. */
 @Composable
 fun HomePage() {
@@ -194,25 +214,8 @@ fun HomePage() {
             PicoInputSourceMode.VIDEO_3D_SCENE
         } else PicoInputSourceMode.PICO_HARDWARE
     }
-    val initialVideoScene = when (launchPreset) {
-        "video_signal" -> RenderedVideoScene.SCENE1_CROSSWALK_SIGNAL
-        "video_workzone" -> RenderedVideoScene.SCENE2_WORKZONE_NO_ENTRY
-        "video_signs_ocr", "low_vision", "detail_4_clinical_bioptic" -> RenderedVideoScene.SCENE3_INDOOR_SIGNS
-        "video_2d_objects" -> RenderedVideoScene.SCENE4_REAL_2D_OBJECTS
-        "solclair_entry", "detail_3_lowvision_ocr" -> RenderedVideoScene.SCENE9_SOLCLAIR_ENTRY
-        "video_distractors" -> RenderedVideoScene.SCENE5_DYNAMIC_DISTRACTORS
-        "video_crowd", "video_crowd_dark" -> RenderedVideoScene.SCENE6_DYNAMIC_CROWD
-        "blender_crowd",
-        "blender_crowd_dark",
-        "ultra_light_wings",
-        "detail_2_crowd",
-        "detail_2_sighted_crowd",
-        "detail_4_street_bioptic",
-        "detail_5_blind_sonar",
-        "detail_5_voice_sonar",
-        -> RenderedVideoScene.SCENE8_BLENDER_CROWD
-        else -> RenderedVideoScene.SCENE7_BLENDER_STREET
-    }
+    val replay = remember(launchPreset) { replayForPreset(launchPreset) }
+    val initialVideoScene = replay.scene
     val initialUserTier = when (launchPreset) {
         "sighted_default",
         "detail_1_sighted_street",
@@ -232,16 +235,7 @@ fun HomePage() {
 
     var sourceMode by remember { mutableStateOf(initialSourceMode) }
     var activeVideoScene by remember { mutableStateOf(initialVideoScene) }
-    var videoAutoPoint by remember {
-        mutableStateOf(
-            launchPreset == "video_signs_ocr" ||
-                launchPreset == "video_2d_objects" ||
-                launchPreset == "low_vision" ||
-                launchPreset == "detail_3_lowvision_ocr" ||
-                launchPreset == "detail_4_clinical_bioptic" ||
-                launchPreset == "detail_4_street_bioptic",
-        )
-    }
+    var videoAutoPoint by remember { mutableStateOf(replay.autoPoint) }
     var biopticLensOpen by remember {
         mutableStateOf(
             launchPreset == "detail_4_clinical_bioptic" ||
@@ -269,7 +263,7 @@ fun HomePage() {
 
     var simPointingMode by remember {
         mutableStateOf(
-            if (launchPreset == "ocr_led" || launchPreset == "low_vision") {
+            if (launchPreset == "ocr_led") {
                 SimulatedPointingMode.POINT_TEXT_OCR
             } else {
                 SimulatedPointingMode.OFF

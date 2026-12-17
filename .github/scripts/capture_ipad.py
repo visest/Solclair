@@ -7,8 +7,11 @@ import sys
 import time
 
 
-def simctl(*args):
-    return subprocess.check_output(["xcrun", "simctl", *args], text=True).strip()
+def simctl(*args, timeout=60, stream=False):
+    print("simctl", args[0], flush=True)
+    result = subprocess.run(["xcrun", "simctl", *args], check=True, text=True,
+                            timeout=timeout, stdout=None if stream else subprocess.PIPE)
+    return (result.stdout or "").strip()
 
 
 def select_ipad(runtimes):
@@ -28,12 +31,16 @@ def select_ipad(runtimes):
     return udid
 
 
+def simulator():
+    return select_ipad(json.loads(simctl("list", "devices", "available", "-j"))["devices"])
+
+
 def main(app, output):
     output.mkdir(parents=True, exist_ok=True)
-    device = select_ipad(json.loads(simctl("list", "devices", "available", "-j"))["devices"])
+    device = simulator()
     bundle = "com.solclair.pad"
-    simctl("bootstatus", device, "-b")
     try:
+        simctl("bootstatus", device, "-b", timeout=420, stream=True)
         simctl("install", device, app)
         for mode, args in [("low-vision", []), ("sighted", ["-SolclairSighted"]),
                            ("entry", ["-SolclairEntry"])]:
@@ -47,12 +54,18 @@ def main(app, output):
             if mode != "entry":
                 time.sleep(4)
                 simctl("io", device, "screenshot", "--type=png", output / f"ipad-{mode}-later.png")
-            processes = simctl("spawn", device, "launchctl", "list").splitlines()
+            processes = simctl("spawn", device, "launchctl", "list", timeout=20).splitlines()
             if not any(bundle in line and line.split()[0] == pid for line in processes):
                 raise RuntimeError(f"Solclair exited during the {mode} preview")
     finally:
-        simctl("shutdown", device)
+        try:
+            simctl("shutdown", device, timeout=30)
+        except subprocess.SubprocessError as error:
+            print(f"Simulator shutdown on ephemeral runner: {error}", flush=True)
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]))
+    if sys.argv[1:] == ["--boot"]:
+        simctl("boot", simulator(), stream=True)
+    else:
+        main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]))

@@ -4,6 +4,7 @@ import com.blindassist.adapter.ai.RenderedVideoScene
 import com.blindassist.contracts.*
 import com.blindassist.feature.obstacle.DefaultObstaclePerceptionEngine
 import com.example.picospatialstarter.p2026a1b2.content.isPicoEmulator
+import com.example.picospatialstarter.p2026a1b2.content.replayForPreset
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -11,6 +12,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ReplaySceneTest {
+    @Test fun allViewerPresetsStartOnTheCrossingWithoutScriptedPointing() {
+        for (preset in listOf("", "sighted_default", "low_vision", "dark_isolation", "blind_mode")) {
+            val replay = replayForPreset(preset)
+            assertEquals(preset, RenderedVideoScene.SCENE7_BLENDER_STREET, replay.scene)
+            assertFalse(preset, replay.autoPoint)
+        }
+        assertEquals(RenderedVideoScene.SCENE9_SOLCLAIR_ENTRY, replayForPreset("solclair_entry").scene)
+        assertFalse(replayForPreset("solclair_entry").autoPoint)
+        assertTrue(replayForPreset("detail_3_lowvision_ocr").autoPoint)
+        assertTrue(replayForPreset("video_signs_ocr").autoPoint)
+    }
+
     @Test fun translatedPicoEmulatorStartsInReplayWithoutMatchingPhysicalHeadsets() {
         assertTrue(isPicoEmulator("swan", "ranchu", "swan_x86_64", "Pico/swan/pico_spaceos_emulator_x86_64:16"))
         assertTrue(isPicoEmulator("pico_spaceos_emulator_x86_64", "ranchu", "", ""))

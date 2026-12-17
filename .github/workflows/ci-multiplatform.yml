@@ -79,6 +79,12 @@ jobs:
           path: shared/ios-kit/build/bin/ios*/debugFramework/BlindAssistShared.framework
           key: ${{ steps.frameworks.outputs.cache-primary-key }}
 
+      - name: Start the iPad while building the two Apple targets
+        # A fresh runtime may need several minutes to migrate its databases.
+        # The capture step also boots the iPad if this warm-up fails.
+        continue-on-error: true
+        run: python3 .github/scripts/capture_ipad.py --boot
+
       - name: Verify shared iOS facade tests
         run: ./gradlew :shared:ios-kit:jvmTest --no-daemon
 
@@ -150,8 +156,8 @@ jobs:
             iosApp/DerivedData/Build/Products/Debug-iphoneos/Solclair.app
             shared/ios-kit/build/bin/iosArm64/debugFramework/BlindAssistShared.framework
 
-      - name: Launch Solclair and capture both iPad modes
-        timeout-minutes: 8
+      - name: Launch Solclair and capture the crossing and entry on iPad
+        timeout-minutes: 12
         run: |
           python3 .github/scripts/capture_ipad.py \
             iosApp/SimulatorBuild/Build/Products/Debug-iphonesimulator/Solclair.app \
