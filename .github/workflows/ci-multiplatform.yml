@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      preview_run_id:
+        description: "Optional main push run ID to preview its existing simulator app without rebuilding"
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -13,6 +18,7 @@ permissions:
 jobs:
   pico-android-and-kmp-jvm:
     name: Solclair PICO Spatial APK & KMP Tests
+    if: ${{ !inputs.preview_run_id }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -39,6 +45,7 @@ jobs:
 
   ipados-kmp-and-xcode:
     name: Solclair iPadOS App & Unsigned IPA
+    if: ${{ !inputs.preview_run_id }}
     # The shared simulator framework targets iosSimulatorArm64.
     runs-on: macos-26
     steps:
@@ -78,12 +85,6 @@ jobs:
         with:
           path: shared/ios-kit/build/bin/ios*/debugFramework/BlindAssistShared.framework
           key: ${{ steps.frameworks.outputs.cache-primary-key }}
-
-      - name: Start the iPad while building the two Apple targets
-        # A fresh runtime may need several minutes to migrate its databases.
-        # The capture step also boots the iPad if this warm-up fails.
-        continue-on-error: true
-        run: python3 .github/scripts/capture_ipad.py --boot
 
       - name: Verify shared iOS facade tests
         run: ./gradlew :shared:ios-kit:jvmTest --no-daemon
@@ -156,11 +157,50 @@ jobs:
             iosApp/DerivedData/Build/Products/Debug-iphoneos/Solclair.app
             shared/ios-kit/build/bin/iosArm64/debugFramework/BlindAssistShared.framework
 
-      - name: Launch Solclair and capture the crossing and entry on iPad
-        timeout-minutes: 12
+  ipad-preview:
+    name: Run Solclair on an iPad simulator
+    needs: ipados-kmp-and-xcode
+    if: ${{ !cancelled() && (needs.ipados-kmp-and-xcode.result == 'success' || inputs.preview_run_id != '') }}
+    # Keep the simulator independent of the memory used by Kotlin/Native and Xcode.
+    runs-on: macos-15
+    permissions:
+      contents: read
+      actions: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Verify the source of a manually selected app
+        if: inputs.preview_run_id
+        env:
+          SOURCE_RUN: ${{ inputs.preview_run_id }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]] || exit 1
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" |
+            jq -e --arg repo "$GITHUB_REPOSITORY" '
+              select(.event == "push" and .head_branch == "main" and
+                     .head_repository.full_name == $repo and
+                     .path == ".github/workflows/ci-multiplatform.yml") | .head_sha'
+
+      - name: Download the simulator build
+        uses: actions/download-artifact@v8
+        with:
+          name: Solclair-ipados-simulator
+          path: ${{ runner.temp }}/ipad-build
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.preview_run_id || github.run_id }}
+
+      - name: Launch Solclair and capture the crossing and entry on iPad
+        timeout-minutes: 18
+        run: |
+          ditto -x -k "$RUNNER_TEMP/ipad-build/Solclair-simulator.zip" "$RUNNER_TEMP/ipad-app"
           python3 .github/scripts/capture_ipad.py \
-            iosApp/SimulatorBuild/Build/Products/Debug-iphonesimulator/Solclair.app \
+            "$RUNNER_TEMP/ipad-app/Solclair.app" \
             "$RUNNER_TEMP/ipad-preview"
 
       - name: Upload iPad simulator screenshots
