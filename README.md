@@ -34,7 +34,7 @@
   ./gradlew jvmTest testDebugUnitTest assembleDebug
   ```
 - **iOS / iPadOS（`Solclair`）如何编译与安装到真机 iPad**：
-  1. **云端自动编译（无需 Mac 电脑）**：仓库已配置 [.github/workflows/ci-multiplatform.yml](.github/workflows/ci-multiplatform.yml)。每次推送到 `main` 分支（或在 GitHub 仓库顶部点击 **Actions -> Solclair Multiplatform CI (PICO Spatial + iPadOS) -> Run workflow**），GitHub 云端 `macos-26` 服务器会自动编译 KMP iOS 静态框架与 Xcode 工程，产出未签名安装包 **`Solclair-ipados-unsigned-ipa`**（PICO 端产物为 **`Solclair-pico-debug-apk`**）。
+  1. 推送和拉取请求默认只运行 PICO 和共享测试，产物为 `Solclair-pico-debug-apk`。需要 iPad 云端构建时，在 [GitHub Actions](https://github.com/visest/Solclair/actions/workflows/ci-multiplatform.yml) 的 **Solclair Multiplatform CI** 中选择 **Run workflow**，勾选 `build_ipad` 并留空 `preview_run_id`。构建成功后下载 `Solclair-ipados-unsigned-ipa`。
   2. **在 Windows 上签名刷入 iPad**：从 GitHub Actions 运行页面的 **Artifacts** 下载 `Solclair-ipados-unsigned-ipa`（解压得到 `Solclair-ipados-unsigned.ipa`），在 Windows 上使用 **Sideloadly**（配合普通免费 Apple ID 与 USB 数据线）即可一键重签名并安装到真机 iPad。
   3. **在 Mac 上本地编译**：若有 Mac 电脑，直接按 [iosApp/README.md](iosApp/README.md) 执行 `xcodegen generate` 后用 Xcode 打开 `Solclair.xcodeproj` 连接 iPad 运行即可。
 

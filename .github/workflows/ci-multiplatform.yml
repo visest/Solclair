@@ -7,8 +7,12 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
     inputs:
+      build_ipad:
+        description: "Build iPadOS and run its simulator preview instead of PICO"
+        type: boolean
+        default: false
       preview_run_id:
-        description: "Optional main push run ID to preview its existing simulator app without rebuilding"
+        description: "Optional main branch run ID to preview an existing simulator app without rebuilding"
         type: string
         required: false
 
@@ -18,7 +22,7 @@ permissions:
 jobs:
   pico-android-and-kmp-jvm:
     name: Solclair PICO Spatial APK & KMP Tests
-    if: ${{ !inputs.preview_run_id }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.build_ipad && !inputs.preview_run_id) }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -45,7 +49,7 @@ jobs:
 
   ipados-kmp-and-xcode:
     name: Solclair iPadOS App & Unsigned IPA
-    if: ${{ !inputs.preview_run_id }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_ipad && !inputs.preview_run_id }}
     # The shared simulator framework targets iosSimulatorArm64.
     runs-on: macos-26
     steps:
@@ -160,7 +164,7 @@ jobs:
   ipad-preview:
     name: Run Solclair on an iPad simulator
     needs: ipados-kmp-and-xcode
-    if: ${{ !cancelled() && (needs.ipados-kmp-and-xcode.result == 'success' || inputs.preview_run_id != '') }}
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && (needs.ipados-kmp-and-xcode.result == 'success' || inputs.preview_run_id != '') }}
     # Keep the simulator independent of the memory used by Kotlin/Native and Xcode.
     runs-on: macos-15
     permissions:
@@ -183,7 +187,7 @@ jobs:
           [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]] || exit 1
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" |
             jq -e --arg repo "$GITHUB_REPOSITORY" '
-              select(.event == "push" and .head_branch == "main" and
+              select((.event == "push" or .event == "workflow_dispatch") and .head_branch == "main" and
                      .head_repository.full_name == $repo and
                      .path == ".github/workflows/ci-multiplatform.yml") | .head_sha'
 

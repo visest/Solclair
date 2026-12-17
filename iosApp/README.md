@@ -14,13 +14,12 @@ ARKit 实景中的捏合、双击屏幕和麦克风按钮均可向见晴提问�
 
 ---
 
-## 方式一：只有 Windows 电脑（无 Mac）—— 使用 GitHub Actions 云端自动编译并刷入真机 iPad
+## 方式一　在 GitHub Actions 手动构建 iPad 安装包
 
-由于 Apple 禁止在 Windows 系统直接链接 iOS ARM64 SDK，仓库已配置好云端 `macos-26` 自动编译流水线 [.github/workflows/ci-multiplatform.yml](../.github/workflows/ci-multiplatform.yml)：
+日常推送和拉取请求只运行 PICO 和共享测试。iPad 的[云端构建](../.github/workflows/ci-multiplatform.yml)按需启动。
 
 ### 第 1 步：触发并下载云端编译好的 `.ipa`
-1. 打开你的 GitHub 仓库页面：**Actions** -> 左侧点击 **Solclair Multiplatform CI (PICO Spatial + iPadOS)**。
-   - 每次 `git push` 到 `main` 分支都会自动触发；你也可以随时点击右侧 **Run workflow** 手动触发。
+1. 在 **Actions → Solclair Multiplatform CI → Run workflow** 勾选 `build_ipad` 并留空 `preview_run_id`。如果只需重新截取 `main` 分支上已有的模拟器应用，填写对应的 `preview_run_id` 即可跳过编译。
 2. 等待 `Solclair iPadOS App & Unsigned IPA` 任务变为绿色完成。
 3. 点进该次运行记录，滑到页面最下方 **Artifacts** 区域，点击下载 **`Solclair-ipados-unsigned-ipa`**，解压后得到 **`Solclair-ipados-unsigned.ipa`**。
 4. 查看 **`Solclair-ipados-preview`** 中的 iPad 模拟器截图。弱视和健全两种模式共用自建的「林荫路口」模型及逐帧深度，另有「门牌与行人」场景。**`Solclair-ipados-simulator`** 内的应用可在 Apple 芯片 Mac 的 iPad 模拟器中运行。模拟器专用启动参数 `-SolclairLandscape` 请求横屏，`-SolclairSighted` 切换到健全模式，`-SolclairEntry` 打开门牌场景。默认启动仍为弱视。

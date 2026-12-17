@@ -83,9 +83,9 @@ pico-cli app launch com.visest.solclair --device emulator-5554
 ```
 
 ### 2. iOS / iPadOS 版本（`Solclair`）编译与真机安装
-由于 Apple 限制 Windows 本机无法直接链接 iOS ARM64 系统 SDK，本项目已配置 **GitHub Actions 云端 macOS 自动编译流水线**（[.github/workflows/ci-multiplatform.yml](.github/workflows/ci-multiplatform.yml)）：
+在 Mac 上可直接用 Xcode 编译。需要云端构建时，可手动运行 [GitHub Actions 工作流](.github/workflows/ci-multiplatform.yml)。日常推送与拉取请求只运行 PICO 和共享测试，生成 `Solclair-pico-debug-apk`。
 - **在 Windows 上（无 Mac 电脑）刷入真机 iPad**：
-  1. 每次推送到 GitHub `main` 分支（或在仓库 **Actions -> Solclair Multiplatform CI -> Run workflow** 手动点击触发），GitHub 云端 `macos-26` 节点会自动编译 KMP `BlindAssistShared.framework` 与 Xcode 工程，并打包生成 **`Solclair-ipados-unsigned-ipa`** 产物（PICO 产物名为 **`Solclair-pico-debug-apk`**）。
+  1. 在仓库 **Actions → Solclair Multiplatform CI → Run workflow** 勾选 `build_ipad`，留空 `preview_run_id`，启动云端 iPad 编译。
   2. 打开 GitHub 仓库 **Actions** 页面，点进最新一次成功的构建，在底部 **Artifacts** 下载 `Solclair-ipados-unsigned-ipa` 并解压出 `Solclair-ipados-unsigned.ipa`。
   3. 在 Windows 电脑安装免费签名刷机工具 **Sideloadly**（需同时安装苹果官方 Windows 版 iTunes + iCloud 非微软商店版以提供 USB 驱动），用数据线连接 iPad，将 `Solclair-ipados-unsigned.ipa` 拖入 Sideloadly，输入你的普通免费 Apple ID 即可自动签名并安装到 iPad（首次打开需在 iPad `设置 -> 通用 -> VPN与设备管理` 中信任你的开发者证书，并在 `隐私与安全性 -> 开发者模式` 开启开发者模式）。
 - **在 Mac 电脑上本地编译调试**：详见 [iosApp/README.md](iosApp/README.md)。
