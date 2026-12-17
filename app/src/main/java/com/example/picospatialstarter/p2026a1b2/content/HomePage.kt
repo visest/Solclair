@@ -204,7 +204,7 @@ fun HomePage() {
     }
     val initialSourceMode = when (launchPreset) {
         "sim_room", "ocr_led" -> PicoInputSourceMode.SIMULATED_ROOM
-        "sighted_default", "low_vision", "dark_isolation", "blind_mode", "ultra_light_wings", "solclair_entry",
+        "sighted_default", "low_vision", "low_vision_dock", "dark_isolation", "blind_mode", "ultra_light_wings", "solclair_entry",
         "video_signal", "video_workzone", "video_signs_ocr", "video_2d_objects", "video_distractors",
         "video_crowd", "video_crowd_dark", "blender_crowd", "blender_crowd_dark", "blender_street",
         "detail_1_sighted_street", "detail_2_crowd", "detail_2_sighted_crowd", "detail_3_lowvision_ocr",
@@ -662,6 +662,18 @@ fun HomePage() {
 
     val isFoamDarkTier = uiState.userTier == AssistUserTier.LOW_VISION ||
         uiState.userTier == AssistUserTier.SEVERE_DARK
+    var foamDockRevealed by remember { mutableStateOf(launchPreset == "low_vision_dock") }
+    var foamDockTouchEpoch by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(isFoamDarkTier, foamDockRevealed, foamDockTouchEpoch, uiState.voiceTelemetry.state) {
+        val listening = uiState.voiceTelemetry.state == VoiceListeningState.PTT_ACTIVE ||
+            uiState.voiceTelemetry.state == VoiceListeningState.COMMAND_WINDOW
+        if (!isFoamDarkTier) {
+            foamDockRevealed = false
+        } else if (foamDockRevealed && !listening) {
+            delay(8_000L)
+            foamDockRevealed = false
+        }
+    }
     // Keep the camera texture separate from the binocular passthrough. Reuse
     // the prior sample only during the next short decode, never after permission loss.
     val liveImage = uiState.latestCameraFrame?.takeIf {
@@ -812,7 +824,20 @@ fun HomePage() {
                     LocalOpticalGlassBackdrop provides backdropState,
                     LocalReadingPanel provides attach,
                 ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    val backdropTapInteraction = remember { MutableInteractionSource() }
+                    val backdropTapModifier = if (isFoamDarkTier) {
+                        Modifier.clickable(
+                            interactionSource = backdropTapInteraction,
+                            indication = null,
+                            onClickLabel = if (foamDockRevealed) "收起控制栏" else "展开控制栏",
+                        ) {
+                            foamDockRevealed = !foamDockRevealed
+                            foamDockTouchEpoch += 1L
+                        }
+                    } else {
+                        Modifier
+                    }
+                    Box(modifier = Modifier.fillMaxSize().then(backdropTapModifier)) {
                         // Center-cropped playback uses the same transform as the depth and sign overlays.
                         if (isSimulatedBackdrop && rawCameraBitmap != null) {
                             Image(
@@ -1000,26 +1025,34 @@ fun HomePage() {
                             }
                         }
 
-                        // Low-vision tiers use direct gestures and speech. Other tiers retain the dock.
-                        if (!isFoamDarkTier) Box(
+                        // Low-vision tiers stay clutter-free by default and reveal the high-contrast dock on tap.
+                        if (!isFoamDarkTier || foamDockRevealed) Box(
                             modifier = controls
                                 .align(Alignment.BottomCenter)
                                 .padding(bottom = 32.dp),
                         ) {
+                            val keepDockAlive = {
+                                if (isFoamDarkTier) foamDockTouchEpoch += 1L
+                            }
                             VisionOsJewelOrnamentDock(
                                 state = uiState,
                                 drawerExpanded = showTesterDrawer,
                                 biopticOpen = showBiopticWindow,
                                 videoAutoPoint = videoAutoPoint,
                                 onSelectTier = { tier ->
+                                    keepDockAlive()
                                     orchestrator.setUserTier(tier)
                                     if (tier == AssistUserTier.LOW_VISION || tier == AssistUserTier.SEVERE_DARK) {
                                         drawerExpanded = false
-                                    } else if (tier == AssistUserTier.SIGHTED) {
-                                        biopticLensOpen = false
+                                    } else {
+                                        foamDockRevealed = false
+                                        if (tier == AssistUserTier.SIGHTED) {
+                                            biopticLensOpen = false
+                                        }
                                     }
                                 },
                                 onRangeAction = {
+                                    keepDockAlive()
                                     if (!uiState.rangefinder.enabled) {
                                         orchestrator.setRangefinderEnabled(true)
                                     } else if (uiState.rangefinder.hitPointWorld != null && uiState.rangefinder.measuredSpanM == null) {
@@ -1029,6 +1062,7 @@ fun HomePage() {
                                     }
                                 },
                                 onToggleAmapQuick = {
+                                    keepDockAlive()
                                     navGateway.toggleSimulatedWalkingRoute()
                                     if (uiState.userTier == AssistUserTier.TOTALLY_BLIND) {
                                         orchestrator.speakImmediateSceneBrief(prefix = "步行导航")
@@ -1036,9 +1070,16 @@ fun HomePage() {
                                         activeTab = TesterDrawerTab.AMAP
                                     }
                                 },
-                                onCycleImpairmentSim = { orchestrator.cycleVisionImpairmentSim() },
-                                onToggleDrawer = { drawerExpanded = !drawerExpanded },
+                                onCycleImpairmentSim = {
+                                    keepDockAlive()
+                                    orchestrator.cycleVisionImpairmentSim()
+                                },
+                                onToggleDrawer = {
+                                    keepDockAlive()
+                                    drawerExpanded = !drawerExpanded
+                                },
                                 onToggleOrCycleBioptic = {
+                                    keepDockAlive()
                                     if (!biopticLensOpen) {
                                         biopticLensOpen = true
                                         videoAutoPoint = true
@@ -1055,12 +1096,28 @@ fun HomePage() {
                                         }
                                     }
                                 },
-                                onCycleClinicalColor = { orchestrator.cycleClinicalColorProfile() },
-                                onCycleSubType = { orchestrator.cycleLowVisionSubType() },
-                                onCycleTargetSearch = { orchestrator.cycleTargetSearchCategory() },
-                                onToggleLightWings = { orchestrator.toggleLightPerceptionMode() },
-                                onSpeakBrief = { orchestrator.speakImmediateSceneBrief() },
+                                onCycleClinicalColor = {
+                                    keepDockAlive()
+                                    orchestrator.cycleClinicalColorProfile()
+                                },
+                                onCycleSubType = {
+                                    keepDockAlive()
+                                    orchestrator.cycleLowVisionSubType()
+                                },
+                                onCycleTargetSearch = {
+                                    keepDockAlive()
+                                    orchestrator.cycleTargetSearchCategory()
+                                },
+                                onToggleLightWings = {
+                                    keepDockAlive()
+                                    orchestrator.toggleLightPerceptionMode()
+                                },
+                                onSpeakBrief = {
+                                    keepDockAlive()
+                                    orchestrator.speakImmediateSceneBrief()
+                                },
                                 onTogglePointingOcr = {
+                                    keepDockAlive()
                                     if (sourceMode == PicoInputSourceMode.VIDEO_3D_SCENE) {
                                         videoAutoPoint = !videoAutoPoint
                                         videoSceneInput.setAutoPointAtSign(videoAutoPoint)
@@ -1074,7 +1131,10 @@ fun HomePage() {
                                         simulatedInput.setPointingMode(next)
                                     }
                                 },
-                                onTriggerVoicePtt = triggerPttAction,
+                                onTriggerVoicePtt = {
+                                    keepDockAlive()
+                                    triggerPttAction()
+                                },
                             )
                         }
                     }

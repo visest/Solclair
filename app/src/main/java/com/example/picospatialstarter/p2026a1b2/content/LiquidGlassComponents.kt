@@ -944,7 +944,7 @@ fun SolclairSpatialSceneOverlay(
                     .map { Rect(it.left * widthPx, it.top * heightPx, it.right * widthPx, it.bottom * heightPx) }
             AnchoredReadingWindow(
                 readingWindow, readingPixels, sourceFrameAspect, widthPx, heightPx,
-                safe, exclusions, clinicalProfile, lowVisionSubType, zoom,
+                safe, exclusions, clinicalProfile, lowVisionSubType, zoom, foreground,
             )
         }
 
@@ -988,6 +988,7 @@ private fun BoxScope.AnchoredReadingWindow(
     profile: ClinicalColorProfile,
     subType: LowVisionSubType,
     zoom: Int,
+    foreground: Path,
 ) {
     val roi = reading.panelRoi ?: mapRoiForCenterCrop(reading.sourceRoi, srcAspect, width / height)
     if (roi.right <= roi.left || roi.bottom <= roi.top) return
@@ -1054,6 +1055,31 @@ private fun BoxScope.AnchoredReadingWindow(
         DisposableEffect(present) { onDispose { present(null) } }
         SideEffect { present(layout) }
     } else {
+        if (window.overlaps(target)) {
+            val maskColor = when {
+                profile == ClinicalColorProfile.BLACK_ON_WHITE -> Color(0xF0EEF1F5)
+                profile == ClinicalColorProfile.YELLOW_ON_NAVY -> Color(0xF0051026)
+                else -> Color(0xF2151922)
+            }
+            Canvas(Modifier.fillMaxSize()) {
+                val padX = 10.dp.toPx()
+                val padY = 8.dp.toPx()
+                val plaqueRect = Rect(
+                    (target.left - padX).coerceAtLeast(0f),
+                    (target.top - padY).coerceAtLeast(0f),
+                    (target.right + padX).coerceAtMost(size.width),
+                    (target.bottom + padY).coerceAtMost(size.height),
+                )
+                clipPath(foreground, ClipOp.Difference) {
+                    drawRoundRect(
+                        color = maskColor,
+                        topLeft = plaqueRect.topLeft,
+                        size = plaqueRect.size,
+                        cornerRadius = CornerRadius(10.dp.toPx(), 10.dp.toPx()),
+                    )
+                }
+            }
+        }
         ReadingPanel(layout, Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) })
     }
 }

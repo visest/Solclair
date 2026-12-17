@@ -758,6 +758,23 @@ class ActivePerceptionTest {
         }
     }
 
+    @Test fun ambientDoorplateStaysVisibleBeyondFiveSecondsWhileSteadyAndClearsOnStop() = runTest {
+        with(Rig(this)) {
+            frame(0)
+            frame(400)
+            frame(1100)
+            assertEquals("B-007.50", state.readingWindow?.transcript)
+            for (t in 1800L..6800L step 700L) {
+                frame(t)
+                assertEquals("B-007.50", state.readingWindow?.transcript, "at ${t}ms")
+            }
+            voice("停")
+            assertNull(state.readingWindow)
+            frame(10_200L)
+            assertNull(state.readingWindow)
+        }
+    }
+
     @Test fun questionsAreParsedBeforeGenericVerbsAndStopIsNotAnAccidentalNewSearch() {
         fun parse(text: String) = assertIs<VoiceParseOutcome.Matched>(
             VoiceCommandParser.parse(text, VoiceTriggerSource.CONTROLLER_PTT, false),

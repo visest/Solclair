@@ -439,7 +439,12 @@ internal class ActivePerception(
             val same = lastShown?.sameAs(line) == true
             if (same && reading == null) return@launch
             val window = local.enlarge(sample, line, true) ?: return@launch
-            val until = if (same) reading?.untilNs ?: return@launch else now + 4_500_000_000L
+            val until = if (same) {
+                val active = reading ?: return@launch
+                if (active.directed) active.untilNs else now + 4_500_000_000L
+            } else {
+                now + 4_500_000_000L
+            }
             lastShown = line
             show(ReadingAnchor(window, sample, null, until, line, directed = false))
         }

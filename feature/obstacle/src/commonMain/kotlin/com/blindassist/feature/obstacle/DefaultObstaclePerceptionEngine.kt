@@ -545,6 +545,7 @@ class DefaultObstaclePerceptionEngine(
                     cluster.semantic
                 }
                 val stableLabel = if (stableSemantic == SemanticClass.HUMAN) "行人" else cluster.label ?: prev.label
+                val smoothedRoi = smoothBoundingRoi(prev.imageRoi, cluster.imageRoi)
                 val smoothedContour = smoothContourVertices(prev.contourPolygon, cluster.contourPolygon)
                 val updated = PersistentDepthTrack(
                     id = prev.id,
@@ -553,7 +554,7 @@ class DefaultObstaclePerceptionEngine(
                     velocity = trkVel,
                     semantic = stableSemantic,
                     label = stableLabel,
-                    imageRoi = cluster.imageRoi ?: prev.imageRoi,
+                    imageRoi = smoothedRoi,
                     contourPolygon = smoothedContour,
                     lastSeenNs = nowNs,
                     hits = (prev.hits + 1).coerceAtMost(64),
@@ -567,6 +568,7 @@ class DefaultObstaclePerceptionEngine(
                     semantic = stableSemantic,
                     label = stableLabel,
                     isDynamic = cluster.isDynamic || stableSemantic == SemanticClass.HUMAN,
+                    imageRoi = smoothedRoi,
                     contourPolygon = smoothedContour,
                 )
             } else {
@@ -655,6 +657,19 @@ class DefaultObstaclePerceptionEngine(
             abs(align) <= 0.55f -> "横向穿行行人"
             else -> "前方行人"
         }
+    }
+
+    private fun smoothBoundingRoi(
+        prev: Roi?,
+        curr: Roi?,
+    ): Roi? {
+        if (curr == null) return prev
+        if (prev == null) return curr
+        val left = (prev.left * 0.46f + curr.left * 0.54f).coerceIn(0f, 1f)
+        val top = (prev.top * 0.46f + curr.top * 0.54f).coerceIn(0f, 1f)
+        val right = (prev.right * 0.46f + curr.right * 0.54f).coerceIn(left, 1f)
+        val bottom = (prev.bottom * 0.46f + curr.bottom * 0.54f).coerceIn(top, 1f)
+        return Roi(left, top, right, bottom)
     }
 
     private fun smoothContourVertices(
