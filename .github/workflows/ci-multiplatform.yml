@@ -55,11 +55,32 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 
-      - name: Build KMP iOS Static Frameworks & Verify Shared iOS Facade Tests
+      - name: Identify the Apple SDK for the shared framework cache
+        id: apple-sdk
+        run: echo "build=$(xcodebuild -version | awk '/Build version/{print $NF}')" >> "$GITHUB_OUTPUT"
+
+      - name: Restore matching shared frameworks
+        id: frameworks
+        uses: actions/cache/restore@v6
+        with:
+          path: shared/ios-kit/build/bin/ios*/debugFramework/BlindAssistShared.framework
+          key: ios-debug-${{ runner.arch }}-${{ steps.apple-sdk.outputs.build }}-${{ hashFiles('core/**/src/**', 'feature/**/src/**', 'testing/**/src/**', 'shared/**/src/**', '**/*.gradle.kts', 'gradle/**', 'gradle.properties') }}
+
+      - name: Build KMP iOS static frameworks
+        if: steps.frameworks.outputs.cache-hit != 'true'
         run: |
-          ./gradlew :shared:ios-kit:jvmTest \
-                    :shared:ios-kit:linkDebugFrameworkIosArm64 \
+          ./gradlew :shared:ios-kit:linkDebugFrameworkIosArm64 \
                     :shared:ios-kit:linkDebugFrameworkIosSimulatorArm64 --no-daemon
+
+      - name: Cache shared frameworks independently of Swift builds
+        if: steps.frameworks.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: shared/ios-kit/build/bin/ios*/debugFramework/BlindAssistShared.framework
+          key: ${{ steps.frameworks.outputs.cache-primary-key }}
+
+      - name: Verify shared iOS facade tests
+        run: ./gradlew :shared:ios-kit:jvmTest --no-daemon
 
       - name: Install XcodeGen & Generate Solclair Xcode Project
         run: |

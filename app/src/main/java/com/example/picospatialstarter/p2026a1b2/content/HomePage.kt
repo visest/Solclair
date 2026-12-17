@@ -156,6 +156,11 @@ private enum class PicoInputSourceMode(val labelZh: String) {
     PICO_HARDWARE("真机"),
 }
 
+// SpaceOS can expose the headset's device name to an ARM app running on its x86 emulator.
+internal fun isPicoEmulator(device: String, hardware: String, model: String, fingerprint: String): Boolean =
+    device.startsWith("pico_spaceos_emulator_") ||
+        (hardware == "ranchu" && (model == "swan_x86_64" || fingerprint.contains("/pico_spaceos_emulator_")))
+
 private enum class TesterDrawerTab(val labelZh: String) {
     VISION("检视"),
     AMAP("导航"),
@@ -185,7 +190,7 @@ fun HomePage() {
         "detail_1_sighted_street", "detail_2_crowd", "detail_2_sighted_crowd", "detail_3_lowvision_ocr",
         "detail_4_clinical_bioptic", "detail_4_street_bioptic", "detail_4_range_amap", "detail_5_blind_sonar",
         "detail_5_voice_sonar", "tester_amap", "tester_drawer_open", "rangefinder_span" -> PicoInputSourceMode.VIDEO_3D_SCENE
-        else -> if (launchPreset.isEmpty() && Build.DEVICE.startsWith("pico_spaceos_emulator_")) {
+        else -> if (launchPreset.isEmpty() && isPicoEmulator(Build.DEVICE, Build.HARDWARE, Build.MODEL, Build.FINGERPRINT)) {
             PicoInputSourceMode.VIDEO_3D_SCENE
         } else PicoInputSourceMode.PICO_HARDWARE
     }

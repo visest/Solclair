@@ -379,7 +379,7 @@ struct PadAssistMainView: View {
                 return "空间感知"
             case .totallyBlind:
                 let pitch = primary.map {
-                    Int(FeedbackEvent.SpatialBeep.Companion.shared.defaultPitchForDistance(distanceM: $0.distanceM, risk: $0.risk))
+                    Int(FeedbackEventSpatialBeep.companion.defaultPitchForDistance(distanceM: $0.distanceM, risk: $0.risk))
                 } ?? 440
                 return "\(pitch) Hz"
             default:
