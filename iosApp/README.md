@@ -4,7 +4,7 @@
 
 ## 硬件兼容性（支持全系 iPadOS 17.0+ 设备）
 - **带激光雷达机型（iPad Pro LiDAR）**：实时读取 `ARFrame.sceneDepth` 毫米级深度图 + `ARMeshAnchor` 空间三维重建 + `VNDetectHumanHandPoseRequest` 裸手食指指向。确认同一只手从张开到捏合再松开后，见晴会聆听一次指令。
-- **普通机型（无 LiDAR 的标准版 iPad / iPad Air / iPad mini）**：自动回退 `ARPlaneAnchor` 平面障碍检测 + 裸手追踪 + **屏幕点选识物/读字（`TOUCH_RAY`）**，并内置完整的 **8 段 3D / Blender 真实街景视频+深度流仿真模式** 与室内房间模拟模式。
+- **普通机型（无 LiDAR 的标准版 iPad / iPad Air / iPad mini）** 可使用 `ARPlaneAnchor` 平面障碍检测、裸手追踪和屏幕点选识物读字。应用提供 9 个回放场景和室内模拟模式。
 
 ## 按需语音
 
@@ -23,7 +23,7 @@ ARKit 实景中的捏合、双击屏幕和麦克风按钮均可向见晴提问�
    - 每次 `git push` 到 `main` 分支都会自动触发；你也可以随时点击右侧 **Run workflow** 手动触发。
 2. 等待 `Solclair iPadOS App & Unsigned IPA` 任务变为绿色完成。
 3. 点进该次运行记录，滑到页面最下方 **Artifacts** 区域，点击下载 **`Solclair-ipados-unsigned-ipa`**，解压后得到 **`Solclair-ipados-unsigned.ipa`**。
-4. 查看 **`Solclair-ipados-preview`** 中的弱视、健全两张 iPad 模拟器截图。两种模式共用内置街景和深度回放。**`Solclair-ipados-simulator`** 内的应用可在 Apple 芯片 Mac 的 iPad 模拟器中运行。模拟器专用启动参数 `-SolclairLandscape` 请求横屏，`-SolclairSighted` 切换到健全模式。默认启动仍为弱视。
+4. 查看 **`Solclair-ipados-preview`** 中的 iPad 模拟器截图。弱视和健全两种模式共用自建的「林荫路口」模型及逐帧深度，另有「门牌与行人」场景。**`Solclair-ipados-simulator`** 内的应用可在 Apple 芯片 Mac 的 iPad 模拟器中运行。模拟器专用启动参数 `-SolclairLandscape` 请求横屏，`-SolclairSighted` 切换到健全模式，`-SolclairEntry` 打开门牌场景。默认启动仍为弱视。
 
 ### 第 2 步：在 Windows 上使用免费 Apple ID 签名并安装到 iPad
 云端编译出的 `.ipa` 为未签名包（Unsigned），需用你自己的 Apple ID 签名后才能装入未越狱的 iPad（**普通免费 Apple ID 即可，无需付费 \$99 开发者账号**）：

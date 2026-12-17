@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.util.Log
-import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
@@ -72,13 +71,18 @@ enum class RenderedVideoScene(
     ),
     SCENE7_BLENDER_STREET(
         assetPath = "test_videos/scene7_blender_photoreal_street.mp4",
-        titleZh = "Blender实景7: 高干扰商业街路口与实测距离",
+        titleZh = "见晴 · 林荫路口",
         depthAssetPath = "test_videos/scene7_blender_photoreal_street.depth",
     ),
     SCENE8_BLENDER_CROWD(
         assetPath = "test_videos/scene8_blender_photoreal_crowd.mp4",
         titleZh = "Blender实景8: 真实人群穿行与深度点云避障",
         depthAssetPath = "test_videos/scene8_blender_photoreal_crowd.depth",
+    ),
+    SCENE9_SOLCLAIR_ENTRY(
+        assetPath = "test_videos/scene9_solclair_entry.mp4",
+        titleZh = "见晴 · 门牌与行人",
+        depthAssetPath = "test_videos/scene9_solclair_entry.depth",
     ),
 }
 
@@ -108,7 +112,8 @@ class RenderedVideoSceneSensorInput(
 
     private val appContext = context.applicationContext
     private val decodeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val decodedCache = ConcurrentHashMap<RenderedVideoScene, CopyOnWriteArrayList<ByteArray>>()
+    private data class VideoSample(val index: Int, val rgba: ByteArray)
+    private val decodedCache = ConcurrentHashMap<RenderedVideoScene, CopyOnWriteArrayList<VideoSample>>()
     private val activeDecodeJobs = ConcurrentHashMap<RenderedVideoScene, Job>()
     private val depthCache = ConcurrentHashMap<RenderedVideoScene, List<RecordedDepthSample>>()
 
@@ -168,7 +173,7 @@ class RenderedVideoSceneSensorInput(
         var simTimeNs = 2_000_000_000L
         var cursor = 0
         var loadedScene: RenderedVideoScene? = null
-        var currentFrames: CopyOnWriteArrayList<ByteArray>? = null
+        var currentFrames: CopyOnWriteArrayList<VideoSample>? = null
         var decodeRetries = 0
 
         while (true) {
@@ -199,6 +204,7 @@ class RenderedVideoSceneSensorInput(
                 RenderedVideoScene.SCENE6_DYNAMIC_CROWD,
                 RenderedVideoScene.SCENE7_BLENDER_STREET,
                 RenderedVideoScene.SCENE8_BLENDER_CROWD,
+                RenderedVideoScene.SCENE9_SOLCLAIR_ENTRY,
                 -> 200L
                 else -> frameIntervalMs
             }
@@ -209,10 +215,10 @@ class RenderedVideoSceneSensorInput(
             var currentIdx = 0
             val availCount = currentFrames?.size ?: 0
             val rgba = if (availCount > 0 && currentFrames != null) {
-                currentIdx = cursor % availCount
-                val item = currentFrames[currentIdx]
+                val item = currentFrames[cursor % availCount]
+                currentIdx = item.index
                 cursor = (cursor + 1) % availCount.coerceAtLeast(1)
-                item
+                item.rgba
             } else {
                 null
             }
@@ -231,11 +237,7 @@ class RenderedVideoSceneSensorInput(
             } else {
                 emptyList()
             }
-            val depthRec = if (depthSamples.isNotEmpty()) {
-                depthSamples[currentIdx % depthSamples.size]
-            } else {
-                null
-            }
+            val depthRec = if (captured != null) depthSamples.getOrNull(currentIdx) else null
             val depthFrame = depthRec?.let { rec ->
                 DepthFrame(
                     stamp = stamp,
@@ -298,25 +300,29 @@ class RenderedVideoSceneSensorInput(
      * frames progressively into [CopyOnWriteArrayList] on a background IO worker.
      */
     @Synchronized
-    private fun ensureFirstFrameAndScheduleRest(scene: RenderedVideoScene): CopyOnWriteArrayList<ByteArray> {
+    private fun ensureFirstFrameAndScheduleRest(scene: RenderedVideoScene): CopyOnWriteArrayList<VideoSample> {
         decodedCache[scene]?.takeIf { it.isNotEmpty() }?.let { return it }
 
-        val list = CopyOnWriteArrayList<ByteArray>()
-        val tempFile = File(appContext.cacheDir, "blind_assist_${scene.name.lowercase()}.mp4")
+        val list = CopyOnWriteArrayList<VideoSample>()
+        // Use the media in the installed APK, so an in-place upgrade cannot mix an old
+        // cached video with the current package's depth stream.
+        fun openClip(retriever: MediaMetadataRetriever) {
+            appContext.assets.openFd(scene.assetPath).use { fd ->
+                retriever.setDataSource(fd.fileDescriptor, fd.startOffset, fd.length)
+            }
+        }
+        fun appendFrame(retriever: MediaMetadataRetriever, timeMs: Long) {
+            decodeFrameAtMs(retriever, timeMs)?.let { list.add(VideoSample((timeMs / 200).toInt(), it)) }
+        }
         var durationMs = 6000L
         val firstRetriever = MediaMetadataRetriever()
         try {
-            if (!tempFile.exists() || tempFile.length() < 256L) {
-                appContext.assets.open(scene.assetPath).use { input ->
-                    tempFile.outputStream().use { output -> input.copyTo(output) }
-                }
-            }
-            firstRetriever.setDataSource(tempFile.absolutePath)
+            openClip(firstRetriever)
             durationMs = firstRetriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                ?.toLongOrNull()?.coerceAtLeast(500L) ?: 6000L
-            decodeFrameAtMs(firstRetriever, 0L)?.let { list.add(it) }
+                ?.toLongOrNull()?.coerceAtLeast(1L) ?: 6000L
+            appendFrame(firstRetriever, 0L)
             if (durationMs > 250L) {
-                decodeFrameAtMs(firstRetriever, 200L)?.let { list.add(it) }
+                appendFrame(firstRetriever, 200L)
             }
         } catch (t: Throwable) {
             Log.w(TAG, "Initial frame decode error for ${scene.assetPath}: ${t.javaClass.simpleName}")
@@ -331,10 +337,10 @@ class RenderedVideoSceneSensorInput(
                 activeDecodeJobs[scene] = decodeScope.launch {
                     val bgRetriever = MediaMetadataRetriever()
                     try {
-                        bgRetriever.setDataSource(tempFile.absolutePath)
+                        openClip(bgRetriever)
                         var tMs = 400L
                         while (tMs < finalDuration) {
-                            decodeFrameAtMs(bgRetriever, tMs)?.let { list.add(it) }
+                            appendFrame(bgRetriever, tMs)
                             tMs += 200L
                         }
                         Log.i(TAG, "Background decoded ${list.size} frames from ${scene.assetPath}")
@@ -490,6 +496,7 @@ class RenderedVideoSceneSensorInput(
             // All 3D obstacles, pedestrians, velocities, and distances are measured live from DepthFrame + RGB.
             RenderedVideoScene.SCENE7_BLENDER_STREET,
             RenderedVideoScene.SCENE8_BLENDER_CROWD,
+            RenderedVideoScene.SCENE9_SOLCLAIR_ENTRY,
             -> emptyList()
         }
 
@@ -600,5 +607,7 @@ class RenderedVideoSceneSensorInput(
             Ray(Vec3(0.1f, 1.35f, -0.2f), Vec3(0.85f, -0.35f, -3.20f))
         RenderedVideoScene.SCENE8_BLENDER_CROWD ->
             Ray(Vec3(0.0f, 1.35f, -0.2f), Vec3(0.0f, 1.25f, -4.50f))
+        RenderedVideoScene.SCENE9_SOLCLAIR_ENTRY ->
+            Ray(Vec3(0f, 1.4f, -0.2f), Vec3(0.96f, 0.20f, -2.56f))
     }
 }

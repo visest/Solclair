@@ -13,6 +13,7 @@ enum IOSRenderedVideoScene: Int, CaseIterable {
     case dynamicCrowd = 5
     case blenderPhotorealStreet = 6
     case blenderPhotorealCrowd = 7
+    case solclairEntry = 8
 
     var resourceName: String {
         switch self {
@@ -24,11 +25,12 @@ enum IOSRenderedVideoScene: Int, CaseIterable {
         case .dynamicCrowd: return "scene6_dynamic_crowd_flow"
         case .blenderPhotorealStreet: return "scene7_blender_photoreal_street"
         case .blenderPhotorealCrowd: return "scene8_blender_photoreal_crowd"
+        case .solclairEntry: return "scene9_solclair_entry"
         }
     }
 
     var hasDepthStream: Bool {
-        self == .blenderPhotorealStreet || self == .blenderPhotorealCrowd
+        self == .blenderPhotorealStreet || self == .blenderPhotorealCrowd || self == .solclairEntry
     }
 
     var titleZh: String {
@@ -39,8 +41,9 @@ enum IOSRenderedVideoScene: Int, CaseIterable {
         case .real2DObjects: return "实景2D视频4：桌椅门廊与街景识别"
         case .dynamicDistractors: return "3D动态5：强干扰街景(车尾灯/倒影/红绿灯)"
         case .dynamicCrowd: return "3D动态6：双向穿行人群避障与抗干扰"
-        case .blenderPhotorealStreet: return "Blender实景7：高干扰商业街路口与测距"
+        case .blenderPhotorealStreet: return "见晴 · 林荫路口"
         case .blenderPhotorealCrowd: return "Blender实景8：真实人群穿行与深度避障"
+        case .solclairEntry: return "见晴 · 门牌与行人"
         }
     }
 }
@@ -64,7 +67,17 @@ final class IOSRenderedVideoSceneAdapter {
         let millimeters: KotlinShortArray
     }
 
-    private var decodedCache: [IOSRenderedVideoScene: [CGImage]] = [:]
+    private struct VideoSample {
+        let index: Int
+        let image: CGImage
+    }
+    private var decodedCache: [IOSRenderedVideoScene: [VideoSample]] = [:]
+    private var previewFrames: [Int64: CGImage] = [:]
+
+    func previewImage(for stamp: Stamp) -> UIImage? {
+        guard stamp.worldEpoch == worldEpoch, let image = previewFrames[stamp.frameId] else { return nil }
+        return UIImage(cgImage: image)
+    }
     private var depthCache: [IOSRenderedVideoScene: [RecordedDepthSample]] = [:]
     private(set) var activeScene: IOSRenderedVideoScene = .crosswalkSignal
     var autoPointAtSign: Bool = false
@@ -99,9 +112,10 @@ final class IOSRenderedVideoSceneAdapter {
         playbackGeneration += 1
         timer?.invalidate()
         timer = nil
+        previewFrames.removeAll()
     }
 
-    private func beginPlaybackLoop(scene: IOSRenderedVideoScene, images: [CGImage], depths: [RecordedDepthSample]) {
+    private func beginPlaybackLoop(scene: IOSRenderedVideoScene, images: [VideoSample], depths: [RecordedDepthSample]) {
         timer?.invalidate()
         let stepSec: TimeInterval = (scene == .dynamicDistractors || scene == .dynamicCrowd || scene.hasDepthStream) ? 0.20 : 0.16
         let stepNs = Int64(stepSec * 1_000_000_000)
@@ -115,13 +129,15 @@ final class IOSRenderedVideoSceneAdapter {
             var currentIdx = 0
             var captured: CapturedImageFrame?
             if !images.isEmpty {
-                currentIdx = self.cursor % images.count
-                let cg = images[currentIdx]
+                let sample = images[self.cursor % images.count]
+                currentIdx = sample.index
                 self.cursor = (self.cursor + 1) % images.count
-                captured = KmpImageConverter.fromCGImage(cg, stamp: stamp, targetWidth: 480, targetHeight: 360)
+                self.previewFrames[self.frameId] = sample.image
+                self.previewFrames.removeValue(forKey: self.frameId - 4)
+                captured = KmpImageConverter.fromCGImage(sample.image, stamp: stamp, targetWidth: 480, targetHeight: 360)
             }
 
-            let depthSample: RecordedDepthSample? = depths.isEmpty ? nil : depths[currentIdx % depths.count]
+            let depthSample = captured != nil && depths.indices.contains(currentIdx) ? depths[currentIdx] : nil
             let depthFrame: DepthFrame? = depthSample.map { rec in
                 DepthFrame(
                     stamp: stamp,
@@ -176,7 +192,7 @@ final class IOSRenderedVideoSceneAdapter {
         }
     }
 
-    private func loadOrDecodeOnSerialQueue(scene: IOSRenderedVideoScene) -> [CGImage] {
+    private func loadOrDecodeOnSerialQueue(scene: IOSRenderedVideoScene) -> [VideoSample] {
         if let cached = decodedCache[scene] { return cached }
         let url = Bundle.main.url(forResource: scene.resourceName, withExtension: "mp4", subdirectory: "TestVideos")
             ?? Bundle.main.url(forResource: scene.resourceName, withExtension: "mp4", subdirectory: "Resources/TestVideos")
@@ -191,16 +207,14 @@ final class IOSRenderedVideoSceneAdapter {
         generator.appliesPreferredTrackTransform = true
         generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 20)
         generator.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 20)
-        generator.maximumSize = CGSize(width: 480, height: 360)
+        generator.maximumSize = scene.hasDepthStream ? CGSize(width: 960, height: 720) : CGSize(width: 480, height: 360)
 
-        var frames: [CGImage] = []
-        var t = 0.0
-        while t < durationSec {
-            let cmTime = CMTime(seconds: t, preferredTimescale: 600)
+        var frames: [VideoSample] = []
+        for index in 0..<Int(ceil(durationSec * 5)) {
+            let cmTime = CMTime(value: Int64(index), timescale: 5)
             if let cg = try? generator.copyCGImage(at: cmTime, actualTime: nil) {
-                frames.append(cg)
+                frames.append(VideoSample(index: index, image: cg))
             }
-            t += 0.20
         }
         if !frames.isEmpty {
             decodedCache[scene] = frames
@@ -489,7 +503,7 @@ final class IOSRenderedVideoSceneAdapter {
                     contourPolygon: []
                 )
             ]
-        case .blenderPhotorealStreet, .blenderPhotorealCrowd:
+        case .blenderPhotorealStreet, .blenderPhotorealCrowd, .solclairEntry:
             // Pure metric Z-depth + RGB stream: zero hardcoded obstacle cheat boxes
             return []
         }
@@ -513,6 +527,8 @@ final class IOSRenderedVideoSceneAdapter {
             return Ray(origin: Vec3(x: 0.1, y: 1.35, z: -0.2), direction: Vec3(x: 0.85, y: -0.35, z: -3.20))
         case .blenderPhotorealCrowd:
             return Ray(origin: Vec3(x: 0.0, y: 1.35, z: -0.2), direction: Vec3(x: 0.0, y: 1.25, z: -4.50))
+        case .solclairEntry:
+            return Ray(origin: Vec3(x: 0.0, y: 1.4, z: -0.2), direction: Vec3(x: 0.96, y: 0.20, z: -2.56))
         }
     }
 }

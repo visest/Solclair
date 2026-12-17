@@ -35,14 +35,18 @@ def main(app, output):
     simctl("bootstatus", device, "-b")
     try:
         simctl("install", device, app)
-        for mode, args in [("low-vision", []), ("sighted", ["-SolclairSighted"])]:
+        for mode, args in [("low-vision", []), ("sighted", ["-SolclairSighted"]),
+                           ("entry", ["-SolclairEntry"])]:
             launch = simctl("launch", "--terminate-running-process", device, bundle,
                             "-SolclairLandscape", *args)
             print(launch, mode, flush=True)
             pid = launch.split()[-1]
             # Allow the video decoder to fill its cache and the first depth tracks to settle.
-            time.sleep(9)
+            time.sleep(5)
             simctl("io", device, "screenshot", "--type=png", output / f"ipad-{mode}.png")
+            if mode != "entry":
+                time.sleep(4)
+                simctl("io", device, "screenshot", "--type=png", output / f"ipad-{mode}-later.png")
             processes = simctl("spawn", device, "launchctl", "list").splitlines()
             if not any(bundle in line and line.split()[0] == pid for line in processes):
                 raise RuntimeError(f"Solclair exited during the {mode} preview")

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.SystemClock
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -178,19 +179,22 @@ fun HomePage() {
     }
     val initialSourceMode = when (launchPreset) {
         "sim_room", "ocr_led" -> PicoInputSourceMode.SIMULATED_ROOM
-        "sighted_default", "low_vision", "dark_isolation", "blind_mode", "ultra_light_wings",
+        "sighted_default", "low_vision", "dark_isolation", "blind_mode", "ultra_light_wings", "solclair_entry",
         "video_signal", "video_workzone", "video_signs_ocr", "video_2d_objects", "video_distractors",
         "video_crowd", "video_crowd_dark", "blender_crowd", "blender_crowd_dark", "blender_street",
         "detail_1_sighted_street", "detail_2_crowd", "detail_2_sighted_crowd", "detail_3_lowvision_ocr",
         "detail_4_clinical_bioptic", "detail_4_street_bioptic", "detail_4_range_amap", "detail_5_blind_sonar",
         "detail_5_voice_sonar", "tester_amap", "tester_drawer_open", "rangefinder_span" -> PicoInputSourceMode.VIDEO_3D_SCENE
-        else -> PicoInputSourceMode.PICO_HARDWARE
+        else -> if (launchPreset.isEmpty() && Build.DEVICE.startsWith("pico_spaceos_emulator_")) {
+            PicoInputSourceMode.VIDEO_3D_SCENE
+        } else PicoInputSourceMode.PICO_HARDWARE
     }
     val initialVideoScene = when (launchPreset) {
         "video_signal" -> RenderedVideoScene.SCENE1_CROSSWALK_SIGNAL
         "video_workzone" -> RenderedVideoScene.SCENE2_WORKZONE_NO_ENTRY
         "video_signs_ocr", "low_vision", "detail_4_clinical_bioptic" -> RenderedVideoScene.SCENE3_INDOOR_SIGNS
-        "video_2d_objects", "detail_3_lowvision_ocr" -> RenderedVideoScene.SCENE4_REAL_2D_OBJECTS
+        "video_2d_objects" -> RenderedVideoScene.SCENE4_REAL_2D_OBJECTS
+        "solclair_entry", "detail_3_lowvision_ocr" -> RenderedVideoScene.SCENE9_SOLCLAIR_ENTRY
         "video_distractors" -> RenderedVideoScene.SCENE5_DYNAMIC_DISTRACTORS
         "video_crowd", "video_crowd_dark" -> RenderedVideoScene.SCENE6_DYNAMIC_CROWD
         "blender_crowd",

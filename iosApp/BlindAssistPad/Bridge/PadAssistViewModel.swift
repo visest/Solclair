@@ -183,6 +183,9 @@ final class PadAssistViewModel: ObservableObject {
         if ProcessInfo.processInfo.arguments.contains("-SolclairSighted") {
             initialTier = .sighted
         }
+        if ProcessInfo.processInfo.arguments.contains("-SolclairEntry") {
+            activeVideoScene = .solclairEntry
+        }
         #endif
         facade.setUserTier(tier: initialTier)
 
@@ -206,7 +209,8 @@ final class PadAssistViewModel: ObservableObject {
         if let camFrame = state.latestCameraFrame {
             if camFrame.stamp.frameId != lastCameraStampId {
                 lastCameraStampId = camFrame.stamp.frameId
-                cameraFrameImage = KmpImageConverter.toUIImage(camFrame)
+                let replayImage = sourceMode == .rendered3DVideo ? videoAdapter.previewImage(for: camFrame.stamp) : nil
+                cameraFrameImage = replayImage ?? KmpImageConverter.toUIImage(camFrame)
             }
         } else {
             lastCameraStampId = -1

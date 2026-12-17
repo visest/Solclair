@@ -886,7 +886,7 @@ private struct PadViewport {
         }
     }
 
-    func point(_ p: NormalizedPoint) -> CGPoint {
+    func point(_ p: BlindAssistShared.NormalizedPoint) -> CGPoint {
         CGPoint(x: CGFloat(p.u), y: CGFloat(p.v)).applying(imageTransform)
     }
 
