@@ -91,7 +91,8 @@ final class IOSAudioHapticAdapter: NSObject, IosPlatformFeedbackListener, IosPer
             let utterance = AVSpeechUtterance(string: event.text)
             utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
                 ?? AVSpeechSynthesisVoice(language: "en-US")
-            utterance.rate = 0.55
+            let rate = AVSpeechUtteranceDefaultSpeechRate * Float(event.speechRatePercent) / 100
+            utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate, max(AVSpeechUtteranceMinimumSpeechRate, rate))
             utterance.volume = 1.0
             self.speechSynthesizer.speak(utterance)
         }

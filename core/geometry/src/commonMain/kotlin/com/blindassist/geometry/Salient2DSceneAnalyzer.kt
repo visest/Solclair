@@ -274,11 +274,12 @@ object Salient2DSceneAnalyzer {
                 GREEN -> if ((surround < 0.35f || ratio >= 1.75f && whiteRatio >= 0.08f) &&
                     plaqueColor >= box.area * 0.35f &&
                     darkRatio <= 0.14f && (plaqueColor + white) >= box.area * 0.68f &&
-                    whiteRatio in 0.05f..0.55f && glyph >= box.area * 0.03f
+                    whiteRatio in 0.05f..0.55f && glyph >= box.area * 0.03f &&
+                    hasColoredMargins(frame, box, GREEN)
                 ) return found(VisualSignCategory.SIGN_EMERGENCY_EXIT, 0.77f + 0.14f * fill)
                 BLUE -> if (fill >= 0.35f && plaqueColor >= box.area * 0.35f &&
                     whiteRatio in 0.042f..0.50f && glyph >= box.area * 0.025f &&
-                    hasBlueAllFourMargins(frame, box)
+                    hasColoredMargins(frame, box, BLUE)
                 ) {
                     return found(VisualSignCategory.SIGN_ACCESSIBLE, 0.76f + 0.14f * fill)
                 }
@@ -414,22 +415,22 @@ object Salient2DSceneAnalyzer {
         return amber >= ringArea * 0.08f
     }
 
-    private fun hasBlueAllFourMargins(frame: CapturedImageFrame, box: Bounds): Boolean {
+    private fun hasColoredMargins(frame: CapturedImageFrame, box: Bounds, kind: Int): Boolean {
         val pixels = frame.rgbaBytes
         val bandH = maxOf(2, box.height / 5)
         val bandW = maxOf(2, box.width / 5)
 
         fun ratioInRect(x0: Int, y0: Int, x1: Int, y1: Int): Float {
             val total = maxOf(1, (x1 - x0) * (y1 - y0))
-            var blue = 0
+            var matching = 0
             for (y in y0 until y1) {
                 var i = (y * frame.width + x0) * 4
                 repeat(x1 - x0) {
-                    if (color(pixels.u(i), pixels.u(i + 1), pixels.u(i + 2)) == BLUE) blue++
+                    if (color(pixels.u(i), pixels.u(i + 1), pixels.u(i + 2)) == kind) matching++
                     i += 4
                 }
             }
-            return blue.toFloat() / total
+            return matching.toFloat() / total
         }
 
         return ratioInRect(box.left, box.top, box.right, minOf(box.bottom, box.top + bandH)) >= 0.25f &&

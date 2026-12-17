@@ -18,6 +18,9 @@
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
     </queries>
     <application
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -38,7 +41,13 @@
             android:theme="@style/Theme.PicoSpatialStarterTheme">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
-                <category android:name="android.intent.action.LAUNCHER"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <!-- PICO OS Doubao / Android System Voice Assistant wake-word handoff -->
+            <intent-filter>
+                <action android:name="android.intent.action.VOICE_COMMAND"/>
+                <action android:name="android.intent.action.ASSIST"/>
+                <category android:name="android.intent.category.DEFAULT"/>
             </intent-filter>
             <!-- Full Space DefaultStage in Mixed Reality (VST passthrough + 3D spatial overlay) -->
             <meta-data

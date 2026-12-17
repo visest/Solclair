@@ -33,7 +33,10 @@ dependencies {
     implementation(platform(libs.spatial.bom))
     implementation(libs.spatial.core)
     implementation(libs.spatial.foundation)
+    implementation(libs.spatial.ml.securemr)
+    implementation(libs.spatial.ml.readback)
     implementation(libs.spatial.ui.platform)
     implementation(libs.spatial.ui.sense)
     implementation(libs.spatial.ui.tracking)
+    testImplementation(libs.junit)
 }

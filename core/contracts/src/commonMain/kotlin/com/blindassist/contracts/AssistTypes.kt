@@ -43,7 +43,7 @@ enum class VisualSignCategory(
     val isTrafficSignal: Boolean = false,
 ) {
     TRAFFIC_LIGHT_RED("红灯信号", "红灯停", isTrafficSignal = true),
-    TRAFFIC_LIGHT_GREEN("绿灯信号", "绿灯行", isTrafficSignal = true),
+    TRAFFIC_LIGHT_GREEN("绿灯信号", "绿灯", isTrafficSignal = true),
     TRAFFIC_LIGHT_YELLOW("黄灯信号", "黄灯等", isTrafficSignal = true),
     ZEBRA_CROSSING("斑马线人行横道", "斑马线"),
     SIGN_EMERGENCY_EXIT("安全出口标识", "安全出口"),
@@ -212,6 +212,16 @@ enum class VoiceTriggerSource {
     WAKE_WORD,
     CONTROLLER_PTT,
     SCREEN_PTT,
+    HAND_PINCH,
+}
+
+/** Percent of the installed speech engine's normal voice. Sonar and haptics have their own clocks. */
+object SpeechRate {
+    const val NORMAL = 100
+    const val STEP = 10
+    const val MIN = 50
+    const val MAX = 200
+    fun bounded(percent: Int): Int = percent.coerceIn(MIN, MAX)
 }
 
 data class VoiceUtteranceEvent(
@@ -358,8 +368,8 @@ enum class TargetSearchCategory(
     }
 
     fun matchesSign(category: VisualSignCategory): Boolean = when (this) {
-        EXIT_OR_DOOR -> category == VisualSignCategory.SIGN_EMERGENCY_EXIT || category == VisualSignCategory.SIGN_ACCESSIBLE
-        STAIRS_OR_STEP -> category == VisualSignCategory.SIGN_ACCESSIBLE
+        EXIT_OR_DOOR -> category == VisualSignCategory.SIGN_EMERGENCY_EXIT
+        STAIRS_OR_STEP -> false
         TRAFFIC_SIGNAL -> category.isTrafficSignal
         CROSSWALK -> category == VisualSignCategory.ZEBRA_CROSSING
         PEDESTRIAN -> false

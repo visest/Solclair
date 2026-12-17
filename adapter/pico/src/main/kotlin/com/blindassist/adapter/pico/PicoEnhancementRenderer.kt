@@ -1,8 +1,8 @@
 package com.blindassist.adapter.pico
 
+import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.util.Log
 import com.blindassist.contracts.DrawCommand
 import com.blindassist.contracts.Quat
@@ -15,10 +15,14 @@ import com.pico.spatial.core.ecs.ModelComponent
 import com.pico.spatial.core.ecs.ModelEntity
 import com.pico.spatial.core.ecs.TransformComponent
 import com.pico.spatial.core.ecs.resource.BlendingMode
+import com.pico.spatial.core.ecs.resource.MaterialCullingMode
+import com.pico.spatial.core.ecs.resource.MeshModel
 import com.pico.spatial.core.ecs.resource.MeshResource
+import com.pico.spatial.core.ecs.resource.TextureResource
 import com.pico.spatial.core.ecs.resource.PolygonFillMode
 import com.pico.spatial.core.ecs.resource.UnlitMaterial
 import com.pico.spatial.core.math.Color4
+import com.pico.spatial.core.math.Vector2
 import com.pico.spatial.core.math.Vector3
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,7 +39,7 @@ import kotlin.math.abs
  * Supports:
  * - Severe Low-Vision 88% Dark-Isolation Dome (`DrawCommand.BackgroundDimmerDome` at +/-7.0m around HMD,
  *   suppressing VST background glare while keeping foreground solid `FILL` high-luminance obstacle volumes
- *   and pure-white rim edges at 100% un-dimmed brightness!)
+ *   and translucent, rounded highlights).
  * - Path B real-world 3D mesh wireframes (`MeshResource.loadFromMeshAnchor` + `PolygonFillMode.LINE`)
  * - Planar visual target frames (`DrawCommand.PlanarTargetHighlight`)
  * - 3D obstacle wireframe or solid high-luminance volumes (`DrawCommand.HighlightBox`)
@@ -56,6 +60,9 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val activeBoxes = mutableMapOf<String, BoxNode>()
+    private var crystalTexture: TextureResource? = null
+    private var texturedShellSupported = true
+    private var headCenter = Vec3.ZERO
     private var reticleNode: ReticleNode? = null
     private var dimmerNode: DimmerDomeNode? = null
     private var suppressWorldBoxesForVideoBackdrop: Boolean = false
@@ -83,10 +90,18 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
         val edgeMaterial: UnlitMaterial,
         val volumeMaterial: UnlitMaterial?,
         var lastPos: Vector3,
-        var lastSize: Vector3,
+        val lastSize: Vector3,
         val isWireframeFootprint: Boolean,
-        var lastSeenMs: Long,
-    )
+        val shell: MeshResource? = null,
+    ) {
+        fun dispose() {
+            parts.forEach { it.destroy() }
+            container.destroy()
+            shell?.close()
+            volumeMaterial?.close()
+            edgeMaterial.close()
+        }
+    }
 
     private data class ReticleNode(
         val entity: ModelEntity,
@@ -102,6 +117,7 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
 
     /** Keeps the 7m dark-isolation backdrop centered on the wearer's head position. */
     fun updateHeadCenter(headPosition: Vec3) {
+        headCenter = headPosition
         dimmerNode?.container?.components?.get(TransformComponent::class.java)?.setPosition(
             Vector3(headPosition.x, headPosition.y, headPosition.z),
         )
@@ -118,8 +134,7 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
         if (active) {
             runOnMain {
                 activeBoxes.values.forEach { node ->
-                    node.parts.forEach { it.destroy() }
-                    node.container.destroy()
+                    node.dispose()
                 }
                 activeBoxes.clear()
             }
@@ -145,10 +160,11 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
             knownAnchors.clear()
             destroyDimmerDome()
             activeBoxes.values.forEach { node ->
-                node.parts.forEach { it.destroy() }
-                node.container.destroy()
+                node.dispose()
             }
             activeBoxes.clear()
+            crystalTexture?.close()
+            crystalTexture = null
             reticleNode?.entity?.destroy()
             reticleNode = null
             runCatching { rootEntity.destroy() }
@@ -177,6 +193,8 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
         runOnMain {
             knownAnchors.remove(uuid)
             removeMeshSurfaceNode(uuid)
+            activeBoxes.remove("hazard_$uuid")?.dispose()
+            activeBoxes.remove("planar_$uuid")?.dispose()
         }
     }
 
@@ -184,6 +202,8 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
         runOnMain {
             knownAnchors.clear()
             clearMeshSurfaceEntities()
+            activeBoxes.values.forEach { it.dispose() }
+            activeBoxes.clear()
         }
     }
 
@@ -243,18 +263,10 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
             reconcileDimmerDome(dimmerCmd)
             reconcileMeshSurfacePolicy(meshPolicy)
 
-            val nowMs = SystemClock.elapsedRealtime()
-            val forceImmediateClear = commands.isEmpty()
-            val staleIds = activeBoxes.entries
-                .filter { (id, node) ->
-                    id !in seenBoxIds && (forceImmediateClear || nowMs - node.lastSeenMs > 850L)
-                }
-                .map { it.key }
-            for (staleId in staleIds) {
-                activeBoxes.remove(staleId)?.let { node ->
-                    node.parts.forEach { it.destroy() }
-                    node.container.destroy()
-                }
+            // Temporal stabilization is handled by the sensing layer. Do not extend an
+            // anchor's lifetime again after the planner has stopped emitting it.
+            for (staleId in activeBoxes.keys - seenBoxIds) {
+                activeBoxes.remove(staleId)?.dispose()
             }
 
             if (reticleCommand != null) {
@@ -304,17 +316,8 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
             }
         }.toMutableList()
 
-        // Minimalist emerald-green ground safe-corridor rails inside 88% dark-isolation dome
-        val railMat = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
-            setBaseColor(Color4(0.12f, 0.96f, 0.54f, 0.72f))
-        }
-        for (railX in listOf(-0.44f, 0.44f)) {
-            val rail = ModelEntity(MeshResource.createBox(Vector3(0.032f, 0.012f, 2.25f)), railMat).apply {
-                components[TransformComponent::class.java]?.setPosition(Vector3(railX, -1.52f, -2.05f))
-                container.addChild(this)
-            }
-            slabs += rail
-        }
+        // This dome only dims the surroundings. The registered ground overlay
+        // owns the measured floor, gaps and steps.
         rootEntity.addChild(container)
         dimmerNode = DimmerDomeNode(container, slabs, mat, alpha)
     }
@@ -365,7 +368,9 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
         ) {
             return false
         }
-        val distSq = meta.center.x * meta.center.x + meta.center.z * meta.center.z
+        val dx = meta.center.x - headCenter.x
+        val dz = meta.center.z - headCenter.z
+        val distSq = dx * dx + dz * dz
         val limit = policy.maxRangeM + 1.5f
         return distSq <= limit * limit
     }
@@ -434,6 +439,55 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
         meshSurfaceNodes.clear()
     }
 
+    private fun texture(): TextureResource {
+        crystalTexture?.let { return it }
+        val side = OpticalVolume.SIDE
+        val pixels = Bitmap.createBitmap(OpticalVolume.crystalPixels(), side, side, Bitmap.Config.ARGB_8888)
+        return try {
+            TextureResource.create(pixels).also { crystalTexture = it }
+        } finally {
+            pixels.recycle()
+        }
+    }
+
+    private fun createShell(size: Vector3, color: Color4, center: Vector3): BoxNode? {
+        if (!texturedShellSupported) return null
+        var mesh: MeshResource? = null
+        var material: UnlitMaterial? = null
+        var model: ModelEntity? = null
+        var parent: Entity? = null
+        return try {
+            val g = OpticalVolume.shell(Vec3(size.x, size.y, size.z))
+            val data = MeshModel(
+                positions = g.vertices.map { v -> Vector3(v.point.x, v.point.y, v.point.z) },
+                triangleIndices = g.triangles,
+                normals = g.vertices.map { v -> Vector3(v.normal.x, v.normal.y, v.normal.z) },
+                uv0 = g.vertices.map { v -> Vector2(v.u, v.v) },
+            )
+            val surface = MeshResource.createWithMeshModel(data, name = "reading_shell_${UUID.randomUUID()}").also { mesh = it }
+            val mat = UnlitMaterial.create(BlendingMode.TRANSPARENT).also { material = it }.apply {
+                setBaseColor(color)
+                setBaseColorTexture(texture())
+                setDepthWrite(false)
+                setCullingMode(MaterialCullingMode.BACK)
+            }
+            val container = Entity().also { parent = it }
+            container.components[TransformComponent::class.java]?.setPosition(center)
+            val child = ModelEntity(surface, mat).also { model = it }
+            container.addChild(child)
+            rootEntity.addChild(container)
+            BoxNode(container, listOf(child), mat, null, center, size, false, surface)
+        } catch (e: Exception) {
+            model?.destroy()
+            parent?.destroy()
+            material?.close()
+            mesh?.close()
+            texturedShellSupported = false
+            Log.w(TAG, "Falling back to translucent volume: ${e.javaClass.simpleName}")
+            null
+        }
+    }
+
     private fun upsertBox(
         id: String,
         center: Vec3,
@@ -441,9 +495,7 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
         rgba: RgbaColor,
         wireframe: Boolean,
     ) {
-        // True 3D Stereoscopic Volumetric Cuboid in PICO Spatial ECS:
-        // Builds 12 crisp opaque 3D cuboid edge struts (X/Y/Z axes) + translucent 3D volumetric core
-        // in low-vision foam mode so world-locked MR obstacles have full 3D depth, width, and height.
+        // Sighted outlines and low-vision translucent shells retain binocular depth in Stage space.
         val effectivePos = Vector3(center.x, center.y, center.z)
         val effectiveSize = Vector3(
             size.x.coerceIn(0.18f, 2.20f),
@@ -457,23 +509,28 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
             rgba.b.coerceIn(0f, 1f),
             1.0f,
         )
+        val crystalColor = if (rgba.g < .74f) Color4(1f, .62f, .57f, 1f) else Color4(1f, 1f, 1f, .98f)
         val volumeColor = Color4(
             (rgba.r * 0.65f + 0.35f).coerceIn(0f, 1f),
             (rgba.g * 0.65f + 0.34f).coerceIn(0f, 1f),
             (rgba.b * 0.65f + 0.32f).coerceIn(0f, 1f),
-            0.34f,
+            0.12f,
         )
 
         val existing = activeBoxes[id]
         if (existing != null && (existing.isWireframeFootprint != wireframe || sizeChanged(existing.lastSize, effectiveSize))) {
-            existing.parts.forEach { it.destroy() }
-            existing.container.destroy()
+            existing.dispose()
             activeBoxes.remove(id)
         }
 
-        val nowMs = SystemClock.elapsedRealtime()
         val current = activeBoxes[id]
         if (current == null) {
+            if (!wireframe) {
+                createShell(effectiveSize, crystalColor, effectivePos)?.let {
+                    activeBoxes[id] = it
+                    return
+                }
+            }
             val container = Entity()
             container.components[TransformComponent::class.java]?.setPosition(effectivePos)
 
@@ -496,7 +553,7 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
             val hx = sx * 0.5f
             val hy = sy * 0.5f
             val hz = sz * 0.5f
-            val beam = if (wireframe) 0.014f else 0.020f
+            val beam = if (wireframe) 0.005f else 0.010f
 
             val edgeSpecs = listOf(
                 // 4 X-axis horizontal edges (top/bottom x front/back)
@@ -541,11 +598,9 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
                 lastPos = effectivePos,
                 lastSize = effectiveSize,
                 isWireframeFootprint = wireframe,
-                lastSeenMs = nowMs,
             )
         } else {
-            current.lastSeenMs = nowMs
-            current.edgeMaterial.setBaseColor(edgeColor)
+            current.edgeMaterial.setBaseColor(if (current.shell != null) crystalColor else edgeColor)
             current.volumeMaterial?.setBaseColor(volumeColor)
 
             val prevPos = current.lastPos
@@ -562,7 +617,6 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
                 effectivePos
             }
             current.lastPos = smoothedPos
-            current.lastSize = effectiveSize
             current.container.components[TransformComponent::class.java]?.setPosition(smoothedPos)
         }
     }

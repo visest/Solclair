@@ -1,6 +1,11 @@
 package com.blindassist.shared.ios
 
 import com.blindassist.contracts.AcousticProfile
+import com.blindassist.contracts.AssistantHands
+import com.blindassist.contracts.Pose
+import com.blindassist.contracts.SensorFrame
+import com.blindassist.contracts.Stamp
+import com.blindassist.contracts.VoiceTriggerSource
 import com.blindassist.contracts.ControllerMode
 import com.blindassist.contracts.DisplayViewerMode
 import com.blindassist.contracts.DrawCommand
@@ -127,7 +132,14 @@ class IosAssistFacadeTest {
         runCurrent()
         assertNull(states.last().lightPerceptionGrid)
         assertNull(outputs.last())
+        // Replaying the last sample must not re-light an array cleared by tracking loss.
         facade.pushExternalSensorFrame(frame)
+        runCurrent()
+        assertNull(outputs.last())
+        val recovered = frame.copy(stamp = frame.stamp.copy(
+            frameId = frame.stamp.frameId + 1, timeNs = frame.stamp.timeNs + 334_000_000L,
+        ))
+        facade.pushExternalSensorFrame(recovered)
         runCurrent()
         assertNotNull(outputs.last())
         facade.toggleLightPerceptionMode()
@@ -136,14 +148,14 @@ class IosAssistFacadeTest {
         assertNull(outputs.last())
 
         facade.toggleLightPerceptionMode()
-        facade.pushExternalSensorFrame(frame.copy(pointingRay = null))
+        facade.pushExternalSensorFrame(recovered.copy(pointingRay = null))
         runCurrent()
         assertNotNull(outputs.last())
         facade.setLightArrayListener(null)
         runCurrent()
         assertNull(outputs.last())
         facade.setLightArrayListener(listener)
-        facade.pushExternalSensorFrame(frame)
+        facade.pushExternalSensorFrame(recovered)
         runCurrent()
         assertNotNull(outputs.last())
         facade.stop()
@@ -415,6 +427,49 @@ class IosAssistFacadeTest {
         assertNull(states.last().lightPerceptionGrid)
         assertNull(states.last().magnifierFrame)
 
+        facade.stop()
+        runCurrent()
+    }
+
+    @Test
+    fun cameraPinchStartsOneIosCommandAndLateMicrophoneResultsAreIgnored() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val facade = IosAssistFacade(dispatcher, dispatcher)
+        val states = mutableListOf<AssistUiState>()
+        val starts = mutableListOf<VoiceTriggerSource>()
+        val replies = mutableListOf<FeedbackEvent.VoiceAnnouncement>()
+        facade.addStateObserver { states += it }
+        facade.setFeedbackListener(object : IosPlatformFeedbackListener {
+            override fun playSpatialBeep(event: FeedbackEvent.SpatialBeep) = Unit
+            override fun speak(event: FeedbackEvent.VoiceAnnouncement, interruptCurrent: Boolean) { replies += event }
+            override fun stopSpeech() = Unit
+        })
+        facade.setVoiceControlListener(object : IosVoiceControlListener {
+            override fun onStartAlwaysOnWake() = Unit
+            override fun onTriggerPushToTalk(source: VoiceTriggerSource) { starts += source }
+            override fun onStopListening() = Unit
+        })
+        facade.restoreSpeechRate(125)
+        facade.startExternalSensorMode()
+        runCurrent()
+        assertEquals(125, states.last().speechRatePercent)
+        assertTrue(replies.isEmpty())
+        for ((i, pinch) in listOf(.08f, .92f, .61f, .12f).withIndex()) {
+            facade.pushExternalSensorFrame(SensorFrame(Stamp(i.toLong(), i * 90_000_000L, 3), Pose.IDENTITY,
+                assistantHands = AssistantHands(left = pinch)))
+            runCurrent()
+        }
+        assertEquals(listOf(VoiceTriggerSource.HAND_PINCH), starts)
+        facade.pushMicrophoneResult("慢一点", VoiceTriggerSource.HAND_PINCH)
+        runCurrent()
+        assertEquals(115, states.last().speechRatePercent)
+        assertEquals(115, replies.last().speechRatePercent)
+        facade.pushMicrophoneResult("快一点", VoiceTriggerSource.HAND_PINCH)
+        runCurrent()
+        assertEquals(115, states.last().speechRatePercent)
+        facade.adjustSpeechRate(0)
+        runCurrent()
+        assertEquals(100, states.last().speechRatePercent)
         facade.stop()
         runCurrent()
     }

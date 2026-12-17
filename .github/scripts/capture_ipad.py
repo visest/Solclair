@@ -1,0 +1,54 @@
+"""Run the bundled street replay in a real iPad simulator on Apple Silicon."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+
+def simctl(*args):
+    return subprocess.check_output(["xcrun", "simctl", *args], text=True).strip()
+
+
+def select_ipad(runtimes):
+    choices = []
+    for runtime, devices in runtimes.items():
+        if ".iOS-" not in runtime:
+            continue
+        version = tuple(map(int, runtime.split(".iOS-")[-1].split("-")))
+        for device in devices:
+            name = device["name"]
+            if name.startswith("iPad") and device.get("isAvailable", True):
+                choices.append((version, "Pro 11" in name, "Pro" in name, name, device["udid"]))
+    if not choices:
+        raise RuntimeError("No iPad simulator installed")
+    version, _, _, name, udid = max(choices)
+    print(f"Using {name}, iPadOS {'.'.join(map(str, version))}", flush=True)
+    return udid
+
+
+def main(app, output):
+    output.mkdir(parents=True, exist_ok=True)
+    device = select_ipad(json.loads(simctl("list", "devices", "available", "-j"))["devices"])
+    bundle = "com.solclair.pad"
+    simctl("bootstatus", device, "-b")
+    try:
+        simctl("install", device, app)
+        for mode, args in [("low-vision", []), ("sighted", ["-SolclairSighted"])]:
+            launch = simctl("launch", "--terminate-running-process", device, bundle,
+                            "-SolclairLandscape", *args)
+            print(launch, mode, flush=True)
+            pid = launch.split()[-1]
+            # Allow the video decoder to fill its cache and the first depth tracks to settle.
+            time.sleep(9)
+            simctl("io", device, "screenshot", "--type=png", output / f"ipad-{mode}.png")
+            processes = simctl("spawn", device, "launchctl", "list").splitlines()
+            if not any(bundle in line and line.split()[0] == pid for line in processes):
+                raise RuntimeError(f"Solclair exited during the {mode} preview")
+    finally:
+        simctl("shutdown", device)
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]))

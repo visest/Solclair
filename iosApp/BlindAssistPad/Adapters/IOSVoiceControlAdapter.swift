@@ -3,15 +3,8 @@ import Foundation
 import Speech
 import BlindAssistShared
 
-/// Hands-free iPadOS voice control adapter using `SFSpeechRecognizer` (`zh-CN`) + `AVAudioEngine`.
-///
-/// Synchronized 1:1 with PICO Android (`AndroidSpeechVoiceControlAdapter`):
-/// 1. **Always-On Wake Word (`"见晴"` / `"你好见晴"` / `"小晴"` / `"Solclair"`)**: Automatically arms upon app entry,
-///    streaming microphone audio with a 1.15 s pause finalizer and seamless 50 s session rotation.
-/// 2. **Instant Push-To-Talk**: Triggered via the Liquid Glass `🎙 语音` droplet or a two-finger blind
-///    double-tap anywhere on screen — listens immediately without requiring a wake word.
+/// A single on-demand command. System shortcuts own wake-word activation.
 final class IOSVoiceControlAdapter: NSObject, IosVoiceControlListener {
-
     var onStateChanged: ((VoiceListeningState) -> Void)?
     var onUtterance: ((String, VoiceTriggerSource) -> Void)?
 
@@ -19,184 +12,153 @@ final class IOSVoiceControlAdapter: NSObject, IosVoiceControlListener {
     private let audioEngine = AVAudioEngine()
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
-    private var pauseFinalizeTimer: Timer?
-    private var rotationTimer: Timer?
-
-    private var alwaysOnArmed: Bool = false
-    private var activeSource: VoiceTriggerSource = .wakeWord
-    private var latestPartialText: String = ""
-    private var permissionsGranted: Bool = false
-
-    private static let selfEchoPhrases: Set<String> = [
-        "在请说", "在，请说", "请说指令", "语音待命"
-    ]
+    private var pauseTimer: Timer?
+    private var timeout: Timer?
+    private var generation: UInt64 = 0
+    private var installedTap = false
+    private var latestPartialText = ""
+    private var activeSource: VoiceTriggerSource = .screenPtt
+    private static let selfEchoPhrases: Set<String> = ["在请说", "请说指令", "语音待命"]
 
     func onStartAlwaysOnWake() {
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.alwaysOnArmed = true
-            self.activeSource = .wakeWord
-            self.onStateChanged?(.wakeArmed)
-            self.ensurePermissionsAndStart(source: .wakeWord)
+            self?.teardown()
+            self?.onStateChanged?(.wakeArmed)
+        }
+    }
+
+    func onStopListening() {
+        DispatchQueue.main.async { [weak self] in
+            self?.teardown()
+            self?.onStateChanged?(.unavailable)
         }
     }
 
     func onTriggerPushToTalk(source: VoiceTriggerSource) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            self.teardown()
             self.activeSource = source
             self.onStateChanged?(.pttActive)
-            self.ensurePermissionsAndStart(source: source)
+            self.requestPermissions(session: self.generation)
         }
     }
 
-    func onStopListening() {
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.alwaysOnArmed = false
-            self.teardownRecognitionSession()
-            self.onStateChanged?(.unavailable)
-        }
-    }
-
-    private func ensurePermissionsAndStart(source: VoiceTriggerSource) {
-        if permissionsGranted {
-            restartRecognitionStream(source: source)
-            return
-        }
-        SFSpeechRecognizer.requestAuthorization { [weak self] authStatus in
-            guard authStatus == .authorized else {
-                DispatchQueue.main.async {
-                    // Keep parser armed for UI/simulated test utterances even if mic permission is declined
-                    self?.onStateChanged?(source == .wakeWord ? .wakeArmed : .pttActive)
+    private func requestPermissions(session: UInt64) {
+        SFSpeechRecognizer.requestAuthorization { [weak self] status in
+            DispatchQueue.main.async {
+                guard let self, self.generation == session else { return }
+                guard status == .authorized else {
+                    self.unavailable()
+                    return
                 }
-                return
-            }
-            AVAudioApplication.requestRecordPermission { [weak self] micGranted in
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    self.permissionsGranted = micGranted
-                    if micGranted {
-                        self.restartRecognitionStream(source: source)
-                    } else {
-                        self.onStateChanged?(source == .wakeWord ? .wakeArmed : .pttActive)
+                AVAudioApplication.requestRecordPermission { [weak self] granted in
+                    DispatchQueue.main.async {
+                        guard let self, self.generation == session else { return }
+                        if granted {
+                            self.startRecognition(session: session)
+                        } else {
+                            self.unavailable()
+                        }
                     }
                 }
             }
         }
     }
 
-    private func restartRecognitionStream(source: VoiceTriggerSource) {
-        teardownRecognitionSession()
+    private func startRecognition(session: UInt64) {
         guard let recognizer = speechRecognizer, recognizer.isAvailable else {
-            onStateChanged?(source == .wakeWord ? .wakeArmed : .pttActive)
+            unavailable()
             return
         }
-
         do {
-            let audioSession = AVAudioSession.sharedInstance()
-            try audioSession.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetooth, .duckOthers])
-            try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
-
+            let audio = AVAudioSession.sharedInstance()
+            try audio.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetooth, .duckOthers])
+            try audio.setActive(true)
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
-            if recognizer.supportsOnDeviceRecognition {
-                request.requiresOnDeviceRecognition = false
-            }
-            self.recognitionRequest = request
-            self.latestPartialText = ""
-            self.activeSource = source
-            self.onStateChanged?(source == .wakeWord ? .wakeArmed : .pttActive)
+            recognitionRequest = request
 
-            let inputNode = audioEngine.inputNode
-            let recordingFormat = inputNode.outputFormat(forBus: 0)
-            inputNode.removeTap(onBus: 0)
-            inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak self] buffer, _ in
-                self?.recognitionRequest?.append(buffer)
+            let input = audioEngine.inputNode
+            let format = input.outputFormat(forBus: 0)
+            guard format.sampleRate > 0 && format.channelCount > 0 else {
+                unavailable()
+                return
             }
-
+            input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak request] buffer, _ in
+                request?.append(buffer)
+            }
+            installedTap = true
             audioEngine.prepare()
             try audioEngine.start()
 
             recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
                 DispatchQueue.main.async {
-                    guard let self else { return }
+                    guard let self, self.generation == session else { return }
                     if let result {
-                        let transcript = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !transcript.isEmpty {
-                            self.latestPartialText = transcript
-                            self.armPauseFinalizer()
+                        let words = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !words.isEmpty {
+                            self.latestPartialText = words
+                            self.pauseTimer?.invalidate()
+                            self.pauseTimer = self.finalizer(after: 1.05, session: session)
                         }
                         if result.isFinal {
-                            self.commitCurrentTranscriptAndRecycle()
+                            self.finish(session: session)
                             return
                         }
                     }
-                    if error != nil {
-                        self.commitCurrentTranscriptAndRecycle()
-                    }
+                    if error != nil { self.unavailable() }
                 }
             }
-
-            // Rotate before Apple's 60-second streaming buffer ceiling
-            rotationTimer = Timer.scheduledTimer(withTimeInterval: 50.0, repeats: false) { [weak self] _ in
-                DispatchQueue.main.async {
-                    self?.commitCurrentTranscriptAndRecycle()
-                }
-            }
+            timeout = finalizer(after: 8.5, session: session)
         } catch {
-            teardownRecognitionSession()
-            onStateChanged?(alwaysOnArmed ? .wakeArmed : .unavailable)
+            unavailable()
         }
     }
 
-    private func armPauseFinalizer() {
-        pauseFinalizeTimer?.invalidate()
-        let waitSec: TimeInterval = (activeSource == .wakeWord) ? 1.15 : 1.05
-        pauseFinalizeTimer = Timer.scheduledTimer(withTimeInterval: waitSec, repeats: false) { [weak self] _ in
-            DispatchQueue.main.async {
-                self?.commitCurrentTranscriptAndRecycle()
-            }
+    private func finalizer(after seconds: TimeInterval, session: UInt64) -> Timer {
+        Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
+            self?.finish(session: session)
         }
     }
 
-    private func commitCurrentTranscriptAndRecycle() {
-        let text = latestPartialText.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func finish(session: UInt64) {
+        guard generation == session else { return }
+        let text = latestPartialText
         let source = activeSource
-        latestPartialText = ""
-        activeSource = .wakeWord
-        teardownRecognitionSession()
-
+        teardown()
         let compact = text.replacingOccurrences(of: "，", with: "")
             .replacingOccurrences(of: "。", with: "")
             .replacingOccurrences(of: " ", with: "")
-        if !text.isEmpty && !Self.selfEchoPhrases.contains(compact) {
-            onUtterance?(text, source)
-        }
-
-        if alwaysOnArmed {
-            onStateChanged?(.wakeArmed)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) { [weak self] in
-                guard let self, self.alwaysOnArmed, self.recognitionTask == nil else { return }
-                self.restartRecognitionStream(source: .wakeWord)
-            }
-        } else {
-            onStateChanged?(.unavailable)
-        }
+        onStateChanged?(.wakeArmed)
+        onUtterance?(Self.selfEchoPhrases.contains(compact) ? "" : text, source)
     }
 
-    private func teardownRecognitionSession() {
-        pauseFinalizeTimer?.invalidate()
-        pauseFinalizeTimer = nil
-        rotationTimer?.invalidate()
-        rotationTimer = nil
-        if audioEngine.isRunning {
-            audioEngine.stop()
+    private func unavailable() {
+        teardown()
+        onStateChanged?(.unavailable)
+    }
+
+    private func teardown() {
+        // Invalidate callbacks queued by authorisation, the last utterance or an old timer.
+        generation &+= 1
+        pauseTimer?.invalidate()
+        pauseTimer = nil
+        timeout?.invalidate()
+        timeout = nil
+        if audioEngine.isRunning { audioEngine.stop() }
+        if installedTap {
             audioEngine.inputNode.removeTap(onBus: 0)
+            installedTap = false
         }
         recognitionRequest?.endAudio()
         recognitionRequest = nil
         recognitionTask?.cancel()
         recognitionTask = nil
+        latestPartialText = ""
+        let audio = AVAudioSession.sharedInstance()
+        if audio.category == .playAndRecord {
+            try? audio.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers, .mixWithOthers])
+        }
     }
 }

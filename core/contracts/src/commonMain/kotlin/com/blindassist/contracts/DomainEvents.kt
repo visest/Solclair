@@ -16,7 +16,12 @@ data class SensorFrame(
     val secondaryTriggerActive: Boolean = false,
     val voicePttButtonActive: Boolean = false,
     val capturedImage: CapturedImageFrame? = null,
+    val registration: FrameRegistration? = null,
+    val assistantHands: AssistantHands? = null,
 )
+
+/** An untracked hand is unknown, never a release. Independent of the active pointing ray. */
+data class AssistantHands(val left: Float? = null, val right: Float? = null)
 
 data class TrackedObject(
     val trackId: String,
@@ -56,6 +61,8 @@ data class PointingTarget(
     val requestTextOcr: Boolean,
     val confidence: Float,
     val source: PointingSource = PointingSource.BARE_HAND,
+    val imagePoint: NormalizedPoint? = null,
+    val hasImageProjection: Boolean = true,
 )
 
 data class InferenceRequest(
@@ -223,6 +230,7 @@ sealed interface FeedbackEvent {
         val text: String,
         val requestId: Long? = null,
         val cooldownKey: String? = null,
+        val speechRatePercent: Int = SpeechRate.NORMAL,
     ) : FeedbackEvent
 }
 

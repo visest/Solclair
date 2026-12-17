@@ -15,7 +15,12 @@ sealed interface VoiceCommandIntent {
     data class SwitchLowVisionSubType(val subType: LowVisionSubType) : VoiceCommandIntent
     data class SetBiopticFilter(val mode: BiopticFilterMode) : VoiceCommandIntent
     data class SetBiopticZoom(val zoomFactor: Int) : VoiceCommandIntent
-    data class SearchSemanticTarget(val category: TargetSearchCategory?) : VoiceCommandIntent
+    data class SearchSemanticTarget(
+        val category: TargetSearchCategory?,
+        val side: SceneSide = SceneSide.ANY,
+    ) : VoiceCommandIntent
+    data class Inspect(val query: SceneQuestion) : VoiceCommandIntent
+    data object StopInspection : VoiceCommandIntent
     data class SetImpairmentSim(val simMode: VisionImpairmentSimMode) : VoiceCommandIntent
     data object AnnounceRoadBrief : VoiceCommandIntent
     data object AnnounceRange : VoiceCommandIntent
@@ -26,6 +31,7 @@ sealed interface VoiceCommandIntent {
     data class ToggleMagnifier(val enabled: Boolean?) : VoiceCommandIntent
     data class StartNavigation(val destinationName: String) : VoiceCommandIntent
     data object StopNavigation : VoiceCommandIntent
+    data class ChangeSpeechRate(val percent: Int? = null, val steps: Int = 0) : VoiceCommandIntent
     data class SetVoiceMuted(val muted: Boolean) : VoiceCommandIntent
     data class SetAcousticProfile(val profile: AcousticProfile) : VoiceCommandIntent
     data class SetInspectorOpen(val open: Boolean) : VoiceCommandIntent
@@ -84,9 +90,7 @@ object VoiceCommandParser {
             }
         }
 
-        val directAllowed = source == VoiceTriggerSource.CONTROLLER_PTT ||
-            source == VoiceTriggerSource.SCREEN_PTT ||
-            commandWindowActive
+        val directAllowed = source != VoiceTriggerSource.WAKE_WORD || commandWindowActive
 
         if (!wakeDetected && !directAllowed) {
             return VoiceParseOutcome.Ignored
@@ -121,9 +125,16 @@ object VoiceCommandParser {
     }
 
     private fun matchIntent(cmd: String): Pair<VoiceCommandIntent, String>? {
+        SpeechRateCommands.parse(cmd)?.let { return it to "播报语速" }
+        if (cmd.startsWith("语速") || cmd.startsWith("把语速")) return null
+
         // 1. Navigation stop (check before start)
         if (containsAny(cmd, "停止导航", "结束导航", "取消导航", "退出导航", "关闭导航", "stopnav")) {
             return VoiceCommandIntent.StopNavigation to "导航已停止"
+        }
+
+        if (cmd in setOf("停", "停下", "停止", "取消", "算了", "别读了", "别念了", "别念", "别读", "不用读了", "收起来", "停止朗读", "停止读字", "停止识别", "停止播报", "收起", "停一下")) {
+            return VoiceCommandIntent.StopInspection to "已停止"
         }
 
         // 2. Navigation to named destination ("导航去中关村地铁站")
@@ -136,12 +147,12 @@ object VoiceCommandParser {
                     .removeSuffix("啊")
                     .removeSuffix("的路线")
                     .trim()
-                val finalDest = dest.ifEmpty { "中关村地铁站A口" }
-                return VoiceCommandIntent.StartNavigation(finalDest) to "导航去$finalDest"
+                if (dest.isEmpty()) return null
+                return VoiceCommandIntent.StartNavigation(dest) to "导航去$dest"
             }
         }
         if (containsAny(cmd, "开始导航", "启动导航", "打开导航", "路线播报")) {
-            return VoiceCommandIntent.StartNavigation("中关村地铁站A口") to "步行导航开启"
+            return null // Starting a real route requires an explicit destination.
         }
 
         // 3. Developer Clinical Vision-Impairment Simulation Layer (check before subtype keywords)
@@ -192,30 +203,34 @@ object VoiceCommandParser {
             return VoiceCommandIntent.SwitchLowVisionSubType(LowVisionSubType.CONTRAST_GLARE) to "去眩光强轮廓模式"
         }
 
-        // 6. On-Device Semantic Target Search De-noising ("找出口 / 找楼梯 / 找红绿灯 / 找斑马线 / 找行人")
-        if (containsAny(cmd, "取消寻找", "停止寻找", "退出寻找", "显示全部")) {
-            return VoiceCommandIntent.SearchSemanticTarget(null) to "已恢复全场景显示"
+        if (containsAny(cmd, "取消找", "停止找", "退出找", "不找了", "停止搜索", "取消搜索", "显示全部")) {
+            return VoiceCommandIntent.SearchSemanticTarget(null) to "已停止查找"
         }
-        if (containsAny(cmd, "找出口", "找安全出口", "找门", "门在哪")) {
-            return VoiceCommandIntent.SearchSemanticTarget(TargetSearchCategory.EXIT_OR_DOOR) to "正在寻找出口与门"
+        val ordinal = ordinal(cmd)
+        if (cmd.contains("第") && ordinal == null) return null
+        val fromRight = ordinal != null && containsAny(cmd, "从右", "右起", "右数")
+        val side = when {
+            fromRight || ordinal != null && containsAny(cmd, "从左", "左起", "左数") -> SceneSide.ANY
+            containsAny(cmd, "左边", "左侧", "左面", "左前", "左手边", "最左", "从左") -> SceneSide.LEFT
+            containsAny(cmd, "右边", "右侧", "右面", "右前", "右手边", "最右", "从右") -> SceneSide.RIGHT
+            containsAny(cmd, "中间", "正前", "中央") -> SceneSide.CENTER
+            else -> SceneSide.ANY
         }
-        if (containsAny(cmd, "找楼梯", "找台阶", "楼梯在哪", "台阶在哪")) {
-            return VoiceCommandIntent.SearchSemanticTarget(TargetSearchCategory.STAIRS_OR_STEP) to "正在寻找楼梯与台阶"
-        }
-        if (containsAny(cmd, "找红绿灯", "看红绿灯", "信号灯在哪")) {
-            return VoiceCommandIntent.SearchSemanticTarget(TargetSearchCategory.TRAFFIC_SIGNAL) to "正在寻找红绿灯"
-        }
-        if (containsAny(cmd, "找斑马线", "人行横道在哪")) {
-            return VoiceCommandIntent.SearchSemanticTarget(TargetSearchCategory.CROSSWALK) to "正在寻找斑马线"
-        }
-        if (containsAny(cmd, "找人", "找行人")) {
-            return VoiceCommandIntent.SearchSemanticTarget(TargetSearchCategory.PEDESTRIAN) to "正在寻找行人"
-        }
-        if (containsAny(cmd, "找路障", "找施工")) {
-            return VoiceCommandIntent.SearchSemanticTarget(TargetSearchCategory.CAUTION_OBSTACLE) to "正在寻找路障"
-        }
-        if (containsAny(cmd, "找椅子", "找座位", "找桌子")) {
-            return VoiceCommandIntent.SearchSemanticTarget(TargetSearchCategory.SEAT_OR_TABLE) to "正在寻找桌椅"
+        if (containsAny(cmd, "找", "搜索", "在哪", "在哪里", "看红绿灯") && ordinal == null) {
+            val category = when {
+                containsAny(cmd, "门牌", "号码", "数字", "牌子") -> null
+                containsAny(cmd, "出口", "门") -> TargetSearchCategory.EXIT_OR_DOOR
+                containsAny(cmd, "楼梯", "台阶", "路沿") -> TargetSearchCategory.STAIRS_OR_STEP
+                containsAny(cmd, "红绿灯", "信号灯") -> TargetSearchCategory.TRAFFIC_SIGNAL
+                containsAny(cmd, "斑马线", "人行横道") -> TargetSearchCategory.CROSSWALK
+                containsAny(cmd, "人", "行人") -> TargetSearchCategory.PEDESTRIAN
+                containsAny(cmd, "路障", "施工") -> TargetSearchCategory.CAUTION_OBSTACLE
+                containsAny(cmd, "椅子", "座位", "桌子") -> TargetSearchCategory.SEAT_OR_TABLE
+                else -> null
+            }
+            if (category != null) {
+                return VoiceCommandIntent.SearchSemanticTarget(category, side) to "正在找${category.labelZh}"
+            }
         }
 
         // 7. 4-Tier Visual / Guidance Mode Switching
@@ -248,12 +263,35 @@ object VoiceCommandParser {
         if (containsAny(cmd, "关闭放大", "退出放大", "收起放大镜")) {
             return VoiceCommandIntent.ToggleMagnifier(false) to "放大镜已关"
         }
-        if (containsAny(cmd, "开启放大", "打开放大", "放大镜", "电子放大", "放大看", "双焦点")) {
+        val enlargeText = containsAny(cmd, "放大", "看清") && containsAny(
+            cmd, "字", "牌", "号", "编号", "价格", "数字", "价签",
+        )
+        if (!enlargeText && containsAny(cmd, "开启放大", "打开放大", "放大镜", "电子放大", "放大看", "双焦点")) {
             return VoiceCommandIntent.ToggleMagnifier(true) to "双焦点放大镜已开"
         }
 
+        val pointed = containsAny(cmd, "我指", "指着", "所指", "手指", "指向", "指的")
+        val kind = when {
+            containsAny(cmd, "什么灯", "啥灯", "信号灯", "红绿灯", "灯什么颜色", "灯是什么颜色", "是红灯", "是绿灯") ->
+                SceneQuestion.Kind.SIGNAL
+            containsAny(cmd, "数字", "号码", "门牌号", "几号", "多少钱", "价格", "价签", "几点", "几路", "车牌", "编号") ->
+                SceneQuestion.Kind.NUMBER
+            enlargeText || containsAny(cmd, "的字", "读", "门牌", "认字", "看字", "牌子", "牌上", "文字", "写的", "写着", "写了", "念", "招牌", "ocr") ->
+                SceneQuestion.Kind.TEXT
+            containsAny(cmd, "多远", "距离", "测距") && (pointed || side != SceneSide.ANY) ->
+                SceneQuestion.Kind.DISTANCE
+            containsAny(cmd, "什么", "是啥", "识别", "识物", "看看", "认一下") ->
+                SceneQuestion.Kind.OBJECT
+            else -> null
+        }
+        if (kind != null && (pointed || side != SceneSide.ANY || ordinal != null ||
+                kind == SceneQuestion.Kind.SIGNAL || kind == SceneQuestion.Kind.NUMBER)
+        ) {
+            return VoiceCommandIntent.Inspect(SceneQuestion(kind, side, pointed, ordinal, fromRight)) to "正在辨认"
+        }
+
         // 9. OCR Text Reading & Object Identification
-        if (containsAny(cmd, "读字", "看字", "认字", "识别文字", "朗读文字", "朗读", "念一下", "写的什么", "读一下", "ocr")) {
+        if (kind == SceneQuestion.Kind.TEXT || containsAny(cmd, "读字", "看字", "认字", "识别文字", "朗读文字", "朗读", "念一下", "写的什么", "读一下", "ocr")) {
             return VoiceCommandIntent.ReadTextOcr to "正在识读文字"
         }
         if (containsAny(cmd, "识物", "这是什么", "前面是什么东西", "识别物体", "识别物品", "看看这是啥")) {
@@ -275,6 +313,8 @@ object VoiceCommandParser {
         }
 
         // 11. Immediate Road / Obstacle / Elevation Summary
+        if (cmd == "暂停播报" || cmd == "恢复播报") return VoiceCommandIntent.SetVoiceMuted(cmd == "暂停播报") to
+            if (cmd == "暂停播报") "已静音" else "声音已开启"
         if (containsAny(cmd, "播报路况", "路况", "前面有什么", "前方情况", "周围有什么", "安全吗", "能走吗", "高差", "台阶", "播报")) {
             return VoiceCommandIntent.AnnounceRoadBrief to "播报路况"
         }
@@ -308,6 +348,14 @@ object VoiceCommandParser {
         }
 
         return null
+    }
+
+    private fun ordinal(text: String): Int? {
+        val suffix = text.substringAfter("第", "")
+        if (suffix.getOrNull(1)?.let { it.isDigit() || it == '十' } == true) return null
+        val number = suffix.firstOrNull() ?: return null
+        return number.digitToIntOrNull()?.takeIf { it > 0 }
+            ?: ("一二三四五六七八九".indexOf(number) + 1).takeIf { it > 0 }
     }
 
     private fun containsAny(text: String, vararg keywords: String): Boolean =

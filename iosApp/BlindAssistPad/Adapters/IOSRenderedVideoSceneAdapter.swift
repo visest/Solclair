@@ -167,7 +167,10 @@ final class IOSRenderedVideoSceneAdapter {
                 controllerMode: .singleRight,
                 primaryTriggerActive: pointReady && scene != .indoorPublicSigns,
                 secondaryTriggerActive: pointReady && scene == .indoorPublicSigns,
-                capturedImage: captured
+                voicePttButtonActive: false,
+                capturedImage: captured,
+                registration: nil,
+                assistantHands: nil
             )
             self.onSensorFrame?(frame)
         }
@@ -284,7 +287,8 @@ final class IOSRenderedVideoSceneAdapter {
                     hasReadableText: false,
                     isDynamic: false,
                     isPlanarSurfaceTarget: true,
-                    imageRoi: Roi(left: 0.54, top: 0.02, right: 0.94, bottom: 0.56)
+                    imageRoi: Roi(left: 0.54, top: 0.02, right: 0.94, bottom: 0.56),
+                    contourPolygon: []
                 )
             ]
         case .workzoneNoEntry:
@@ -298,7 +302,8 @@ final class IOSRenderedVideoSceneAdapter {
                     hasReadableText: false,
                     isDynamic: false,
                     isPlanarSurfaceTarget: false,
-                    imageRoi: Roi(left: 0.08, top: 0.42, right: 0.48, bottom: 0.96)
+                    imageRoi: Roi(left: 0.08, top: 0.42, right: 0.48, bottom: 0.96),
+                    contourPolygon: []
                 ),
                 MeshBoxSummary(
                     id: "vid_no_entry_sign",
@@ -309,7 +314,8 @@ final class IOSRenderedVideoSceneAdapter {
                     hasReadableText: false,
                     isDynamic: false,
                     isPlanarSurfaceTarget: true,
-                    imageRoi: Roi(left: 0.52, top: 0.22, right: 0.88, bottom: 0.68)
+                    imageRoi: Roi(left: 0.52, top: 0.22, right: 0.88, bottom: 0.68),
+                    contourPolygon: []
                 )
             ]
         case .indoorPublicSigns:
@@ -323,7 +329,8 @@ final class IOSRenderedVideoSceneAdapter {
                     hasReadableText: false,
                     isDynamic: false,
                     isPlanarSurfaceTarget: true,
-                    imageRoi: Roi(left: 0.16, top: 0.34, right: 0.42, bottom: 0.66)
+                    imageRoi: Roi(left: 0.16, top: 0.34, right: 0.42, bottom: 0.66),
+                    contourPolygon: []
                 ),
                 MeshBoxSummary(
                     id: "vid_exit_lightbox",
@@ -334,7 +341,8 @@ final class IOSRenderedVideoSceneAdapter {
                     hasReadableText: true,
                     isDynamic: false,
                     isPlanarSurfaceTarget: true,
-                    imageRoi: Roi(left: 0.36, top: 0.18, right: 0.64, bottom: 0.36)
+                    imageRoi: Roi(left: 0.36, top: 0.18, right: 0.64, bottom: 0.36),
+                    contourPolygon: []
                 )
             ]
         case .real2DObjects:
@@ -349,7 +357,8 @@ final class IOSRenderedVideoSceneAdapter {
                     hasReadableText: false,
                     isDynamic: false,
                     isPlanarSurfaceTarget: true,
-                    imageRoi: Roi(left: 0.14, top: 0.14, right: 0.86, bottom: 0.88)
+                    imageRoi: Roi(left: 0.14, top: 0.14, right: 0.86, bottom: 0.88),
+                    contourPolygon: []
                 )
             ]
         case .dynamicDistractors:
@@ -364,7 +373,8 @@ final class IOSRenderedVideoSceneAdapter {
                     hasReadableText: false,
                     isDynamic: false,
                     isPlanarSurfaceTarget: false,
-                    imageRoi: Roi(left: 0.03, top: 0.56, right: 0.30, bottom: 0.98)
+                    imageRoi: Roi(left: 0.03, top: 0.56, right: 0.30, bottom: 0.98),
+                    contourPolygon: []
                 ),
                 MeshBoxSummary(
                     id: "vid5_signal_pole",
@@ -375,7 +385,8 @@ final class IOSRenderedVideoSceneAdapter {
                     hasReadableText: false,
                     isDynamic: false,
                     isPlanarSurfaceTarget: true,
-                    imageRoi: Roi(left: 0.68, top: 0.04, right: 0.95, bottom: 0.48)
+                    imageRoi: Roi(left: 0.68, top: 0.04, right: 0.95, bottom: 0.48),
+                    contourPolygon: []
                 )
             ]
             if t >= 3.2 && t <= 8.4 {
@@ -391,7 +402,8 @@ final class IOSRenderedVideoSceneAdapter {
                         hasReadableText: false,
                         isDynamic: true,
                         isPlanarSurfaceTarget: false,
-                        imageRoi: nil
+                        imageRoi: nil,
+                        contourPolygon: []
                     )
                 )
             }
@@ -452,7 +464,8 @@ final class IOSRenderedVideoSceneAdapter {
                     hasReadableText: false,
                     isDynamic: true,
                     isPlanarSurfaceTarget: false,
-                    imageRoi: nil
+                    imageRoi: nil,
+                    contourPolygon: []
                 )
             }
 
@@ -472,7 +485,8 @@ final class IOSRenderedVideoSceneAdapter {
                     hasReadableText: true,
                     isDynamic: false,
                     isPlanarSurfaceTarget: true,
-                    imageRoi: Roi(left: 0.35, top: 0.14, right: 0.65, bottom: 0.30)
+                    imageRoi: Roi(left: 0.35, top: 0.14, right: 0.65, bottom: 0.30),
+                    contourPolygon: []
                 )
             ]
         case .blenderPhotorealStreet, .blenderPhotorealCrowd:

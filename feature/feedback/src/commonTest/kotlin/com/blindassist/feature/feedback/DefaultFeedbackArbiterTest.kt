@@ -39,6 +39,22 @@ class DefaultFeedbackArbiterTest {
         }
     }
 
+    @Test fun slowReadingExtendsDuckingWithoutDelayingCriticalSpeech() {
+        for (rate in listOf(50, 200)) {
+            val out = RecordingOutput()
+            val arbiter = DefaultFeedbackArbiter(out)
+            arbiter.setSpeechRatePercent(rate)
+            val reading = FeedbackEvent.VoiceAnnouncement("text", FeedbackPriority.HIGH, Stamp(1, 0), "B207")
+            assertTrue(arbiter.submitVoice(reading))
+            assertEquals(rate, out.speeches.first().first.speechRatePercent)
+            assertEquals(rate == 200, arbiter.submitVoice(reading.copy(id = "quiet", priority = FeedbackPriority.LOW,
+                stamp = Stamp(2, 1_400_000_000L), text = "前方有门")))
+            assertTrue(arbiter.submitVoice(reading.copy(id = "urgent", priority = FeedbackPriority.CRITICAL,
+                stamp = Stamp(3, 1_500_000_000L), text = "台阶")))
+            assertTrue(out.speeches.last().second)
+        }
+    }
+
     private val planner = HapticPulsePlanner()
     private val hazard = Hazard(
         "chair", Stamp(1, 0), Vec3.FORWARD, Vec3.ZERO, 1.5f, 0f, null, SemanticClass.CHAIR, null, 1f, RiskLevel.WARN,

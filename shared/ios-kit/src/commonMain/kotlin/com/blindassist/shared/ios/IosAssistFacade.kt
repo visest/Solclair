@@ -299,6 +299,11 @@ class IosAssistFacade internal constructor(
         voiceControlListener = listener
     }
 
+    /** Only a live command window may consume a microphone result. App shortcuts use submitVoiceTranscript. */
+    fun pushMicrophoneResult(transcript: String, source: VoiceTriggerSource) = dispatch {
+        if (source != VoiceTriggerSource.WAKE_WORD) voiceUtteranceFlow.tryEmit(VoiceUtteranceEvent(transcript, source))
+    }
+
     fun pushVoiceListeningState(state: VoiceListeningState) = dispatch {
         voiceListeningFlow.value = state
     }
@@ -411,6 +416,10 @@ class IosAssistFacade internal constructor(
     }
 
     fun setSimulatedImageQuality(quality: SimulatedImageQuality) = dispatch { simulated.setImageQuality(quality) }
+
+    fun restoreSpeechRate(percent: Int) = dispatch { assist.setSpeechRatePercent(percent, announce = false) }
+
+    fun adjustSpeechRate(direction: Int) = dispatch { assist.adjustSpeechRate(direction) }
 
     fun setVoiceMuted(muted: Boolean) = dispatch { assist.setVoiceMuted(muted) }
 

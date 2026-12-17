@@ -98,6 +98,7 @@ interface FeedbackOutputPort {
 }
 
 interface FeedbackArbiter {
+    fun setSpeechRatePercent(percent: Int) = Unit
     fun submit(event: FeedbackEvent)
 
     /** Returns true only when the voice announcement was accepted and spoken. */
@@ -154,6 +155,10 @@ interface VoiceControlPort {
     val utterances: Flow<VoiceUtteranceEvent>
     val listeningState: StateFlow<VoiceListeningState>
     fun startAlwaysOnWakeListening()
+    /** True only if the OS accepted an explicit handoff. It then owns the microphone. */
+    suspend fun requestSystemAssistant(): Boolean = false
+    /** False while the platform is requesting permission. Resume only on an explicit grant. */
+    fun prepareMicrophone(): Boolean = true
     fun triggerPushToTalk(source: VoiceTriggerSource = VoiceTriggerSource.CONTROLLER_PTT)
     fun stopListening()
 

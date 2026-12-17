@@ -21,6 +21,16 @@ object VisualFrameProcessor {
         return first until first + span
     }
 
+    /** Includes integer rounding and the minimum sample size used by cropRoi. */
+    fun sampledRoi(frame: CapturedImageFrame, roi: Roi): Roi {
+        val xs = bounds(roi.left, roi.right, frame.width)
+        val ys = bounds(roi.top, roi.bottom, frame.height)
+        return Roi(
+            xs.first.toFloat() / frame.width, ys.first.toFloat() / frame.height,
+            (xs.last + 1f) / frame.width, (ys.last + 1f) / frame.height,
+        )
+    }
+
     fun cropRoi(frame: CapturedImageFrame, roi: Roi): CapturedImageFrame {
         val xs = bounds(roi.left, roi.right, frame.width)
         val ys = bounds(roi.top, roi.bottom, frame.height)
@@ -305,6 +315,10 @@ object VisualFrameProcessor {
         }
         return CapturedImageFrame(frame.stamp, w, h, out)
     }
+
+    /** Keep the aspect ratio, punctuation and stroke topology of the camera sample. */
+    fun readableCrop(frame: CapturedImageFrame, roi: Roi): CapturedImageFrame =
+        stretchLocalContrast(cropRoi(frame, roi))
 
     private fun stretchLocalContrast(frame: CapturedImageFrame): CapturedImageFrame {
         val src = frame.rgbaBytes

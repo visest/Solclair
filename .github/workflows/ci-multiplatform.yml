@@ -7,6 +7,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   pico-android-and-kmp-jvm:
     name: Solclair PICO Spatial APK & KMP Tests
@@ -36,8 +39,8 @@ jobs:
 
   ipados-kmp-and-xcode:
     name: Solclair iPadOS App & Unsigned IPA
-    # Route to Intel macOS 15 pool to avoid GitHub-hosted Apple Silicon (arm64) runner queue drops
-    runs-on: macos-15-intel
+    # The shared simulator framework targets iosSimulatorArm64.
+    runs-on: macos-26
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -70,16 +73,26 @@ jobs:
           cd iosApp
           xcodegen generate
 
-      - name: Build Solclair iPadOS Simulator App (Compile Verification)
+      - name: Build Solclair for the iPad simulator
         run: |
+          xcodebuild -version
           xcodebuild -project iosApp/Solclair.xcodeproj \
                      -scheme Solclair \
                      -sdk iphonesimulator \
                      -destination 'generic/platform=iOS Simulator' \
+                     -configuration Debug \
+                     -derivedDataPath iosApp/SimulatorBuild \
                      ARCHS=arm64 \
                      ONLY_ACTIVE_ARCH=NO \
-                     CODE_SIGNING_ALLOWED=NO \
                      build
+          ditto -c -k --keepParent iosApp/SimulatorBuild/Build/Products/Debug-iphonesimulator/Solclair.app "$RUNNER_TEMP/Solclair-simulator.zip"
+
+      - name: Upload the Apple Silicon simulator app
+        uses: actions/upload-artifact@v7
+        with:
+          name: Solclair-ipados-simulator
+          path: ${{ runner.temp }}/Solclair-simulator.zip
+          if-no-files-found: error
 
       - name: Build Solclair iPadOS Device Bundle (ARM64 Physical iPad)
         run: |
@@ -115,3 +128,18 @@ jobs:
             iosApp/Solclair.xcodeproj
             iosApp/DerivedData/Build/Products/Debug-iphoneos/Solclair.app
             shared/ios-kit/build/bin/iosArm64/debugFramework/BlindAssistShared.framework
+
+      - name: Launch Solclair and capture both iPad modes
+        timeout-minutes: 8
+        run: |
+          python3 .github/scripts/capture_ipad.py \
+            iosApp/SimulatorBuild/Build/Products/Debug-iphonesimulator/Solclair.app \
+            "$RUNNER_TEMP/ipad-preview"
+
+      - name: Upload iPad simulator screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: Solclair-ipados-preview
+          path: ${{ runner.temp }}/ipad-preview/*.png
+          if-no-files-found: warn

@@ -40,6 +40,20 @@ class DefaultEnhancementPlannerTest {
     )
 
     @Test
+    fun registeredLowVisionKeepsOneVolumeAndLeavesWallLetteringClear() {
+        val display = com.blindassist.contracts.ImageProjection(frame.headPose, .55f, .89f, .5f, .5f)
+        val hardware = frame.copy(registration = com.blindassist.contracts.FrameRegistration(null, viewport = display))
+        val mode = EnhancementConfig(viewerMode = DisplayViewerMode.LOW_VISION_CONTOUR, showLowRiskContours = false)
+        val human = hazard.copy(semantic = SemanticClass.HUMAN, risk = RiskLevel.LOW)
+        val wall = hazard.copy(id = "wall", semantic = SemanticClass.WALL, size = Vec3(3.5f, 2f, .1f))
+        val commands = planner.plan(hardware, listOf(human, wall), null, mode)
+        assertTrue(commands.none { it is DrawCommand.MeshSurfacePolicy })
+        assertTrue(!commands.filterIsInstance<DrawCommand.HighlightBox>().single().wireframe)
+        val warning = planner.plan(hardware, listOf(wall.copy(risk = RiskLevel.CRITICAL)), null, mode)
+        assertTrue(warning.any { it is DrawCommand.HighlightBox })
+    }
+
+    @Test
     fun isolationDimsBackgroundClampsAlphaAndFillsOnlyKnownHazards() {
         val config = EnhancementConfig(viewerMode = DisplayViewerMode.SEVERE_DARK_ISOLATION)
         val hazards = listOf(hazard, hazard.copy(id = "unknown", risk = RiskLevel.UNKNOWN))

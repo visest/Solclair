@@ -1,5 +1,7 @@
 # 见晴 Solclair — 跨平台 MR 低视力视觉增强与无障碍导盲系统 (PICO + iPadOS KMP)
 
+> PICO 新版默认进入弱视模式。停稳可自动放大门牌，指向或语音可直接识读。交互、权限、实测边界见[主动感知与原位读字](docs/PICO_ACTIVE_READING.md)。
+
 **[简体中文](#中文说明) | [独立的中文文档 (README.zh-CN.md)](README.zh-CN.md) | [English](#english-documentation) | [iPadOS 编译与安装指南](iosApp/README.md)**
 
 ---
@@ -13,15 +15,16 @@
 ### 核心能力概览
 1. **行进间三维避障、原始 Z-Depth 深度点云聚类与多模态引导**
    - 纯 KMP 针孔毫米级 Z-Depth 三维反投影与连通域障碍物/行人聚类（`DepthSpaceProjector`，打通 iPad Pro `ARFrame.sceneDepth` LiDAR 与 PICO 深度流，零预置空间网格依赖），结合跨帧相对速度 **`CPA` / `TTC` 人群碰撞过滤**（自动抑制同向渐远与侧道安全擦肩行人误警，仅对迎面碰撞行人提前预警）及定位丢失 Fail-Closed 保护。
-   - **4 档中频泛音 3D 雷达提示音 + 3–6 字极简电报体 TTS**：在安全中频段（`440 / 587 / 784 / 1046 Hz` 四度音阶）随距离靠近逐档升调并加快脉冲节拍（`< 0.8 m` 双短音，含 `0.12 m` 迟滞防抖、停步自动消音与 TTS 播报期 `-9 dB` 压低避让）；行进语音统一精简至 `3–6` 字（`< 0.8 s`，如 `"红灯停，5米"`、`"前1米，来人"`、`"人多，靠右"`），同时支持双/单手柄空间方位震动编码。
+   - **4 档中频泛音 3D 雷达提示音 + 3–6 字极简电报体 TTS**：在安全中频段（`440 / 587 / 784 / 1046 Hz` 四度音阶）随距离靠近逐档升调并加快脉冲节拍（`< 0.8 m` 双短音，含 `0.12 m` 迟滞防抖、停步自动消音与 TTS 播报期 `-9 dB` 压低避让）；行进语音统一精简至 `3–6` 字（时长随语速调整，如 `"红灯停，5米"`、`"前1米，来人"`、`"人多，靠右"`），同时支持双/单手柄空间方位震动编码。
 2. **默认弱视能见度优先模式、三维立体包围体与临床眼科精准增强**
    - **默认弱视泡沫模式 + 三维立体云雾泡沫体**：启动默认进入 `弱视泡沫`（系统 UI 采用 `>15:1` 高对比抗眩光设计），自动压暗 `74%` 背景干扰，将障碍与行人投影为具备顶面、正面与侧深面光影体积的**三维立体云雾泡沫六面体**；**重度压黑**提供 `88%` 暗场隔离球幕与 `3 Hz` 安全慢呼吸微光翼；**健全视界** `1:1` 呈现光学水滴液态玻璃胶囊界面与**三维立体八顶点透视角框 + 地面足迹投影**。
    - **六大临床低视力能力**：① **5 套科尔纳定律（Köllner's Rule）高对比冗余配色**（黑底纯黄 `#FFFF00`、黑底纯白、黑底荧光绿、白底纯黑、深蓝底黄，只编码 2 级风险并绑定双外框与 `3 Hz` 安全慢脉冲三重冗余）；② **3 类病因亚型适配**（对比敏感度下降/白内障去眩光强轮廓、黄斑变性 AMD 偏心视网膜偏移映射、青光眼/RP 管状视野 `0.42x` 广角中心微缩窗）；③ **双焦点（Bioptic）2x/4x/6x 自适应二值化反色悬浮放大窗**（步行速度 `> 0.55 m/s` 自动暂收防前庭眼动冲突眩晕）；④ **深度图二阶逆深度突变 3D 物理边缘提取**（零平面地砖/地毯噪点）；⑤ **端侧语义寻物降噪**（找楼梯/出口/红绿灯/斑马线/行人/路障）；⑥ **明眼开发者临床视障视觉仿真层**（黄斑暗斑、管状视野、白内障雾化吸蓝、全色盲畏光）。
    - **地面可通行安全区染色与三维斜纹高差坡道警示**：基于三维深度点云实时投影半透明翡翠绿可通行安全走廊，并在路沿、台阶及高度突变处绘制三维透视斜纹琥珀色高差警示带。
-3. **启动即用“见晴”全语音免手操控（PICO + iPadOS 双端同步）**
-   - 进入应用即自动开启 **`“见晴”` / `“你好见晴”` / `“小晴”` / `“Solclair”` 唤醒词监听**，同时支持按下 **PICO 手柄 `X / Y / A / B` 键**或 **iPad 屏幕任意位置双击**免唤醒直说（覆盖四态模式、临床配色、病因亚型、双焦点放大倍数、语义寻物、路况播报、激光测距与高德步行导航）。
+3. **按需语音与可调播报**
+   - PICO 实景下，短捏后松手即可向见晴提问，长捏约 0.9 秒会请求系统助手。也可以按手柄 `X / Y / A / B` 任意一键说话。iPad 沿用双击或麦克风按钮。系统处理唤醒词，见晴按次使用麦克风。
+   - 说“慢一点”“语速调到一点二倍”或“恢复正常语速”。PICO 上推或下推任一摇杆再按下，每次调 10 个百分点，回中按下恢复原速。设置保存在本机。详见[手势与语速](docs/PICO_ACTIVE_READING.md)和 [Vibe Lab 静态素材](docs/VIBELAB_CN.md)。
 4. **双模指向识物与离线/云端中文 OCR 朗读**
-   - 支持手柄射线、裸手食指 `400 ms` 驻留+捏合、iPad 屏幕点选；前置防幻觉画质门控（拦截反光/过暗/模糊）；内置 100% 离线中文 OCR（ML Kit / Apple Vision）与离线 2D 神经网络日常物体识别，可选接入 OpenAI 兼容多模态云端 VLM（无网自动回退本地，读字模式完整保留原文）。
+   - 支持手柄射线、裸手食指 `400 ms` 驻留识读、捏合唤起语音、iPad 屏幕点选；前置防幻觉画质门控（拦截反光/过暗/模糊）；内置 100% 离线中文 OCR（ML Kit / Apple Vision）与离线 2D 神经网络日常物体识别，可选接入 OpenAI 兼容多模态云端 VLM（无网自动回退本地，读字模式完整保留原文）。
 4. **实时 2D 红绿灯/公共标识米制测距识别 + Blender Cycles 真实街景验证 + 手机高德步行伴侣**
    - `< 1 ms` 实时检测红/黄/绿灯、横/纵向斑马线、安全出口、无障碍、禁行与施工警示并融合深度图测距（`MAE ≈ 0.10–0.12 m`），针对药房绿十字、餐饮招牌、机动车双红刹车灯、积水倒影与行人衣物专项抗干扰硬化；内置 **Blender 5.0.1 Cycles** 物理光追真实街景视频与毫米级 `.depth` 传感器流；支持局域网手机浏览器高德步行导航伴侣（`:8765`）。
 
@@ -31,7 +34,7 @@
   ./gradlew jvmTest testDebugUnitTest assembleDebug
   ```
 - **iOS / iPadOS（`Solclair`）如何编译与安装到真机 iPad**：
-  1. **云端自动编译（无需 Mac 电脑）**：仓库已配置 [.github/workflows/ci-multiplatform.yml](.github/workflows/ci-multiplatform.yml)。每次推送到 `main` 分支（或在 GitHub 仓库顶部点击 **Actions -> Solclair Multiplatform CI (PICO Spatial + iPadOS) -> Run workflow**），GitHub 云端 `macos-15-intel` 服务器会自动编译 KMP iOS 静态框架与 Xcode 工程，产出未签名安装包 **`Solclair-ipados-unsigned-ipa`**（PICO 端产物为 **`Solclair-pico-debug-apk`**）。
+  1. **云端自动编译（无需 Mac 电脑）**：仓库已配置 [.github/workflows/ci-multiplatform.yml](.github/workflows/ci-multiplatform.yml)。每次推送到 `main` 分支（或在 GitHub 仓库顶部点击 **Actions -> Solclair Multiplatform CI (PICO Spatial + iPadOS) -> Run workflow**），GitHub 云端 `macos-26` 服务器会自动编译 KMP iOS 静态框架与 Xcode 工程，产出未签名安装包 **`Solclair-ipados-unsigned-ipa`**（PICO 端产物为 **`Solclair-pico-debug-apk`**）。
   2. **在 Windows 上签名刷入 iPad**：从 GitHub Actions 运行页面的 **Artifacts** 下载 `Solclair-ipados-unsigned-ipa`（解压得到 `Solclair-ipados-unsigned.ipa`），在 Windows 上使用 **Sideloadly**（配合普通免费 Apple ID 与 USB 数据线）即可一键重签名并安装到真机 iPad。
   3. **在 Mac 上本地编译**：若有 Mac 电脑，直接按 [iosApp/README.md](iosApp/README.md) 执行 `xcodegen generate` 后用 Xcode 打开 `Solclair.xcodeproj` 连接 iPad 运行即可。
 
@@ -47,7 +50,7 @@ An open-source, modular **Mixed-Reality Blind Guidance & Low-Vision Visual Enhan
 
 1. **Walking Obstacle Perception, Raw Z-Depth 3D Clustering & Multi-Modal Guidance**
    - 3D swept-body clearance, azimuth (`SpatialMath`), **pure-KMP 3D pinhole Z-Depth back-projection & connected-component obstacle/pedestrian clustering (`DepthSpaceProjector`, zero pre-baked mesh dependency, wired to live `ARFrame.sceneDepth` LiDAR on iPadOS and `.depth` streams on PICO)**, relative-velocity **Closest-Point-of-Approach (`CPA`) / `TTC` dynamic crowd filtering**, and Fail-Closed `UNKNOWN` on tracking loss.
-   - **3D Positional 4-Tier Harmonic Radar Audio & Terse Telegraph TTS**: PICO `ObjectAudioComponent` (`DistanceAttenuationMode.INVERSE_SQUARED`) + iOS `AVAudioEngine` stereo-panned warm marimba harmonic cues quantized across 4 safe mid-band musical tiers (`440 / 587 / 784 / 1046 Hz` with `0.12 m` hysteresis, `< 0.8 m` double-pip cadence, stationary silence, and `-9 dB` TTS ducking) + 3–6 character telegraph-style Chinese TTS (`< 0.8 s` walking callouts, while preserving full verbatim OCR readout).
+   - **3D Positional 4-Tier Harmonic Radar Audio & Terse Telegraph TTS**: PICO `ObjectAudioComponent` (`DistanceAttenuationMode.INVERSE_SQUARED`) + iOS `AVAudioEngine` stereo-panned warm marimba harmonic cues quantized across 4 safe mid-band musical tiers (`440 / 587 / 784 / 1046 Hz` with `0.12 m` hysteresis, `< 0.8 m` double-pip cadence, stationary silence, and `-9 dB` TTS ducking) + 3–6 character telegraph-style Chinese TTS (adjustable speaking rate for short walking prompts and full OCR readouts).
    - **Directional Controller Haptics (`HapticPulsePlanner`)**: Dual-controller left/right/both spatial vibration pulses (`LocalHandControllerHaptic` on PICO; `CoreHaptics` on iPad) + single-controller cane-friendly cadence encoding with anti-desensitization duty cycle.
 
 2. **Three-Track Low-Vision MR Visual Enhancement**
@@ -56,7 +59,7 @@ An open-source, modular **Mixed-Reality Blind Guidance & Low-Vision Visual Enhan
    - **Track 3 — Ultra-Low-Vision `5×3` Light-Perception Block Matrix & External LED Array Port**: Maps hazards into 5 horizontal azimuth sectors × 3 vertical elevation bands with zero light bleed on safe sectors, steady luminance on `WARN`, and **safe `3 Hz` slow pulsing** on `CRITICAL` (never `10–25 Hz`), driving both on-screen blocks and a 17-byte `0xA5` binary protocol (`PeripheralLightArrayPort`).
 
 3. **Dual-Mode Pointing Object Identification & Offline/Cloud Chinese OCR**
-   - Supports **6DoF Controller Ray**, **Bare-Hand Finger Tracking** (`400 ms` dwell + pinch OCR), and **iPad Touch Ray** (`TOUCH_RAY`), gated by `VisualFrameProcessor.assessQuality`.
+   - Supports **6DoF Controller Ray**, **Bare-Hand Finger Tracking** (`400 ms` dwell to inspect, short pinch for speech on PICO), and **iPad Touch Ray** (`TOUCH_RAY`), gated by `VisualFrameProcessor.assessQuality`.
    - **100% Offline Bundled OCR + Optional Cloud VLM Fallback**: Bundled Google ML Kit Chinese OCR on PICO/Android and Apple `Vision` on iPadOS, plus optional OpenAI-compatible Multimodal Cloud VLM (`HYBRID_CLOUD`, uploading only cropped ROIs).
 
 4. **Real-Time 2D Traffic-Light, Sign & Metric Distance Recognition + Blender Cycles Photorealistic Verification**
@@ -65,7 +68,7 @@ An open-source, modular **Mixed-Reality Blind Guidance & Low-Vision Visual Enhan
 
 5. **Default Low-Vision Clinical Suite, True 3D Stereoscopic Cuboids & Hands-Free `"见晴"` Voice Control**
    - **4-Tier Visual & Acoustic Modes (Default `Low-Vision Foam`)**: **Low-Vision Foam (`弱视泡沫`, default)** with visibility-first high-contrast UI (`>15:1`), `74%` background darkening, **true 3-plane shaded 3D volumetric cloud-foam cuboids**, 5 Köllner's Rule CVD-safe clinical palettes (`3 Hz` safe slow pulse triple redundancy), 3 etiology subtypes (Contrast/Cataract, AMD PRL eccentric shift, Glaucoma `0.42x` wide-angle minification keyhole), floating Bioptic `2x/4x/6x` adaptive-binarized reader with `> 0.55 m/s` VOR vertigo suppression, depth-discontinuity 3D physical edges, and semantic target-only denoising; **Sighted (`健全视界`)** with 1:1 Apple Optical Water-Droplet Liquid Glass, **8-vertex 3D stereoscopic corner-bracket cuboids + 3D ground footprints**, walkable emerald safe corridor, 3D chevron curb ramp, laser rangefinder, and developer vision-impairment simulation; **Severe Dark (`重度压黑`)** with `88%` dark isolation; **Totally Blind (`全盲听触`)** with 4-tier harmonic sonar and dual-controller haptics.
-   - **Immediate Full-App Voice Control**: Always-on `"见晴"` (`Jianqing`) / `"Solclair"` wake-word listening on startup + PICO Controller `X/Y/A/B` Push-To-Talk and iPadOS screen double-tap Push-To-Talk.
+   - **On-demand speech** starts with a short pinch or any PICO X/Y/A/B button. A 0.9-second hold requests the configured OS assistant and falls back to Solclair if unavailable. On iPad, double tap or use the microphone button. Change the speaking rate by voice, with a PICO stick click or in the inspector. Both platforms store the rate locally.
    - Zero-install LAN mobile browser companion (`http://<headset-ip>:8765`, `AmapCompanionNavigationGateway`) + iPadOS `IOSNavigationAdapter` (AMap / OSRM / Apple MapKit + voice-triggered route launch).
 
 ### Architecture & Module Isolation

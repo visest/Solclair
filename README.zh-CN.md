@@ -1,5 +1,7 @@
 # 见晴 Solclair — 跨平台 MR 低视力视觉增强与无障碍导盲系统 (PICO + iPadOS KMP)
 
+> PICO 新版默认进入弱视模式。停稳可自动放大门牌，指向或语音可直接识读。交互、权限、实测边界见[主动感知与原位读字](docs/PICO_ACTIVE_READING.md)。
+
 **[简体中文](README.zh-CN.md)** | **[English](README.md#english-documentation)** | **[iPadOS 编译与真机安装指南](iosApp/README.md)**
 
 基于 **Kotlin Multiplatform (KMP)** 构建的开源、模块化**混合现实（MR）导盲与弱视视觉增强系统**。一套零平台耦合的纯 Kotlin 核心业务逻辑同时驱动 **PICO Spatial SDK 6.3（`DefaultStage` 混合现实透视态）** 与 **iPadOS 17+（`SwiftUI + ARKit + LiDAR + Apple Vision`）** 双端应用。
@@ -10,7 +12,7 @@
 
 1. **行进间三维避障、原始 Z-Depth 点云聚类与多模态引导**
    - 三维人体包络净空解算（`SpatialMath`）、**纯 KMP 针孔毫米级 Z-Depth 三维反投影与连通域障碍物/行人聚类（`DepthSpaceProjector`，无需预置空间网格，已打通 iPad Pro `ARFrame.sceneDepth` LiDAR 与 PICO 深度流）**、跨帧相对速度 **`CPA`（最近会遇距离）/ `TTC` 动态人群碰撞过滤**（自动抑制同向渐远与安全侧道擦肩行人的无效误报，仅对进入碰撞走廊的迎面/横切行人提前升级 `CRITICAL`），以及追踪丢失时的 Fail-Closed 安全降级。
-   - **4 档中频泛音 3D 雷达提示音 + 3–6 字极简电报体 TTS**：PICO `ObjectAudioComponent`（平方反比空间衰减）与 iPadOS `AVAudioEngine` 立体声方位声像同步合成柔和木琴泛音，在 `440 / 587 / 784 / 1046 Hz` 四度音阶内随距离靠近逐档升调并加快节拍（`< 0.8 m` 切换双短音，带 `0.12 m` 后退迟滞防抖、停步自动消音、以及语音播报期间 `-9 dB` 自动压低避让）；所有行进态语音均压缩至 `3–6` 字（`< 0.8 s` 播完，如 `"红灯停，5米"`、`"前1米，来人"`、`"人多，靠右"`）。
+   - **4 档中频泛音 3D 雷达提示音 + 3–6 字极简电报体 TTS**：PICO `ObjectAudioComponent`（平方反比空间衰减）与 iPadOS `AVAudioEngine` 立体声方位声像同步合成柔和木琴泛音，在 `440 / 587 / 784 / 1046 Hz` 四度音阶内随距离靠近逐档升调并加快节拍（`< 0.8 m` 切换双短音，带 `0.12 m` 后退迟滞防抖、停步自动消音、以及语音播报期间 `-9 dB` 自动压低避让）；所有行进态语音均压缩至 `3–6` 字（时长随语速调整，如 `"红灯停，5米"`、`"前1米，来人"`、`"人多，靠右"`）。
    - **方向编码手柄/机身震动（`HapticPulsePlanner`）**：双手柄左/右/双侧空间方位脉冲（PICO `LocalHandControllerHaptic` / iPad `CoreHaptics`）与单手持盲杖模式快慢节拍编码，内置占空比防触觉钝化保护。
 
 2. **三轨制弱视 MR 视觉增强**
@@ -19,7 +21,7 @@
    - **轨道 3 — 极重度弱视 `5×3` 微光感知区块矩阵与外接 LED 阵列协议**：专为仅有微弱光感、无法分辨细线条的重度弱视人群设计。将前方空间映射为水平 5 扇区 × 垂直 3 高度层（头顶防撞、躯干通道、地面台阶），安全区全黑零漏光，`WARN` 恒亮，**`CRITICAL` 采用 `3 Hz` 安全慢脉冲**（严禁 `10–25 Hz` 光敏危险频段），同步输出 17 字节 `0xA5` 二进制帧（`PeripheralLightArrayPort`）供后续外接 BLE/串口 LED 导盲眼镜扩展。
 
 3. **双模指向识物与离线/云端中文 OCR 文字朗读**
-   - 无缝兼容 **6DoF 手柄射线**（扳机键瞬时识物、侧握键瞬时读字）、**裸手食指追踪**（`400 ms` 驻留锁定 + 拇指食指捏合读字）与 **iPad 屏幕点选射线（`TOUCH_RAY`）**。
+   - 无缝兼容 **6DoF 手柄射线**（扳机键瞬时识物、侧握键瞬时读字）、**裸手食指追踪**（`400 ms` 驻留锁定，PICO 短捏唤起见晴）与 **iPad 屏幕点选射线（`TOUCH_RAY`）**。
    - **防幻觉画质前置门控（`VisualFrameProcessor.assessQuality`）**：在调用 AI/OCR 前自动拦截强反光、过暗与运动模糊裁剪图，给出极简姿态纠正语音。
    - **100% 离线内置中文 OCR + 可选云端多模态大模型增强**：PICO/Android 内置 Google ML Kit 离线中文识别（`com.google.mlkit:text-recognition-chinese`），iPadOS 调用原生 Apple `Vision`（`zh-Hans`/`en-US`），支持可选接入 OpenAI 兼容多模态 VLM（`HYBRID_CLOUD` 模式仅上传局部 ROI 裁剪图，无网或未配密钥时自动无感回退本地离线引擎）；主动读字模式完整保留识别原文不截断。
 
@@ -33,8 +35,9 @@
    - **六大临床低视力能力**：① **5 套科尔纳定律（Köllner's Rule）高对比冗余配色**（黑底纯黄 `#FFFF00`、黑底纯白、黑底荧光绿、白底纯黑、深蓝底黄 + 双外框与 `3 Hz` 安全慢脉冲三重冗余，禁用多色物体分类卡与低亮度深蓝冷色）；② **3 类病因亚型策略**（对比度下降/白内障去眩光强轮廓、黄斑变性 AMD 偏心注视偏移、青光眼/RP 管状视野 `0.42x` 广角中心微缩窗）；③ **双焦点（Bioptic）2x/4x/6x 自适应二值化反色悬浮放大窗**（步速 `> 0.55 m/s` 自动暂收防前庭眩晕）；④ **环境深度二阶逆深度突变 3D 物理结构描边**（零地砖花纹噪点）；⑤ **端侧语义寻物降噪**（语音或一键找楼梯/出口/红绿灯/斑马线/行人/路障）；⑥ **明眼开发者临床视障视觉仿真层**（黄斑暗斑、管状视野、白内障雾化吸蓝、全色盲畏光）。
    - **可通行安全区与三维斜纹高差警示**：实时投影地面半透明翡翠绿安全通行走廊，并在路沿/台阶处绘制三维透视斜纹琥珀色高差警示坡道。
 
-6. **启动即用的“见晴”全语音免手操控（PICO + iPadOS 1:1 同步）**
-   - 应用启动后自动开启 **`“见晴”` / `“你好见晴”` / `“小晴”` / `“Solclair”` 连续唤醒词监听**，同时绑定 **PICO 手柄 `X / Y / A / B` 按键直说** 与 **iPad 屏幕任意区域双击直说**，支持语音切换模式、临床配色、病因亚型、双焦点放大倍数、语义寻物、询问路况、激光测距、识物读字及直接发起高德步行导航。
+6. **按需语音与可调播报**
+   - PICO 实景下，短捏后松手即可向见晴提问，长捏约 0.9 秒会请求系统助手。也可以按手柄 `X / Y / A / B` 任意一键说话。iPad 沿用双击或麦克风按钮。系统处理唤醒词，见晴按次使用麦克风。
+   - 说“慢一点”“语速调到一点二倍”或“恢复正常语速”。PICO 上推或下推任一摇杆再按下，每次调 10 个百分点，回中按下恢复原速。设置保存在本机。详见[手势与语速](docs/PICO_ACTIVE_READING.md)和 [Vibe Lab 静态素材](docs/VIBELAB_CN.md)。
 
 7. **方案 A 手机高德步行导航伴侣（`AmapCompanionNavigationGateway`）**
    - 头显端零安装局域网手机网页伴侣（`http://<头显IP>:8765`，带一次性配对 Token 鉴权）与 iPadOS 本机直航适配器（`IOSNavigationAdapter`），支持高德开放平台步行路径规划（含 `WGS-84 -> GCJ-02` 坐标对齐）、OSRM / Apple MapKit 免密钥自动回退及一键室内模拟步行回放；仅在起步、`30 m`、`15 m`、到达四个关键节点播报极简转向语音，GPS 精度劣化（`> 22 m`）时自动挂起。
@@ -82,7 +85,7 @@ pico-cli app launch com.visest.solclair --device emulator-5554
 ### 2. iOS / iPadOS 版本（`Solclair`）编译与真机安装
 由于 Apple 限制 Windows 本机无法直接链接 iOS ARM64 系统 SDK，本项目已配置 **GitHub Actions 云端 macOS 自动编译流水线**（[.github/workflows/ci-multiplatform.yml](.github/workflows/ci-multiplatform.yml)）：
 - **在 Windows 上（无 Mac 电脑）刷入真机 iPad**：
-  1. 每次推送到 GitHub `main` 分支（或在仓库 **Actions -> Solclair Multiplatform CI -> Run workflow** 手动点击触发），GitHub 云端 `macos-15-intel` 节点会自动编译 KMP `BlindAssistShared.framework` 与 Xcode 工程，并打包生成 **`Solclair-ipados-unsigned-ipa`** 产物（PICO 产物名为 **`Solclair-pico-debug-apk`**）。
+  1. 每次推送到 GitHub `main` 分支（或在仓库 **Actions -> Solclair Multiplatform CI -> Run workflow** 手动点击触发），GitHub 云端 `macos-26` 节点会自动编译 KMP `BlindAssistShared.framework` 与 Xcode 工程，并打包生成 **`Solclair-ipados-unsigned-ipa`** 产物（PICO 产物名为 **`Solclair-pico-debug-apk`**）。
   2. 打开 GitHub 仓库 **Actions** 页面，点进最新一次成功的构建，在底部 **Artifacts** 下载 `Solclair-ipados-unsigned-ipa` 并解压出 `Solclair-ipados-unsigned.ipa`。
   3. 在 Windows 电脑安装免费签名刷机工具 **Sideloadly**（需同时安装苹果官方 Windows 版 iTunes + iCloud 非微软商店版以提供 USB 驱动），用数据线连接 iPad，将 `Solclair-ipados-unsigned.ipa` 拖入 Sideloadly，输入你的普通免费 Apple ID 即可自动签名并安装到 iPad（首次打开需在 iPad `设置 -> 通用 -> VPN与设备管理` 中信任你的开发者证书，并在 `隐私与安全性 -> 开发者模式` 开启开发者模式）。
 - **在 Mac 电脑上本地编译调试**：详见 [iosApp/README.md](iosApp/README.md)。

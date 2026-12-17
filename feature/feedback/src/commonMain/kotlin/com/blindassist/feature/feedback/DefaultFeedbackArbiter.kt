@@ -4,6 +4,7 @@ import com.blindassist.contracts.FeedbackArbiter
 import com.blindassist.contracts.FeedbackEvent
 import com.blindassist.contracts.FeedbackOutputPort
 import com.blindassist.contracts.FeedbackPriority
+import com.blindassist.contracts.SpeechRate
 
 /**
  * Feedback priority arbiter with:
@@ -27,6 +28,12 @@ class DefaultFeedbackArbiter(
     private var activeSpeechRequestId: Long? = null
     private var activeSpeechPriority: FeedbackPriority = FeedbackPriority.LOW
     private var activeSpeechUntilNs: Long = 0L
+
+    private var ratePercent = SpeechRate.NORMAL
+
+    override fun setSpeechRatePercent(percent: Int) {
+        ratePercent = SpeechRate.bounded(percent)
+    }
 
     override fun submit(event: FeedbackEvent) {
         val nowNs = event.stamp.timeNs
@@ -128,15 +135,15 @@ class DefaultFeedbackArbiter(
         }
 
         val shouldInterrupt = speechBusy && event.priority.level >= activeSpeechPriority.level
-        output.speak(event, interruptCurrent = shouldInterrupt)
+        output.speak(event.copy(speechRatePercent = ratePercent), interruptCurrent = shouldInterrupt)
 
         pruneCooldownMap(lastVoiceByKey, nowNs)
         lastVoiceByKey[dedupKey] = nowNs
         activeSpeechRequestId = event.requestId
         activeSpeechPriority = event.priority
-        // Estimate speech duration (~140 ms per character, min 1.2 s)
+        // Scale speech occupancy only. CRITICAL events still preempt a long, slow reading.
         val estimatedDurationNs = (event.text.length.coerceAtLeast(8) * 140_000_000L)
-        activeSpeechUntilNs = nowNs + estimatedDurationNs
+        activeSpeechUntilNs = nowNs + estimatedDurationNs * SpeechRate.NORMAL / ratePercent
         return true
     }
 

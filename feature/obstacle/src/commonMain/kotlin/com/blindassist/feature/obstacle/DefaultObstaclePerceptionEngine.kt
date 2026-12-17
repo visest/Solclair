@@ -120,7 +120,12 @@ class DefaultObstaclePerceptionEngine(
         val observedIds = HashSet<String>(observedMeshBoxes.size + 8)
         observedMeshBoxes.forEach { observedIds += it.id }
 
-        val meshWithCoasted = if (mesh != null) {
+        // Registered spatial meshes are complete anchor snapshots. A removed anchor has
+        // been explicitly invalidated, while an unregistered per-frame feed can drop detections.
+        if (mesh != null && frame.registration != null) {
+            motionByBoxId.keys.removeAll { it !in observedIds && !it.startsWith("depth_trk_") }
+        }
+        val meshWithCoasted = if (mesh != null && frame.registration == null) {
             coastMissingConfirmedMeshBoxes(observedMeshBoxes, observedIds, nowNs)
         } else {
             observedMeshBoxes
@@ -478,7 +483,6 @@ class DefaultObstaclePerceptionEngine(
         clusters: List<MeshBoxSummary>,
         nowNs: Long,
     ): Pair<List<MeshBoxSummary>, Set<String>> {
-        val matchedTrackIndices = HashSet<Int>()
         val directlyMatchedIds = HashSet<String>()
         val result = ArrayList<MeshBoxSummary>(clusters.size + depthTracks.size)
 
@@ -486,8 +490,13 @@ class DefaultObstaclePerceptionEngine(
             var bestIdx = -1
             var bestDist = Float.POSITIVE_INFINITY
             for (i in depthTracks.indices) {
-                if (i in matchedTrackIndices) continue
                 val trk = depthTracks[i]
+                // A new or updated track is already occupied in this exposure.
+                if (trk.id in directlyMatchedIds) continue
+                val person = trk.semantic == SemanticClass.HUMAN || cluster.semantic == SemanticClass.HUMAN
+                val broad = maxOf(trk.size.x, cluster.size.x) >= 1.20f ||
+                    maxOf(trk.size.z, cluster.size.z) >= 1.25f
+                if (person && broad) continue
                 val dtSec = ((nowNs - trk.lastSeenNs) / 1_000_000_000f).coerceIn(0.05f, 1.35f)
                 val predX = trk.center.x + (trk.velocity.x * dtSec).coerceIn(-0.45f, 0.45f)
                 val predZ = trk.center.z + (trk.velocity.z * dtSec).coerceIn(-0.45f, 0.45f)
@@ -503,7 +512,6 @@ class DefaultObstaclePerceptionEngine(
             }
 
             if (bestIdx >= 0) {
-                matchedTrackIndices += bestIdx
                 val prev = depthTracks[bestIdx]
                 val dtSec = ((nowNs - prev.lastSeenNs) / 1_000_000_000f).coerceIn(0.04f, 1.35f)
                 // Stronger spatial damping (0.45 prev + 0.55 new) prevents bounding-box edge shimmer
@@ -585,8 +593,8 @@ class DefaultObstaclePerceptionEngine(
 
         // Coast unmatched existing physical obstacles across up to 1.35 s of sensor dropouts
         for (i in depthTracks.indices) {
-            if (i in matchedTrackIndices) continue
             val trk = depthTracks[i]
+            if (trk.id in directlyMatchedIds) continue
             val missedNs = nowNs - trk.lastSeenNs
             if (missedNs !in 1..DEPTH_COAST_NS) continue
             val dtSec = (missedNs / 1_000_000_000f).coerceIn(0f, 1.35f)

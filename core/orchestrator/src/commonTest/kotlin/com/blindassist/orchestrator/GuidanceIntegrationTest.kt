@@ -366,7 +366,7 @@ class GuidanceIntegrationTest {
     }
 
     @Test
-    fun rapid50msTrackingLossChatterClearsImmediatelyAndCapsReactivationBelow4Hz() = runTest {
+    fun rapidTrackingLossClearsImmediatelyAndCapsBothReactivationsAt3Hz() = runTest {
         val rendered = mutableListOf<List<DrawCommand>>()
         val session = object : FeedbackOutputPort, SceneRenderPort {
             override fun render(commands: List<DrawCommand>) { rendered.add(commands) }
@@ -391,11 +391,12 @@ class GuidanceIntegrationTest {
         assist.setViewerMode(DisplayViewerMode.SEVERE_DARK_ISOLATION)
         assist.toggleLightPerceptionMode()
 
-        // 50 ms alternating TRACKING / LOST for 350 ms (8 frames)
+        // Include a clock starting at zero, the previous 200 ms threshold, and the boundary.
         val gridOnsets = mutableListOf<Long>()
         var prevGridActive = false
-        for (step in 0..7) {
-            val ms = 100L + step * 50L
+        val domeOnsets = mutableListOf<Long>()
+        val times = listOf(0L, 50L, 200L, 250L, 333L, 333L, 334L, 400L, 500L, 600L, 668L)
+        for ((step, ms) in times.withIndex()) {
             val health = if (step % 2 == 0) TrackingHealth.TRACKING else TrackingHealth.LOST
             val stamp = Stamp(step.toLong() + 1L, ms * 1_000_000L)
             assist.processFrame(this, SensorFrame(stamp, Pose.IDENTITY, health = health))
@@ -405,13 +406,14 @@ class GuidanceIntegrationTest {
                 assertTrue(!curActive)
                 assertTrue(rendered.last().none { it is DrawCommand.BackgroundDimmerDome })
             }
+            if (rendered.last().any { it is DrawCommand.BackgroundDimmerDome && it.enabled }) domeOnsets += ms
             if (curActive && !prevGridActive) {
                 gridOnsets += ms
             }
             prevGridActive = curActive
         }
-        // At t=100..450ms (350ms span), onset count must be at most 2 (>= 200ms onset-to-onset period, <= 4 Hz)
-        assertEquals(listOf(100L, 300L), gridOnsets)
+        assertEquals(listOf(0L, 334L, 668L), gridOnsets)
+        assertEquals(gridOnsets, domeOnsets)
     }
 
     @Test

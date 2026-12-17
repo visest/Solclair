@@ -53,19 +53,20 @@ object ImageFrameBitmapConverter {
     }
 
     /**
-     * Produces a silky-smooth downscaled optical frosted backdrop (`96×54` default, `< 0.15 ms` CPU)
-     * with slight saturation & luminance lift so Apple-style Liquid Glass capsules genuinely refract
-     * and blur the live scene behind them without multi-pass GPU shader overhead.
+     * Produces a high-clarity Apple iOS 26 optical frost backdrop (`240×136` 2-pass 5-tap Gaussian frost
+     * upscaled bilinearly to `480×270`, equivalent to ~18px optical blur sigma on 2560×1440) with +28%
+     * vibrancy saturation so background colors, light patches, and architectural contours remain alive
+     * and crystalline behind Liquid Glass rather than collapsing into flat grey mud.
      */
     fun toBlurredBackdropBitmap(
         frame: CapturedImageFrame,
-        targetW: Int = 96,
-        targetH: Int = 54,
+        targetW: Int = 240,
+        targetH: Int = 136,
     ): Bitmap {
         val srcW = frame.width.coerceAtLeast(1)
         val srcH = frame.height.coerceAtLeast(1)
-        val w = targetW.coerceIn(24, 192)
-        val h = targetH.coerceIn(16, 120)
+        val w = targetW.coerceIn(64, 320)
+        val h = targetH.coerceIn(36, 180)
         val count = w * h
         val rBuf = IntArray(count)
         val gBuf = IntArray(count)
@@ -88,43 +89,32 @@ object ImageFrameBitmapConverter {
         val tmpG = IntArray(count)
         val tmpB = IntArray(count)
 
-        // Two separable 5-tap box passes approximate a wide, creamy Gaussian optical blur
+        // Two separable [1, 2, 3, 2, 1]/9 tent passes -> smooth medium-light optical frost (never muddy soup)
         repeat(2) {
             for (y in 0 until h) {
                 val row = y * w
                 for (x in 0 until w) {
-                    var sr = 0
-                    var sg = 0
-                    var sb = 0
-                    for (dx in -2..2) {
-                        val xx = (x + dx).coerceIn(0, w - 1)
-                        val idx = row + xx
-                        sr += rBuf[idx]
-                        sg += gBuf[idx]
-                        sb += bBuf[idx]
-                    }
-                    val out = row + x
-                    tmpR[out] = sr / 5
-                    tmpG[out] = sg / 5
-                    tmpB[out] = sb / 5
+                    val i0 = row + (x - 2).coerceAtLeast(0)
+                    val i1 = row + (x - 1).coerceAtLeast(0)
+                    val i2 = row + x
+                    val i3 = row + (x + 1).coerceAtMost(w - 1)
+                    val i4 = row + (x + 2).coerceAtMost(w - 1)
+                    tmpR[i2] = (rBuf[i0] + (rBuf[i1] shl 1) + rBuf[i2] * 3 + (rBuf[i3] shl 1) + rBuf[i4]) / 9
+                    tmpG[i2] = (gBuf[i0] + (gBuf[i1] shl 1) + gBuf[i2] * 3 + (gBuf[i3] shl 1) + gBuf[i4]) / 9
+                    tmpB[i2] = (bBuf[i0] + (bBuf[i1] shl 1) + bBuf[i2] * 3 + (bBuf[i3] shl 1) + bBuf[i4]) / 9
                 }
             }
             for (y in 0 until h) {
+                val y0 = (y - 2).coerceAtLeast(0) * w
+                val y1 = (y - 1).coerceAtLeast(0) * w
+                val y2 = y * w
+                val y3 = (y + 1).coerceAtMost(h - 1) * w
+                val y4 = (y + 2).coerceAtMost(h - 1) * w
                 for (x in 0 until w) {
-                    var sr = 0
-                    var sg = 0
-                    var sb = 0
-                    for (dy in -2..2) {
-                        val yy = (y + dy).coerceIn(0, h - 1)
-                        val idx = yy * w + x
-                        sr += tmpR[idx]
-                        sg += tmpG[idx]
-                        sb += tmpB[idx]
-                    }
-                    val out = y * w + x
-                    rBuf[out] = sr / 5
-                    gBuf[out] = sg / 5
-                    bBuf[out] = sb / 5
+                    val out = y2 + x
+                    rBuf[out] = (tmpR[y0 + x] + (tmpR[y1 + x] shl 1) + tmpR[y2 + x] * 3 + (tmpR[y3 + x] shl 1) + tmpR[y4 + x]) / 9
+                    gBuf[out] = (tmpG[y0 + x] + (tmpG[y1 + x] shl 1) + tmpG[y2 + x] * 3 + (tmpG[y3 + x] shl 1) + tmpG[y4 + x]) / 9
+                    bBuf[out] = (tmpB[y0 + x] + (tmpB[y1 + x] shl 1) + tmpB[y2 + x] * 3 + (tmpB[y3 + x] shl 1) + tmpB[y4 + x]) / 9
                 }
             }
         }
@@ -134,14 +124,39 @@ object ImageFrameBitmapConverter {
             val r0 = rBuf[i]
             val g0 = gBuf[i]
             val b0 = bBuf[i]
-            // Slight Apple vibrancy boost (+18% saturation + gentle pearl lift) for optical glass clarity
             val lum = (r0 * 77 + g0 * 150 + b0 * 29) shr 8
-            val r = (lum + (((r0 - lum) * 120) / 100) + 10).coerceIn(0, 255)
-            val g = (lum + (((g0 - lum) * 120) / 100) + 12).coerceIn(0, 255)
-            val b = (lum + (((b0 - lum) * 120) / 100) + 15).coerceIn(0, 255)
+            val r = (lum + (((r0 - lum) * 126) / 100) + 6).coerceIn(0, 255)
+            val g = (lum + (((g0 - lum) * 126) / 100) + 7).coerceIn(0, 255)
+            val b = (lum + (((b0 - lum) * 126) / 100) + 9).coerceIn(0, 255)
             outArgb[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
         }
-        return Bitmap.createBitmap(outArgb, w, h, Bitmap.Config.ARGB_8888)
+        val smallBmp = Bitmap.createBitmap(outArgb, w, h, Bitmap.Config.ARGB_8888)
+        val smoothBmp = Bitmap.createScaledBitmap(smallBmp, 480, 270, true)
+        if (smoothBmp !== smallBmp) {
+            smallBmp.recycle()
+        }
+        return smoothBmp
+    }
+
+    // Only the small refraction texture goes to the UI. Never upload a full VST
+    // frame to the compositor to illuminate a narrow reading window.
+    fun toGlassDetail(frame: CapturedImageFrame): Bitmap {
+        val scale = minOf(1f, 384f / maxOf(frame.width, frame.height))
+        val w = (frame.width * scale).roundToInt().coerceAtLeast(1)
+        val h = (frame.height * scale).roundToInt().coerceAtLeast(1)
+        val data = frame.rgbaBytes
+        val pixels = IntArray(w * h)
+        for (y in 0 until h) {
+            val row = ((y + .5f) * frame.height / h).toInt().coerceAtMost(frame.height - 1) * frame.width
+            for (x in 0 until w) {
+                val col = ((x + .5f) * frame.width / w).toInt().coerceAtMost(frame.width - 1)
+                val offset = 4 * (row + col)
+                pixels[y * w + x] = 0xff000000.toInt() or
+                    ((data[offset].toInt() and 255) shl 16) or
+                    ((data[offset + 1].toInt() and 255) shl 8) or (data[offset + 2].toInt() and 255)
+            }
+        }
+        return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
     }
 
     /**

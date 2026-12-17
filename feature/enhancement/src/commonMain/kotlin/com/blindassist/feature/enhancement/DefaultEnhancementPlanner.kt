@@ -8,12 +8,14 @@ import com.blindassist.contracts.EnhancementPlanner
 import com.blindassist.contracts.Hazard
 import com.blindassist.contracts.LightPerceptionCell
 import com.blindassist.contracts.LightPerceptionGrid
+import com.blindassist.contracts.MeshBoxSummary
 import com.blindassist.contracts.PointingTarget
 import com.blindassist.contracts.RgbaColor
 import com.blindassist.contracts.RiskLevel
 import com.blindassist.contracts.SemanticClass
 import com.blindassist.contracts.SensorFrame
 import com.blindassist.contracts.TrackingHealth
+import com.blindassist.geometry.ImageSpace
 import com.blindassist.geometry.SpatialMath
 
 private const val GRID_COLS = 5
@@ -85,12 +87,13 @@ class DefaultEnhancementPlanner : EnhancementPlanner {
         val commands = mutableListOf<DrawCommand>()
 
         val isolation = config.viewerMode == DisplayViewerMode.SEVERE_DARK_ISOLATION
+        val liveLowVision = frame.registration != null && config.viewerMode == DisplayViewerMode.LOW_VISION_CONTOUR
         if (isolation) {
             commands += DrawCommand.BackgroundDimmerDome(
                 enabled = true,
                 dimAlpha = config.backgroundDimAlpha.coerceIn(0.70f, 0.96f),
             )
-        } else if (config.enableRealMeshWireframe) {
+        } else if (config.enableRealMeshWireframe && !liveLowVision) {
             commands += DrawCommand.MeshSurfacePolicy(
                 enabled = true,
                 maxRangeM = config.maxRangeM,
@@ -118,14 +121,19 @@ class DefaultEnhancementPlanner : EnhancementPlanner {
             if (hazard.id in planarIds) continue
             if (hazard.risk == RiskLevel.UNKNOWN) continue
             if (hazard.distanceM > config.maxRangeM) continue
-            if (hazard.risk == RiskLevel.LOW && !config.showLowRiskContours) continue
+            val nearbyPerson = (liveLowVision || isolation && frame.registration != null) &&
+                hazard.semantic == SemanticClass.HUMAN && hazard.distanceM <= 4.5f
+            if (hazard.risk == RiskLevel.LOW && !config.showLowRiskContours && !nearbyPerson) continue
+            // Broad surfaces such as a wall receive an unobtrusive range cue in the display.
+            val view = frame.registration?.viewport
+            if ((isolation || liveLowVision) && view != null && ImageSpace.isBroadSurface(hazard, view)) continue
 
             commands += DrawCommand.HighlightBox(
                 id = "hazard_${hazard.id}",
                 center = hazard.worldPosition,
                 size = hazard.size,
                 color = colorFor(hazard.risk, config.preset),
-                wireframe = !isolation,
+                wireframe = !isolation && !liveLowVision,
                 risk = hazard.risk,
                 label = hazard.label,
             )

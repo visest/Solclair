@@ -83,6 +83,7 @@ internal class HazardAudioPolicy(private val arbiter: FeedbackArbiter) {
                 raw.contains("电瓶") || raw.contains("电动") -> "电瓶车"
                 raw.contains("警示") || raw.contains("围挡") || raw.contains("施工") -> "围挡"
                 raw.contains("防撞") || raw.contains("路桩") -> "路桩"
+                raw.contains("障碍") -> "障碍物"
                 raw.contains("楼梯") || hazard.semantic == SemanticClass.STAIRWAY -> "台阶"
                 raw.isNotEmpty() && raw.length <= 4 -> raw
                 raw.isNotEmpty() -> raw.take(3)
@@ -96,10 +97,12 @@ internal class HazardAudioPolicy(private val arbiter: FeedbackArbiter) {
     private val hazardAudioRecords = mutableMapOf<String, HazardAudioRecord>()
     private var lastCrowdWarnVoiceNs: Long = Long.MIN_VALUE
     private var lastCriticalId: String? = null
+    private var unavailable: TrackingHealth? = null
     private var lastAnyCriticalVoiceNs: Long = Long.MIN_VALUE
 
     fun reset() {
         hazardAudioRecords.clear()
+        unavailable = null
         lastCrowdWarnVoiceNs = Long.MIN_VALUE
         lastCriticalId = null
         lastAnyCriticalVoiceNs = Long.MIN_VALUE
@@ -128,16 +131,19 @@ internal class HazardAudioPolicy(private val arbiter: FeedbackArbiter) {
     fun update(frame: SensorFrame, hazards: List<Hazard>, profile: AcousticProfile): String? {
         val now = frame.stamp.timeNs
         trackPresence(hazards, now)
+        if (hazards.firstOrNull()?.risk != RiskLevel.UNKNOWN) unavailable = null
         val hazard = hazards.firstOrNull() ?: return null
         if (hazard.risk == RiskLevel.LOW) return null
         if (hazard.risk == RiskLevel.UNKNOWN) {
             val text = if (frame.health == TrackingHealth.LOST) "定位丢失" else "未扫描"
-            arbiter.submit(
-                FeedbackEvent.VoiceAnnouncement(
-                    "voice_unknown", FeedbackPriority.HIGH, frame.stamp, text, cooldownKey = "tracking_unknown",
-                ),
-            )
-            return text
+            if (unavailable == frame.health) return null
+            val lost = frame.health == TrackingHealth.LOST
+            val accepted = arbiter.submitVoice(FeedbackEvent.VoiceAnnouncement(
+                "voice_unknown", if (lost) FeedbackPriority.CRITICAL else FeedbackPriority.HIGH,
+                frame.stamp, text, cooldownKey = if (lost) "tracking_unknown" else "unscanned",
+            ))
+            if (accepted) unavailable = frame.health
+            return text.takeIf { accepted }
         }
 
         val previous = hazardAudioRecords[hazard.id]

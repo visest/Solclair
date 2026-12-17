@@ -89,7 +89,6 @@ class AndroidAudioFeedbackAdapter(
                     if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
                         tts?.language = Locale.US
                     }
-                    tts?.setSpeechRate(1.22f)
                     ttsReady = true
                     Log.i(TAG, "Android TextToSpeech initialized.")
                 } else {
@@ -201,12 +200,19 @@ class AndroidAudioFeedbackAdapter(
         }
     }
 
+    /** A short nonverbal cue, separate from spatial hazard pitches and TTS. */
+    fun signalMicrophoneReady() {
+        runCatching { toneGenerator?.startTone(ToneGenerator.TONE_PROP_PROMPT, 75) }
+    }
+
     override fun speak(event: FeedbackEvent.VoiceAnnouncement, interruptCurrent: Boolean) {
-        Log.i(TAG, "[TTS priority=${event.priority} interrupt=$interruptCurrent chars=${event.text.length}] ${event.text}")
+        Log.i(TAG, "[TTS priority=${event.priority} interrupt=$interruptCurrent chars=${event.text.length}]")
         if (!ttsReady) return
         runCatching {
             val mode = if (interruptCurrent) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            tts?.speak(event.text, mode, null, event.id)
+            val words = if (event.requestId != null) spokenIdentifier(event.text) else event.text
+            tts?.setSpeechRate(event.speechRatePercent / 100f)
+            tts?.speak(words, mode, null, event.id)
         }
     }
 

@@ -4,23 +4,22 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -28,8 +27,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -37,7 +36,6 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -45,17 +43,25 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.blindassist.contracts.AssistUserTier
 import com.blindassist.contracts.ClinicalColorProfile
 import com.blindassist.contracts.DepthEdgeSegment
@@ -63,6 +69,7 @@ import com.blindassist.contracts.ElevationHazardMarker
 import com.blindassist.contracts.Hazard
 import com.blindassist.contracts.LowVisionSubType
 import com.blindassist.contracts.NormalizedPoint
+import com.blindassist.contracts.ImageProjection
 import com.blindassist.contracts.PointingTarget
 import com.blindassist.contracts.RangefinderReading
 import com.blindassist.contracts.RgbaColor
@@ -71,413 +78,208 @@ import com.blindassist.contracts.Roi
 import com.blindassist.contracts.Salient2DDetection
 import com.blindassist.contracts.SemanticClass
 import com.blindassist.contracts.TargetSearchCategory
+import com.blindassist.contracts.Vec3
 import com.blindassist.contracts.VisionImpairmentSimMode
 import com.blindassist.contracts.VisualSignCategory
 import com.blindassist.contracts.WalkableGroundOverlay
+import com.blindassist.geometry.ImageSpace
+import com.blindassist.geometry.ReadingPlacement
+import com.blindassist.orchestrator.ReadingWindow
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
+import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sin
-
-data class OpticalGlassBackdropState(
-    val blurredFrame: ImageBitmap? = null,
-    val rootWidthPx: Float = 0f,
-    val rootHeightPx: Float = 0f,
-    val sourceAspect: Float = 4f / 3f,
-    val ambientDarkenAlpha: Float = 0f,
-)
-
-val LocalOpticalGlassBackdrop = compositionLocalOf { OpticalGlassBackdropState() }
 
 fun RgbaColor.toComposeColor(alphaOverride: Float? = null): Color =
     Color(r.coerceIn(0f, 1f), g.coerceIn(0f, 1f), b.coerceIn(0f, 1f), (alphaOverride ?: a).coerceIn(0f, 1f))
 
 /**
- * 见晴 (Solclair) Scheme 1 Optical Liquid Glass & Clinical High-Visibility Palette.
+ * 见晴 (Solclair) visionOS 2 / iOS 26 Optical Crystal Color Tokens.
  */
 object SolclairPalette {
-    // Sighted Mode: Delicate ultra-clear Apple Optical Liquid Glass tokens (matching solclair_scheme1a)
-    val clearGlassTopLeft = Color(0x36FFFFFF)
-    val clearGlassMid = Color(0x18F2F7FF)
-    val clearGlassBottomRight = Color(0x28E6F2FF)
-    val clearGlassMicroVeil = Color(0x24101826)
+    val horizonAmberCore = Color(0xFFFFEDAA)
+    val foamCoralBright = Color(0xFFFFF7ED)
+    val foamCoralMid = Color(0xFFFF795C)
+    val foamCoralShadow = Color(0xFFBA4734)
+    val foamIvoryBright = Color(0xFFFFFEF8)
+    val foamIvoryMid = Color(0xFFE6F4FF)
+    val foamIvoryShadow = Color(0xFF9FBAD0)
 
-    // Sliding warm-champagne active water droplet (only on the single selected tab!)
-    val champagneDropletTop = Color(0x78FFE4AF)
-    val champagneDropletBottom = Color(0x52FFC674)
-    val champagneDropletVeil = Color(0x20261A0C)
+    val toolInk = Color(0xFFF3F8FF)
+    val selectedInk = Color(0xFF0B2234)
+    val textSecondary = Color(0xDCF0F6FF)
+    val textMuted = Color(0xA8DCE8FA)
+    val textChampagne = Color(0xFFFFEFA8)
 
-    val mintDropletTop = Color(0x6478F5DC)
-    val mintDropletBottom = Color(0x3C36DEC2)
-
-    val coralDropletTop = Color(0x6CFF96AA)
-    val coralDropletBottom = Color(0x46FF607E)
-
-    val meniscusTop = Color(0x58FFFFFF)
-    val meniscusMid = Color(0x14FFFFFF)
-    val rimWhiteBright = Color(0xEBFFFFFF)
-    val rimWarmSoft = Color(0x6CFFF4DF)
-    val rimIceSoft = Color(0xB8C6F0FF)
-
-    // Full-perspective walkable safe corridor emerald-mint pavement tint
-    val safePavementFar = Color(0x2638E8B0)
-    val safePavementMid = Color(0x3A38EBBA)
-    val safePavementNear = Color(0x4836E5B2)
-    val safePavementEdge = Color(0x9874FFD0)
-
-    // Perspective 3D curb chevron hazard ramp
-    val curbRampBase = Color(0x9C4E330E)
-    val curbChevronGold = Color(0xF0FFC63A)
-    val curbRimHighlight = Color(0xCCFFE494)
-
-    // Dense Cotton-Cloud Foam Volume Colors (matching solclair_scheme_1b)
-    val foamCoralBright = Color(0xFFFFE5EA)
-    val foamCoralMid = Color(0xFFFFA0B0)
-    val foamCoralShadow = Color(0xFFD95B72)
-
-    val foamIvoryBright = Color(0xFFFFFDF2)
-    val foamIvoryMid = Color(0xFFFFE1A0)
-    val foamIvoryShadow = Color(0xFFD6A85C)
-
-    val textPearl = Color(0xFFFFFFFF)
-    val textSoftMist = Color(0xE0EDF3FF)
-    val textChampagne = Color(0xFFFFECC0)
-
-    val goldBadgeDot = Color(0xFFFFD166)
-    val mintBadgeDot = Color(0xFF36E5B2)
-    val coralBadgeDot = Color(0xFFFF5268)
-    val rimPearlBright = Color(0xD8FFFFFF)
-    val coralPearlRim = Color(0xFFFF6E82)
+    val hairline = Color(0x26FFFFFF)
+    val goldBadgeDot = Color(0xFFFFD466)
+    val mintBadgeDot = Color(0xFF42F5C5)
+    val coralBadgeDot = Color(0xFFFF5A72)
 }
+
+// Keep the geometry of all three islands in step with the overlay's exclusion zones.
+internal object AccessibleOrnament {
+    val height = 60.dp
+    val modeWidth = 62.dp
+    val toolWidth = 52.dp
+    val cueHeight = 46.dp
+    val lensTop = 90.dp
+    val ink = Color(0xFF071322)
+    val sun = Color(0xFFFFEA69)
+}
+
+internal val ClinicalColorProfile.controlAccent: Color
+    get() = when (this) {
+        ClinicalColorProfile.YELLOW_ON_BLACK, ClinicalColorProfile.YELLOW_ON_NAVY -> AccessibleOrnament.sun
+        ClinicalColorProfile.BLACK_ON_WHITE -> AccessibleOrnament.ink
+        else -> biopticTextFgRgba.toComposeColor()
+    }
+
+internal fun ClinicalColorProfile.readableGlass(light: Boolean = isLightBackdrop) =
+    GlassEffectSpec.DeepContrastSmoke.copy(lightAppearance = light, accessibilityAccent = controlAccent)
 
 enum class LiquidGlassTone {
-    NEUTRAL_FROST,
-    DAWN_GOLD_ACTIVE,
-    SKY_MINT_ACTIVE,
-    CORAL_ALERT,
+    REGULAR,
+    PROMINENT,
+    TINT_MINT,
+    TINT_CORAL,
+    TINT_SUNLIGHT,
+    DEEP_CONTRAST,
 }
 
-enum class DockVectorIcon {
-    VOICE_MIC,
-    RANGE_RULER,
-    NAV_ARROW,
-    INSPECT_EYE,
-    MAGNIFIER,
-    PALETTE,
-    SUBTYPE_TARGET,
-    SPEAKER,
-    SIM_LENS,
+fun LiquidGlassTone.toGlassSpec(interactive: Boolean = false): GlassEffectSpec = when (this) {
+    LiquidGlassTone.REGULAR -> if (interactive) GlassEffectSpec.RegularInteractive else GlassEffectSpec.Regular
+    LiquidGlassTone.PROMINENT -> GlassEffectSpec.ProminentLens
+    LiquidGlassTone.TINT_MINT -> GlassEffectSpec.tinted(Color(0x2438E8C0), prominent = true, interactive = interactive)
+    LiquidGlassTone.TINT_CORAL -> GlassEffectSpec.tinted(Color(0x2CFF5C77), prominent = true, interactive = interactive)
+    LiquidGlassTone.TINT_SUNLIGHT -> GlassEffectSpec.tinted(Color(0x28FFE08C), prominent = true, interactive = interactive)
+    LiquidGlassTone.DEEP_CONTRAST -> GlassEffectSpec.DeepContrastSmoke.copy(isInteractive = interactive)
 }
 
-/**
- * Crisp vector Canvas icon for circular water-droplet buttons (zero emoji).
- */
+enum class DockVectorIcon(val labelZh: String) {
+    VOICE_MIC("语音指令"),
+    RANGE_RULER("测距与通道测宽"),
+    NAV_ARROW("步行导航"),
+    INSPECT_SIDEBAR("空间检视"),
+    MAGNIFIER("双焦点放大镜"),
+    PALETTE("切换对比配色"),
+    SUBTYPE_SCOPE("切换低视力类型"),
+    SEARCH_SPARKLE("切换寻物类别"),
+    SPEAKER_WAVE("播报路况"),
+    SIM_FILTERS("切换视觉模拟"),
+}
+
+/** Shared 24-unit grid. Outlined and filled portions use separate paths. */
+private object PrecisionSfVectorPaths {
+    private fun path(data: String) = PathParser().parsePathString(data).toPath()
+    val capsule by lazy { path("M8.45 5.7 C8.45 1 15.55 1 15.55 5.7 V10.8 C15.55 15.5 8.45 15.5 8.45 10.8 Z") }
+    val mic by lazy { path("M5.4 10.6 C5.4 19.3 18.6 19.3 18.6 10.6 M12 17.25 V21.2 M9.4 21.2 H14.6") }
+    val ruler by lazy {
+        path("M3.25 15.05 L15.05 3.25 Q16.1 2.2 17.15 3.25 L20.75 6.85 Q21.8 7.9 20.75 8.95 L8.95 20.75 Q7.9 21.8 6.85 20.75 L3.25 17.15 Q2.2 16.1 3.25 15.05 Z " +
+            "M6 12.3 L8.5 14.8 M9.1 9.2 L10.6 10.7 M12.2 6.1 L14.7 8.6")
+    }
+    val navArrow: Path by lazy {
+        PathParser().parsePathString(
+            "M 20.4 3.6 L 13.3 20 Q 12.6 21.6 12 19.8 L 10.3 13.7 L 4.2 12 Q 2.4 11.4 4 10.7 Z",
+        ).toPath()
+    }
+    val sidebarRight: Path by lazy {
+        PathParser().parsePathString(
+            "M 4 6.5 C 4 5.12 5.12 4 6.5 4 H 17.5 C 18.88 4 20 5.12 20 6.5 V 17.5 C 20 18.88 18.88 20 17.5 20 H 6.5 C 5.12 20 4 18.88 4 17.5 Z " +
+                "M 14.8 4.2 V 19.8",
+        ).toPath()
+    }
+    val magnifierPlus: Path by lazy {
+        PathParser().parsePathString(
+            "M 10.6 4.6 C 13.91 4.6 16.6 7.29 16.6 10.6 C 16.6 13.91 13.91 16.6 10.6 16.6 C 7.29 16.6 4.6 13.91 4.6 10.6 C 4.6 7.29 7.29 4.6 10.6 4.6 Z " +
+                "M 15.1 15.1 L 19.8 19.8 M 8.2 10.6 H 13.0 M 10.6 8.2 V 13.0",
+        ).toPath()
+    }
+    val contrastRing: Path by lazy {
+        PathParser().parsePathString(
+            "M 12 4 C 16.42 4 20 7.58 20 12 C 20 16.42 16.42 20 12 20 C 7.58 20 4 16.42 4 12 C 4 7.58 7.58 4 12 4 Z",
+        ).toPath()
+    }
+    val contrastHalfFill: Path by lazy {
+        PathParser().parsePathString(
+            "M 12 4 C 7.58 4 4 7.58 4 12 C 4 16.42 7.58 20 12 20 Z",
+        ).toPath()
+    }
+    val eye by lazy {
+        path("M1.8 12 C4.9 6.7 8.6 5.1 12 5.1 C15.4 5.1 19.1 6.7 22.2 12 C19.1 17.3 15.4 18.9 12 18.9 C8.6 18.9 4.9 17.3 1.8 12 Z " +
+            "M8.5 12 C8.5 7.3 15.5 7.3 15.5 12 C15.5 16.7 8.5 16.7 8.5 12 Z")
+    }
+    val sparkle by lazy {
+        path("M10.4 3.8 C11.5 10.1 12.7 11.25 18.1 12.5 C12.7 13.8 11.5 15 10.4 21.1 C9.2 15 8.1 13.8 2.6 12.5 C8.1 11.25 9.2 10.1 10.4 3.8 Z " +
+            "M18.4 2.45 V8.45 M15.4 5.45 H21.4")
+    }
+    val waveform: Path by lazy {
+        PathParser().parsePathString(
+            "M 4.5 10.2 V 13.8 M 8.2 6.8 V 17.2 M 12 3.8 V 20.2 M 15.8 7.4 V 16.6 M 19.5 10.2 V 13.8",
+        ).toPath()
+    }
+    val cameraFilters: Path by lazy {
+        PathParser().parsePathString(
+            "M 12 4.3 C 14.43 4.3 16.4 6.27 16.4 8.7 C 16.4 11.13 14.43 13.1 12 13.1 C 9.57 13.1 7.6 11.13 7.6 8.7 C 7.6 6.27 9.57 4.3 12 4.3 Z " +
+                "M 8.7 10.6 C 11.13 10.6 13.1 12.57 13.1 15.0 C 13.1 17.43 11.13 19.4 8.7 19.4 C 6.27 19.4 4.3 17.43 4.3 15.0 C 4.3 12.57 6.27 10.6 8.7 10.6 Z " +
+                "M 15.3 10.6 C 17.73 10.6 19.7 12.57 19.7 15.0 C 19.7 17.43 17.73 19.4 15.3 19.4 C 12.87 19.4 10.9 17.43 10.9 15.0 C 10.9 12.57 12.87 10.6 15.3 10.6 Z",
+        ).toPath()
+    }
+}
+
 @Composable
 fun VectorDropletGlyph(
     icon: DockVectorIcon,
     tint: Color,
-    modifier: Modifier = Modifier.size(16.dp),
+    modifier: Modifier = Modifier.size(21.dp),
+    strong: Boolean = false,
 ) {
     Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val sw = 1.7.dp.toPx()
-        val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        when (icon) {
-            DockVectorIcon.VOICE_MIC -> {
-                drawRoundRect(
-                    color = tint,
-                    topLeft = Offset(w * 0.34f, h * 0.12f),
-                    size = Size(w * 0.32f, h * 0.46f),
-                    cornerRadius = CornerRadius(w * 0.16f, w * 0.16f),
-                    style = stroke,
-                )
-                drawArc(
-                    color = tint,
-                    startAngle = 0f,
-                    sweepAngle = 180f,
-                    useCenter = false,
-                    topLeft = Offset(w * 0.20f, h * 0.28f),
-                    size = Size(w * 0.60f, h * 0.46f),
-                    style = stroke,
-                )
-                drawLine(tint, Offset(w * 0.50f, h * 0.74f), Offset(w * 0.50f, h * 0.90f), strokeWidth = sw, cap = StrokeCap.Round)
-            }
-            DockVectorIcon.RANGE_RULER -> {
-                val p = Path().apply {
-                    moveTo(w * 0.22f, h * 0.78f)
-                    lineTo(w * 0.78f, h * 0.22f)
+        val scaleFactor = min(size.width, size.height) / 24f
+        val strokeIn24 = if (strong) 2.16f else 1.78f
+        val stroke = Stroke(width = strokeIn24, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        scale(scaleX = scaleFactor, scaleY = scaleFactor, pivot = Offset.Zero) {
+            when (icon) {
+                DockVectorIcon.VOICE_MIC -> {
+                    drawPath(PrecisionSfVectorPaths.capsule, tint)
+                    drawPath(PrecisionSfVectorPaths.mic, tint, style = stroke)
                 }
-                drawPath(p, tint, style = stroke)
-                drawCircle(tint, radius = w * 0.11f, center = Offset(w * 0.24f, h * 0.76f))
-                drawCircle(tint, radius = w * 0.11f, center = Offset(w * 0.76f, h * 0.24f))
-            }
-            DockVectorIcon.NAV_ARROW -> {
-                val p = Path().apply {
-                    moveTo(w * 0.82f, h * 0.18f)
-                    lineTo(w * 0.16f, h * 0.46f)
-                    lineTo(w * 0.46f, h * 0.54f)
-                    lineTo(w * 0.54f, h * 0.84f)
-                    close()
+                DockVectorIcon.RANGE_RULER -> drawPath(PrecisionSfVectorPaths.ruler, tint, style = stroke)
+                DockVectorIcon.NAV_ARROW -> drawPath(PrecisionSfVectorPaths.navArrow, tint, style = stroke)
+                DockVectorIcon.INSPECT_SIDEBAR -> drawPath(PrecisionSfVectorPaths.sidebarRight, tint, style = stroke)
+                DockVectorIcon.MAGNIFIER -> drawPath(PrecisionSfVectorPaths.magnifierPlus, tint, style = stroke)
+                DockVectorIcon.PALETTE -> {
+                    drawPath(PrecisionSfVectorPaths.contrastRing, tint, style = stroke)
+                    drawPath(PrecisionSfVectorPaths.contrastHalfFill, tint.copy(alpha = 0.85f))
                 }
-                drawPath(p, tint, style = stroke)
-            }
-            DockVectorIcon.INSPECT_EYE -> {
-                val p = Path().apply {
-                    moveTo(w * 0.10f, h * 0.50f)
-                    quadraticTo(w * 0.50f, h * 0.14f, w * 0.90f, h * 0.50f)
-                    quadraticTo(w * 0.50f, h * 0.86f, w * 0.10f, h * 0.50f)
-                }
-                drawPath(p, tint, style = stroke)
-                drawCircle(tint, radius = w * 0.15f, center = Offset(w * 0.50f, h * 0.50f))
-            }
-            DockVectorIcon.MAGNIFIER -> {
-                drawCircle(tint, radius = w * 0.28f, center = Offset(w * 0.44f, h * 0.44f), style = stroke)
-                drawLine(tint, Offset(w * 0.65f, h * 0.65f), Offset(w * 0.86f, h * 0.86f), strokeWidth = sw * 1.15f, cap = StrokeCap.Round)
-            }
-            DockVectorIcon.PALETTE -> {
-                drawCircle(tint, radius = w * 0.36f, center = Offset(w * 0.50f, h * 0.50f), style = stroke)
-                val half = Path().apply {
-                    addArc(Rect(w * 0.18f, h * 0.18f, w * 0.82f, h * 0.82f), -90f, 180f)
-                    close()
-                }
-                drawPath(half, tint.copy(alpha = 0.85f))
-            }
-            DockVectorIcon.SUBTYPE_TARGET -> {
-                drawCircle(tint, radius = w * 0.36f, center = Offset(w * 0.50f, h * 0.50f), style = stroke)
-                drawCircle(tint, radius = w * 0.14f, center = Offset(w * 0.50f, h * 0.50f))
-            }
-            DockVectorIcon.SPEAKER -> {
-                val sp = Path().apply {
-                    moveTo(w * 0.16f, h * 0.38f)
-                    lineTo(w * 0.34f, h * 0.38f)
-                    lineTo(w * 0.54f, h * 0.20f)
-                    lineTo(w * 0.54f, h * 0.80f)
-                    lineTo(w * 0.34f, h * 0.62f)
-                    lineTo(w * 0.16f, h * 0.62f)
-                    close()
-                }
-                drawPath(sp, tint, style = stroke)
-                drawArc(
-                    color = tint,
-                    startAngle = -45f,
-                    sweepAngle = 90f,
-                    useCenter = false,
-                    topLeft = Offset(w * 0.42f, h * 0.26f),
-                    size = Size(w * 0.42f, h * 0.48f),
-                    style = stroke,
-                )
-            }
-            DockVectorIcon.SIM_LENS -> {
-                drawCircle(tint, radius = w * 0.26f, center = Offset(w * 0.38f, h * 0.50f), style = stroke)
-                drawCircle(tint, radius = w * 0.26f, center = Offset(w * 0.62f, h * 0.50f), style = stroke)
+                DockVectorIcon.SUBTYPE_SCOPE -> drawPath(PrecisionSfVectorPaths.eye, tint, style = stroke)
+                DockVectorIcon.SEARCH_SPARKLE -> drawPath(PrecisionSfVectorPaths.sparkle, tint, style = stroke)
+                DockVectorIcon.SPEAKER_WAVE -> drawPath(PrecisionSfVectorPaths.waveform, tint, style = stroke)
+                DockVectorIcon.SIM_FILTERS -> drawPath(PrecisionSfVectorPaths.cameraFilters, tint, style = stroke)
             }
         }
     }
 }
 
 @Composable
-fun Modifier.liquidGlass(
-    cornerRadius: Dp = 26.dp,
-    tone: LiquidGlassTone = LiquidGlassTone.NEUTRAL_FROST,
-    borderWidth: Dp = 1.35.dp,
-): Modifier {
-    val backdrop = LocalOpticalGlassBackdrop.current
-    var boundsInRoot by remember { mutableStateOf(Rect.Zero) }
-
-    return this
-        .onGloballyPositioned { coords ->
-            boundsInRoot = coords.boundsInRoot()
-        }
-        .clip(RoundedCornerShape(cornerRadius))
-        .drawBehind {
-            val rPx = cornerRadius.toPx()
-            val strokePx = borderWidth.toPx()
-            val cr = CornerRadius(rPx, rPx)
-
-            val blurredBmp = backdrop.blurredFrame
-            if (blurredBmp != null &&
-                backdrop.rootWidthPx > 2f &&
-                backdrop.rootHeightPx > 2f &&
-                boundsInRoot.width > 1f &&
-                boundsInRoot.height > 1f
-            ) {
-                drawRefractedBackdrop(
-                    blurredBmp = blurredBmp,
-                    boundsInRoot = boundsInRoot,
-                    rootW = backdrop.rootWidthPx,
-                    rootH = backdrop.rootHeightPx,
-                    srcAspect = backdrop.sourceAspect,
-                )
-                if (backdrop.ambientDarkenAlpha > 0.04f) {
-                    drawRect(
-                        color = Color(0xFF070C16).copy(
-                            alpha = (backdrop.ambientDarkenAlpha * 0.55f).coerceAtMost(0.58f),
-                        ),
-                    )
-                }
-            } else {
-                drawRoundRect(color = Color(0x32121A2A), cornerRadius = cr)
-            }
-
-            val veilColor = when (tone) {
-                LiquidGlassTone.NEUTRAL_FROST -> SolclairPalette.clearGlassMicroVeil
-                LiquidGlassTone.DAWN_GOLD_ACTIVE -> SolclairPalette.champagneDropletVeil
-                LiquidGlassTone.SKY_MINT_ACTIVE -> Color(0x22082220)
-                LiquidGlassTone.CORAL_ALERT -> Color(0x26280C14)
-            }
-            drawRoundRect(color = veilColor, cornerRadius = cr)
-
-            val bodyBrush = when (tone) {
-                LiquidGlassTone.NEUTRAL_FROST -> Brush.linearGradient(
-                    colors = listOf(
-                        SolclairPalette.clearGlassTopLeft,
-                        SolclairPalette.clearGlassMid,
-                        SolclairPalette.clearGlassBottomRight,
-                    ),
-                    start = Offset.Zero,
-                    end = Offset(size.width, size.height),
-                )
-                LiquidGlassTone.DAWN_GOLD_ACTIVE -> Brush.linearGradient(
-                    colors = listOf(
-                        SolclairPalette.champagneDropletTop,
-                        SolclairPalette.champagneDropletBottom,
-                    ),
-                    start = Offset.Zero,
-                    end = Offset(size.width, size.height),
-                )
-                LiquidGlassTone.SKY_MINT_ACTIVE -> Brush.linearGradient(
-                    colors = listOf(
-                        SolclairPalette.mintDropletTop,
-                        SolclairPalette.mintDropletBottom,
-                    ),
-                    start = Offset.Zero,
-                    end = Offset(size.width, size.height),
-                )
-                LiquidGlassTone.CORAL_ALERT -> Brush.linearGradient(
-                    colors = listOf(
-                        SolclairPalette.coralDropletTop,
-                        SolclairPalette.coralDropletBottom,
-                    ),
-                    start = Offset.Zero,
-                    end = Offset(size.width, size.height),
-                )
-            }
-            drawRoundRect(brush = bodyBrush, cornerRadius = cr)
-
-            val meniscusH = (size.height * 0.44f).coerceAtLeast(9f)
-            drawRoundRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        SolclairPalette.meniscusTop,
-                        SolclairPalette.meniscusMid,
-                        Color.Transparent,
-                    ),
-                    startY = 0f,
-                    endY = meniscusH,
-                ),
-                size = Size(size.width, meniscusH),
-                cornerRadius = cr,
-            )
-
-            val rimBrush = when (tone) {
-                LiquidGlassTone.DAWN_GOLD_ACTIVE -> Brush.linearGradient(
-                    colors = listOf(Color(0xFFFFFFFF), Color(0xD8FFE3A2), Color(0xEEFFF5DA)),
-                    start = Offset.Zero,
-                    end = Offset(size.width, size.height),
-                )
-                LiquidGlassTone.SKY_MINT_ACTIVE -> Brush.linearGradient(
-                    colors = listOf(Color(0xFFFFFFFF), Color(0xCC82F7E2), Color(0xE6C4FFF6)),
-                    start = Offset.Zero,
-                    end = Offset(size.width, size.height),
-                )
-                LiquidGlassTone.CORAL_ALERT -> Brush.linearGradient(
-                    colors = listOf(Color(0xFFFFFFFF), Color(0xD8FF98AC), Color(0xEEFFD2DC)),
-                    start = Offset.Zero,
-                    end = Offset(size.width, size.height),
-                )
-                LiquidGlassTone.NEUTRAL_FROST -> Brush.linearGradient(
-                    colors = listOf(
-                        SolclairPalette.rimWhiteBright,
-                        SolclairPalette.rimWarmSoft,
-                        SolclairPalette.rimIceSoft,
-                    ),
-                    start = Offset.Zero,
-                    end = Offset(size.width, size.height),
-                )
-            }
-
-            val half = strokePx * 0.5f
-            if (size.width > strokePx * 3f && size.height > strokePx * 3f) {
-                drawRoundRect(
-                    brush = rimBrush,
-                    topLeft = Offset(half, half),
-                    size = Size(size.width - strokePx, size.height - strokePx),
-                    cornerRadius = CornerRadius((rPx - half).coerceAtLeast(1f), (rPx - half).coerceAtLeast(1f)),
-                    style = Stroke(width = strokePx),
-                )
-            }
-        }
-}
-
-private fun DrawScope.drawRefractedBackdrop(
-    blurredBmp: ImageBitmap,
-    boundsInRoot: Rect,
-    rootW: Float,
-    rootH: Float,
-    srcAspect: Float,
-) {
-    val dstAspect = (rootW / rootH).coerceIn(1.0f, 2.4f)
-    val normL = (boundsInRoot.left / rootW).coerceIn(0f, 0.99f)
-    val normT = (boundsInRoot.top / rootH).coerceIn(0f, 0.99f)
-    val normR = (boundsInRoot.right / rootW).coerceIn(normL + 0.005f, 1f)
-    val normB = (boundsInRoot.bottom / rootH).coerceIn(normT + 0.005f, 1f)
-
-    val (u0, v0) = unmapCenterCropToSourceUv(normL, normT, srcAspect, dstAspect)
-    val (u1, v1) = unmapCenterCropToSourceUv(normR, normB, srcAspect, dstAspect)
-    val cu = (u0 + u1) * 0.5f
-    val cv = (v0 + v1) * 0.5f
-    val zoom = 0.975f
-    val zu0 = (cu + (u0 - cu) * zoom).coerceIn(0f, 0.98f)
-    val zv0 = (cv + (v0 - cv) * zoom).coerceIn(0f, 0.98f)
-    val zu1 = (cu + (u1 - cu) * zoom).coerceIn(zu0 + 0.01f, 1f)
-    val zv1 = (cv + (v1 - cv) * zoom).coerceIn(zv0 + 0.01f, 1f)
-
-    val bw = blurredBmp.width
-    val bh = blurredBmp.height
-    val sx = (zu0 * bw).roundToInt().coerceIn(0, (bw - 2).coerceAtLeast(0))
-    val sy = (zv0 * bh).roundToInt().coerceIn(0, (bh - 2).coerceAtLeast(0))
-    val sw = ((zu1 - zu0) * bw).roundToInt().coerceIn(1, (bw - sx).coerceAtLeast(1))
-    val sh = ((zv1 - zv0) * bh).roundToInt().coerceIn(1, (bh - sy).coerceAtLeast(1))
-
-    drawImage(
-        image = blurredBmp,
-        srcOffset = IntOffset(sx, sy),
-        srcSize = IntSize(sw, sh),
-        dstOffset = IntOffset.Zero,
-        dstSize = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1)),
-        filterQuality = FilterQuality.Medium,
-    )
-}
-
-@Composable
 fun LiquidGlassSurface(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 26.dp,
-    tone: LiquidGlassTone = LiquidGlassTone.NEUTRAL_FROST,
-    borderWidth: Dp = 1.35.dp,
+    cornerRadius: Dp = 24.dp,
+    tone: LiquidGlassTone = LiquidGlassTone.REGULAR,
     contentAlignment: Alignment = Alignment.Center,
     content: @Composable BoxScope.() -> Unit,
 ) {
     Box(
-        modifier = modifier.liquidGlass(
+        modifier = modifier.glassEffect(
+            spec = tone.toGlassSpec(interactive = false),
             cornerRadius = cornerRadius,
-            tone = tone,
-            borderWidth = borderWidth,
         ),
         contentAlignment = contentAlignment,
         content = content,
@@ -485,141 +287,237 @@ fun LiquidGlassSurface(
 }
 
 @Composable
-fun LiquidGlassPillButton(
+fun SheetInlineActionChip(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     selected: Boolean = false,
-    tone: LiquidGlassTone = if (selected) LiquidGlassTone.DAWN_GOLD_ACTIVE else LiquidGlassTone.NEUTRAL_FROST,
-    leadingDotColor: Color? = null,
-    textStyle: TextStyle = PicoTheme.typography.labelMedium,
-    horizontalPadding: Dp = 14.dp,
-    verticalPadding: Dp = 8.dp,
-    cornerRadius: Dp = 22.dp,
+    quiet: Boolean = false,
+    emphasized: Boolean = false,
+    textStyle: TextStyle = PicoTheme.typography.labelSmall,
+    horizontalPadding: Dp = 10.dp,
+    verticalPadding: Dp = 5.dp,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
+    val interaction = remember { MutableInteractionSource() }
+    val surface = when {
+        emphasized -> Color(0xD8C2FFF0)
+        selected -> Color(0xDCF0F7FF)
+        quiet -> Color.Transparent
+        else -> Color(0x17FFFFFF)
+    }
+    val chipMod = modifier.clip(RoundedCornerShape(18.dp)).background(surface)
     Box(
-        modifier = modifier
-            .liquidGlass(
-                cornerRadius = cornerRadius,
-                tone = tone,
-                borderWidth = if (selected) 1.5.dp else 1.1.dp,
-            )
+        modifier = chipMod
+            .semantics { this.selected = selected }
+            .spatialHoverEffect()
             .clickable(
-                interactionSource = interactionSource,
+                role = Role.Button,
+                interactionSource = interaction,
                 indication = LocalIndication.current,
                 onClick = onClick,
             )
             .padding(horizontal = horizontalPadding, vertical = verticalPadding),
         contentAlignment = Alignment.Center,
     ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (leadingDotColor != null) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(leadingDotColor),
-                )
-            }
-            Text(
-                text = label,
-                style = textStyle.copy(fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium),
-                color = SolclairPalette.textPearl,
-            )
-        }
+        Text(
+            text = label,
+            style = if (selected || emphasized) textStyle.copy(fontWeight = FontWeight.SemiBold)
+                else textStyle.copy(fontWeight = FontWeight.Medium).withLiquidGlassShadow(),
+            color = if (selected || emphasized) SolclairPalette.selectedInk else Color.White,
+        )
     }
 }
 
-/**
- * Scheme 1A Circular Frosted Glass Droplet Icon Button + 2-Char Caption (`测距`, `导航`, `检视`, `语音`).
- * Restores the exact circular droplet aesthetic of `solclair_scheme1a_liquid_glass_sighted_v3`.
- */
+/** Icon actions keep a stable hit area as the active state changes. */
 @Composable
-fun CircularGlassIconDroplet(
+fun IconOnlyGlassToolButton(
     icon: DockVectorIcon,
-    captionZh: String,
     onClick: () -> Unit,
     selected: Boolean = false,
-    tone: LiquidGlassTone = if (selected) LiquidGlassTone.SKY_MINT_ACTIVE else LiquidGlassTone.NEUTRAL_FROST,
-    highContrastMode: Boolean = false,
-    highContrastAccent: Color = Color(0xFFFFFF00),
+    badgeText: String? = null,
+    activeDotColor: Color = SolclairPalette.mintBadgeDot,
+    label: String = icon.labelZh,
+    accessibleProfile: ClinicalColorProfile? = null,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-        modifier = Modifier.clickable(
-            interactionSource = interactionSource,
-            indication = LocalIndication.current,
-            onClick = onClick,
-        ),
-    ) {
-        if (highContrastMode) {
-            val bg = if (selected) highContrastAccent else Color(0xE8161C28)
-            val fg = if (selected) Color(0xFF0A0A0A) else Color(0xFFFFFFFF)
-            val rim = if (selected) Color.White else highContrastAccent.copy(alpha = 0.72f)
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(bg)
-                    .border(1.6.dp, rim, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                VectorDropletGlyph(icon = icon, tint = fg, modifier = Modifier.size(17.dp))
-            }
-            Text(
-                text = captionZh,
-                style = PicoTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = if (selected) highContrastAccent else Color.White,
+    val accessible = accessibleProfile != null
+    val interaction = remember { MutableInteractionSource() }
+    val lightDock = LocalOpticalGlassBackdrop.current.lightDock
+    val description = if (badgeText == null) label else "$label，$badgeText"
+    Box(
+        modifier = Modifier
+            .size(
+                width = if (accessible) AccessibleOrnament.toolWidth else 38.dp,
+                height = if (accessible) AccessibleOrnament.height - 4.dp else 40.dp,
             )
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .liquidGlass(
-                        cornerRadius = 17.dp,
-                        tone = tone,
-                        borderWidth = if (selected) 1.5.dp else 1.15.dp,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                VectorDropletGlyph(
-                    icon = icon,
-                    tint = Color.White,
-                    modifier = Modifier.size(15.dp),
-                )
+            .clip(RoundedCornerShape(if (accessible) 26.dp else 18.dp))
+            .semantics {
+                contentDescription = description
+                this.selected = selected
             }
-            Text(
-                text = captionZh,
-                style = PicoTheme.typography.labelSmall,
-                color = if (selected) SolclairPalette.textChampagne else SolclairPalette.textSoftMist,
+            .spatialHoverEffect()
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        VectorDropletGlyph(
+            icon = icon,
+            tint = when {
+                accessibleProfile?.isLightBackdrop == true -> AccessibleOrnament.ink
+                accessibleProfile != null && selected -> accessibleProfile.controlAccent
+                accessible -> Color.White
+                lightDock -> SolclairPalette.selectedInk
+                selected -> Color.White
+                else -> SolclairPalette.toolInk
+            },
+            modifier = Modifier.size(if (accessible) 30.dp else 21.dp),
+            strong = accessible,
+        )
+        if (selected) {
+            val marker = accessibleProfile?.controlAccent ?: if (lightDock) Color(0xFF007866) else activeDotColor
+            Box(
+                Modifier.align(Alignment.BottomCenter).padding(bottom = if (accessible) 4.dp else 3.dp)
+                    .size(if (accessible) 15.dp else 3.5.dp, if (accessible) 4.dp else 3.5.dp)
+                    .background(marker, CircleShape),
             )
         }
     }
 }
 
-/**
- * 8-vertex projected 3D perspective cuboid (`Front Face` at `zNear` + `Back Face` at `zFar = zNear + depthM`).
- */
-private data class Projected3DCuboid(
-    val fTL: NormalizedPoint,
-    val fTR: NormalizedPoint,
-    val fBR: NormalizedPoint,
-    val fBL: NormalizedPoint,
-    val bTL: NormalizedPoint,
-    val bTR: NormalizedPoint,
-    val bBR: NormalizedPoint,
-    val bBL: NormalizedPoint,
-    val showRightSideFace: Boolean,
+/** Camera-space basis for the measured box. Local +Z points from the near face into the scene. */
+internal data class Projected3DCuboid(
+    val half: Vec3,
+    val eye: Vec3,
+    val right: Vec3,
+    val down: Vec3,
+    val principal: Offset,
+    val focal: Offset,
+    val endInsets: Offset,
+    val corners: List<Offset>,
 ) {
-    val minTopV: Float get() = minOf(fTL.v, fTR.v, bTL.v, bTR.v)
-    val maxBottomV: Float get() = maxOf(fBL.v, fBR.v, bBL.v, bBR.v)
-    val centerU: Float get() = (minOf(fTL.u, bTL.u) + maxOf(fTR.u, bTR.u)) * 0.5f
+    val bounds = Rect(
+        corners.minOf { it.x }, corners.minOf { it.y },
+        corners.maxOf { it.x }, corners.maxOf { it.y },
+    )
+}
+
+/** Project all eight corners with one pinhole camera. The two scale factors register the
+ *  projection to the cropped detector footprint. Camera position and all three axes are
+ *  also sent to the volume shader so the overlays agree at every depth.
+ */
+private fun project3DPerspectiveCuboid(
+    roi: Roi, hazard: Hazard, measuredBody: TargetSilhouette? = null, unclippedBase: Float = roi.bottom,
+): Projected3DCuboid {
+    val sx = hazard.size.x.coerceAtLeast(0.12f)
+    val sy = hazard.size.y.coerceAtLeast(0.12f)
+    val sz = hazard.size.z.coerceIn(0.12f, 2.2f)
+    val half = Vec3(sx * 0.5f, sy * 0.5f, sz * 0.5f)
+    val range = hazard.distanceM.coerceAtLeast(0.35f) + half.z
+    // A close person's lower body often leaves the camera. An image crop must not
+    // become the bottom face, or we artificially converge the hands and feet.
+    val clippedBody = measuredBody != null && unclippedBase > 1f
+    val yaw = ((if (clippedBody) .115f else .19f) - hazard.azimuthDeg * (PI / 180.0).toFloat()).coerceIn(-.55f, .55f)
+    val nominalPitch = (atan2((1.60f - half.y).coerceAtLeast(0.15f), range) + 0.201f).coerceAtMost(0.53f)
+    val pitch = if (measuredBody == null) nominalPitch else {
+        // Limit perspective convergence by the spare width in every measured body band.
+        val radius = (roi.right - roi.left) * .5f
+        val center = (roi.left + roi.right) * .5f
+        val slack = (1..7).minOf { i ->
+            val span = max(center - measuredBody.left[i], measuredBody.right[i] - center)
+            ((radius - span) / radius - .03f) * 8f / (i + .5f)
+        }.coerceIn(.025f, .32f)
+        min(nominalPitch, min(if (clippedBody) .105f else .25f, atan2(slack * range, sy)))
+    }
+    val cy = cos(yaw)
+    val syaw = sin(yaw)
+    val cp = cos(pitch)
+    val sp = sin(pitch)
+    val right = Vec3(cy, 0f, syaw)
+    val down = Vec3(syaw * sp, cp, -cy * sp)
+    val forward = Vec3(-syaw * cp, sp, cy * cp)
+    val z = max(range, abs(forward.x) * half.x + sp * half.y + forward.z * half.z + 0.24f)
+    val eye = Vec3(-forward.x * z, -forward.y * z, -forward.z * z)
+    val plane = List(8) { i ->
+        val x = if (i % 4 == 0 || i % 4 == 3) -half.x else half.x
+        val y = if (i % 4 < 2) -half.y else half.y
+        val depth = if (i < 4) -half.z else half.z
+        val invZ = 1f / (z + x * forward.x + y * forward.y + depth * forward.z)
+        Offset(
+            (x * right.x + depth * right.z) * invZ,
+            (x * down.x + y * down.y + depth * down.z) * invZ,
+        )
+    }
+    val left = plane.minOf { it.x }
+    val top = plane.minOf { it.y }
+    val fx = (roi.right - roi.left) / (plane.maxOf { it.x } - left).coerceAtLeast(0.001f)
+    val fy = (unclippedBase - roi.top) / (plane.maxOf { it.y } - top).coerceAtLeast(0.001f)
+    val principal = Offset(roi.left - left * fx, roi.top - top * fy)
+    // DepthSpaceProjector publishes eight pairs of flanks plus crown and base.
+    // Keep one convex block. Only the two end slopes may follow narrower bands.
+    val contour = hazard.contourPolygon
+    val insets = if (contour.size == 18) {
+        fun span(row: Int) = abs(contour[1 + row].u - contour[17 - row].u)
+        val width = (1..6).maxOf(::span).coerceAtLeast(0.001f)
+        val topInset = (1f - span(0) / width).coerceIn(0f, 0.26f)
+        val baseInset = if (clippedBody) 0f else (1f - span(7) / width).coerceIn(0f, 0.14f)
+        Offset(topInset * half.x, baseInset * half.x)
+    } else Offset.Zero
+    return Projected3DCuboid(
+        half, eye, right, down, principal, Offset(fx, fy), insets,
+        plane.map { principal + Offset(it.x * fx, it.y * fy) },
+    )
+}
+
+/** Left and right silhouette intersections at eight heights. Empty or mesh-only contours
+ *  use the bounds. These are used for exposure only, never to derive a new detection. */
+internal data class TargetSilhouette(val left: FloatArray, val right: FloatArray)
+
+private fun targetSilhouette(points: List<NormalizedPoint>, bounds: Roi, pedestrian: Boolean = false): TargetSilhouette {
+    val left = FloatArray(8) { bounds.left }
+    val right = FloatArray(8) { bounds.right }
+    if (points.size >= 3) {
+        val top = points.minOf { it.v }
+        val bottom = points.maxOf { it.v }
+        for (index in 0..7) {
+            val v = top + (index + 0.5f) * (bottom - top) / 8f
+            var lo = Float.POSITIVE_INFINITY
+            var hi = Float.NEGATIVE_INFINITY
+            var prev = points.last()
+            for (p in points) {
+                if ((p.v > v) != (prev.v > v)) {
+                    val u = prev.u + (p.u - prev.u) * (v - prev.v) / (p.v - prev.v)
+                    lo = min(lo, u)
+                    hi = max(hi, u)
+                }
+                prev = p
+            }
+            if (hi > lo) {
+                left[index] = lo
+                right[index] = hi
+            }
+        }
+    }
+    // Undo the depth cluster’s safety padding for the exposure mask only. The geometry
+    // stays at the measured bounds. A softer falloff keeps sky out of the head region.
+    if (pedestrian && points.size != 18) {
+        for (i in 0..7) {
+            val center = (left[i] + right[i])*0.5f
+            val width = (right[i]-left[i])*0.5f
+            val limit = (bounds.right-bounds.left) * when (i) {
+                0 -> 0.22f
+                1 -> 0.41f
+                in 2..4 -> 0.48f
+                else -> 0.36f
+            }
+            val radius = min(width, limit)
+            left[i] = center - radius
+            right[i] = center + radius
+        }
+    }
+    return TargetSilhouette(left, right)
 }
 
 private data class SpatialTargetVisualItem(
@@ -627,32 +525,31 @@ private data class SpatialTargetVisualItem(
     val regularRoi: Roi,
     val cuboid3D: Projected3DCuboid?,
     val badgeText: String,
+    val distanceM: Float,
+    val silhouette: TargetSilhouette,
     val risk: RiskLevel,
     val isCriticalAlert: Boolean,
-    val sightBracketColor: Color,
+    val sightPrismColor: Color,
     val foamBright: Color,
     val foamMid: Color,
     val foamShadow: Color,
     val clinicalPrimary: Color,
-    val clinicalSecondaryRim: Color,
 )
+
+internal fun ElevationHazardMarker.heightText(): String {
+    val prefix = if (id == "elev_curb_crosswalk") "约 " else ""
+    return "$prefix${abs(heightDeltaCm)} cm"
+}
 
 private data class MappedElevationStrip(
-    val id: String,
+    val marker: ElevationHazardMarker,
     val left: NormalizedPoint,
     val right: NormalizedPoint,
-    val labelZh: String,
 )
 
-/**
- * Unified Spatial Scene Overlay strictly faithful to:
- * - **Scheme 1A (`SIGHTED` / `TOTALLY_BLIND`)**: Pure 4-corner L-brackets (`┌ ┐ / └ ┘`), small borderless
- *   frosted micro-tags, full-perspective emerald walkable carpet flowing from `v = 1.0` under the dock,
- *   and 3D perspective amber diagonal-chevron curb ramp (`路沿高差 15cm`).
- * - **Scheme 1B (`LOW_VISION` / `SEVERE_DARK`)**: Upright regular rounded-rectangle geometric volumes with
- *   dense 64-puff cottony perimeter cloud-foam cushion + misty center window + Clinical Color Profile &
- *   Triple-Redundancy `CRITICAL` double-notched 3 Hz slow pulse + depth-step physical structure edges.
- */
+private val minifiedWidth = 320.dp
+private val minifiedHeight = 184.dp
+
 @Composable
 fun SolclairSpatialSceneOverlay(
     userTier: AssistUserTier,
@@ -668,17 +565,61 @@ fun SolclairSpatialSceneOverlay(
     rangefinder: RangefinderReading,
     rawCameraBitmap: ImageBitmap?,
     slowPulseBrightPhase: Boolean,
+    passthroughVeil: Color = Color.Transparent,
     sourceFrameAspect: Float = 4f / 3f,
-    breathPhaseRad: Float = 0f,
+    topCueBounds: Rect = Rect.Zero,
+    occludedLeftCalloutOpen: Boolean = false,
+    occludedRightDrawerOpen: Boolean = false,
+    occludedBiopticOpen: Boolean = false,
+    readingWindow: ReadingWindow? = null,
+    readingPixels: ImageBitmap? = null,
+    zoom: Int = 4,
+    worldGeometry: Boolean = false,
+    rangeView: ImageProjection? = null,
+    cameraHazards: List<Hazard> = hazards,
+    cameraSigns: List<Salient2DDetection> = detections,
     modifier: Modifier = Modifier,
 ) {
     val isFoamBlockMode = userTier == AssistUserTier.LOW_VISION || userTier == AssistUserTier.SEVERE_DARK
+    val backdrop = LocalOpticalGlassBackdrop.current
+    val agslPipeline = rememberAgslGlassPipeline()
+    var overlayOriginInRoot by remember { mutableStateOf(Offset.Zero) }
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .onGloballyPositioned { coords ->
+                overlayOriginInRoot = coords.boundsInRoot().topLeft
+            },
+    ) {
         val density = LocalDensity.current
         val widthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
         val heightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
         val dstAspect = (widthPx / heightPx).coerceIn(1.0f, 2.4f)
+
+        val safeSideInsetPx = with(density) { 166.dp.toPx() }
+        val safeRightLimitPx = if (occludedRightDrawerOpen) {
+            (widthPx - with(density) { 456.dp.toPx() }).coerceAtLeast(safeSideInsetPx + 120f)
+        } else {
+            (widthPx - safeSideInsetPx).coerceAtLeast(safeSideInsetPx + 120f)
+        }
+        val safeTopInsetPx = with(density) { (if (isFoamBlockMode) 34.dp else 74.dp).toPx() }
+        val safeBottomLimitPx = (heightPx - with(density) { (if (isFoamBlockMode) 40.dp else 94.dp).toPx() }).coerceAtLeast(safeTopInsetPx + 80f)
+
+        val biopticRectPx = if (occludedBiopticOpen) {
+            val bw = with(density) { 304.dp.toPx() }
+            val bh = with(density) { 174.dp.toPx() }
+            val shiftPx = if (lowVisionSubType == LowVisionSubType.CENTRAL_SCOTOMA_AMD) {
+                with(density) { 185.dp.toPx() }
+            } else {
+                0f
+            }
+            val bl = widthPx * 0.5f - bw * 0.5f + shiftPx
+            val bt = with(density) { AccessibleOrnament.lensTop.toPx() }
+            Rect(bl, bt, bl + bw, bt + bh)
+        } else {
+            null
+        }
 
         val targetItems = remember(
             hazards,
@@ -702,83 +643,126 @@ fun SolclairSpatialSceneOverlay(
             )
         }
 
-        val mappedWalkway = remember(walkableOverlay, sourceFrameAspect, dstAspect, targetSearchCategory) {
-            if (targetSearchCategory != null && targetSearchCategory != TargetSearchCategory.STAIRS_OR_STEP) {
-                null
-            } else {
-                walkableOverlay?.takeIf { it.isVisible }?.polygon?.mapIndexed { idx, pt ->
-                    val m = mapUvForCenterCrop(pt.u, pt.v, sourceFrameAspect, dstAspect)
-                    // Bottom vertices (idx 0 and last) anchor cleanly at v = 1.00 so carpet flows beneath dock!
-                    val vClamped = if (idx == 0 || idx == walkableOverlay.polygon.lastIndex) {
-                        1.0f
-                    } else {
-                        m.v.coerceIn(0.54f, 0.92f)
-                    }
-                    NormalizedPoint(m.u.coerceIn(0.10f, 0.90f), vClamped)
+        val ground = remember(walkableOverlay, targetSearchCategory, sourceFrameAspect, dstAspect, widthPx, heightPx) {
+            if (walkableOverlay?.isVisible == true) {
+                walkableOverlay.polygon.map {
+                    val p = mapUvForCenterCrop(it.u, it.v, sourceFrameAspect, dstAspect)
+                    Offset(p.u * widthPx, p.v * heightPx)
                 }
-            }
+            } else emptyList()
         }
 
         val mappedElevations = remember(elevationMarkers, sourceFrameAspect, dstAspect, targetSearchCategory) {
-            val filtered = if (targetSearchCategory != null && !targetSearchCategory.matchesElevationMarker()) {
-                emptyList()
-            } else {
-                elevationMarkers.take(1)
-            }
-            filtered.map { em ->
-                val l = mapUvForCenterCrop(em.leftPoint.u, em.leftPoint.v, sourceFrameAspect, dstAspect)
-                val r = mapUvForCenterCrop(em.rightPoint.u, em.rightPoint.v, sourceFrameAspect, dstAspect)
-                val bandV = ((l.v + r.v) * 0.5f).coerceIn(0.55f, 0.69f)
-                MappedElevationStrip(
-                    id = em.id,
-                    left = NormalizedPoint(l.u.coerceIn(0.22f, 0.44f), bandV),
-                    right = NormalizedPoint(r.u.coerceIn(0.56f, 0.78f), bandV),
-                    labelZh = em.labelZh,
-                )
+            elevationMarkers.sortedBy { it.distanceM }.take(2).mapNotNull { marker ->
+                val a = mapUvForCenterCrop(marker.leftPoint.u, marker.leftPoint.v, sourceFrameAspect, dstAspect)
+                val b = mapUvForCenterCrop(marker.rightPoint.u, marker.rightPoint.v, sourceFrameAspect, dstAspect)
+                if (abs(b.u-a.u) <= 0.002f || min(a.v,b.v) >= 0.995f) null
+                else MappedElevationStrip(marker, if (a.u < b.u) a else b, if (a.u < b.u) b else a)
             }
         }
 
-        val mappedDepthEdges = remember(depthEdgeSegments, sourceFrameAspect, dstAspect, isFoamBlockMode, targetSearchCategory) {
-            if (!isFoamBlockMode || targetSearchCategory != null) {
-                emptyList()
-            } else {
-                depthEdgeSegments.take(24).map { seg ->
-                    seg.copy(
-                        start = mapUvForCenterCrop(seg.start.u, seg.start.v, sourceFrameAspect, dstAspect),
-                        end = mapUvForCenterCrop(seg.end.u, seg.end.v, sourceFrameAspect, dstAspect),
-                    )
+        val foreground = remember(targetItems, widthPx, heightPx) {
+            Path().apply {
+                for (item in targetItems) {
+                    if (item.cuboid3D == null) continue
+                    val r = item.regularRoi
+                    val outline = item.silhouette
+                    fun row(i: Int) = (r.top + (r.bottom-r.top)*(i+0.5f)/8f)*heightPx
+                    moveTo(outline.left[0]*widthPx, r.top*heightPx)
+                    for (i in 0..7) lineTo(outline.left[i]*widthPx, row(i))
+                    lineTo(outline.left[7]*widthPx, r.bottom*heightPx)
+                    lineTo(outline.right[7]*widthPx, r.bottom*heightPx)
+                    for (i in 7 downTo 0) lineTo(outline.right[i]*widthPx, row(i))
+                    lineTo(outline.right[0]*widthPx, r.top*heightPx)
+                    close()
                 }
             }
         }
+        // The compositor owns live passthrough pixels. Leave openings in the tint so
+        // targets stay visible without copying or reading back the headset camera.
+        val openings = remember(foreground, targetItems, passthroughVeil) {
+            if (passthroughVeil.alpha > 0.01f) Path().apply {
+                addPath(foreground)
+                for (item in targetItems) {
+                    if (item.cuboid3D != null) continue
+                    val r = item.regularRoi
+                    val rect = Rect(r.left*widthPx, r.top*heightPx, r.right*widthPx, r.bottom*heightPx)
+                    addRoundRect(RoundRect(rect, CornerRadius(rect.minDimension*0.24f)))
+                }
+            } else null
+        }
+        val stopAtBoundary = walkableOverlay?.isStopBeforeRedOrDrop == true ||
+            detections.any { it.category == VisualSignCategory.TRAFFIC_LIGHT_RED } ||
+            elevationMarkers.any { it.isDropOff }
+        val mappedDepthEdges = remember(
+            depthEdgeSegments,
+            mappedElevations,
+            targetItems,
+            sourceFrameAspect,
+            dstAspect,
+            isFoamBlockMode,
+            targetSearchCategory,
+        ) {
+            if (!isFoamBlockMode || mappedElevations.isNotEmpty()) {
+                emptyList()
+            } else {
+                depthEdgeSegments
+                    .map { seg ->
+                        seg.copy(
+                            start = mapUvForCenterCrop(seg.start.u, seg.start.v, sourceFrameAspect, dstAspect),
+                            end = mapUvForCenterCrop(seg.end.u, seg.end.v, sourceFrameAspect, dstAspect),
+                        )
+                    }
+                    .filter { seg ->
+                        val midV = (seg.start.v + seg.end.v) * 0.5f
+                        val midU = (seg.start.u + seg.end.u) * 0.5f
+                        val dx = abs(seg.end.u - seg.start.u)
+                        val dy = abs(seg.end.v - seg.start.v)
+                        val insideAnyCuboid = targetItems.any { item ->
+                            midU in (item.regularRoi.left - 0.03f)..(item.regularRoi.right + 0.03f) &&
+                                midV in (item.regularRoi.top - 0.03f)..(item.regularRoi.bottom + 0.03f)
+                        }
+                        !insideAnyCuboid &&
+                            midV in 0.67f..0.78f &&
+                            seg.start.u in 0.30f..0.70f &&
+                            seg.end.u in 0.30f..0.70f &&
+                            dx in 0.06f..0.16f &&
+                            dy <= 0.022f
+                    }
+                    .take(3)
+            }
+        }
 
+        if (openings != null) {
+            // Feather just the veil. The independent passthrough image stays in focus.
+            Canvas(modifier = Modifier.fillMaxSize().blur(7.dp)) {
+                clipPath(openings, ClipOp.Difference) { drawRect(passthroughVeil) }
+            }
+        }
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
 
-            // 1. Full-Perspective Emerald Walkable Safe Corridor Carpet (flows from v=1.0 beneath the glass dock!)
-            if (mappedWalkway != null && mappedWalkway.size >= 4) {
-                drawFullPerspectiveWalkableCarpet(
-                    poly = mappedWalkway,
-                    w = w,
-                    h = h,
-                    isFoamMode = isFoamBlockMode,
-                    lightBackdrop = isFoamBlockMode && clinicalProfile.isLightBackdrop,
-                )
+            // The sampled solid replaces the floor at each ray hit. A second silhouette
+            // cutout would leave an angular notch under its rounded base.
+            fun DrawScope.floorLighting() {
+                if (ground.isNotEmpty()) {
+                    drawGroundLight(
+                        agslPipeline, backdrop, ground, stopAtBoundary,
+                        isFoamBlockMode, isFoamBlockMode && clinicalProfile.isLightBackdrop,
+                    )
+                }
+                for (strip in mappedElevations) {
+                    drawLuminousCurbHorizonRibbon(strip, w, h, isFoamBlockMode, clinicalProfile)
+                }
             }
 
-            // 2. 3D Perspective Curb Diagonal-Chevron Hazard Ramp (matching solclair_scheme1a & 1b)
-            for (strip in mappedElevations) {
-                drawPerspectiveCurbChevronRamp(
-                    strip = strip,
-                    w = w,
-                    h = h,
-                    isFoamMode = isFoamBlockMode,
-                    clinicalProfile = clinicalProfile,
-                    pulseBright = slowPulseBrightPhase,
-                )
+            if (isFoamBlockMode && backdrop.sharpAndroidBitmap != null && agslPipeline.crystalShader != null) {
+                floorLighting()
+            } else {
+                clipPath(foreground, ClipOp.Difference) { floorLighting() }
             }
 
-            // 3. World-Anchored 3D Depth-Discontinuity Physical Structure Edges (zero flat-texture noise)
             if (mappedDepthEdges.isNotEmpty()) {
                 drawDepthDiscontinuityStructureEdges(
                     edges = mappedDepthEdges,
@@ -789,178 +773,187 @@ fun SolclairSpatialSceneOverlay(
                 )
             }
 
-            // 4. Target Highlighting: True 3D Volumetric Cloud-Foam Cuboids (Low-Vision) vs 3D Stereoscopic Cuboid Brackets (Sighted)
-            for (item in targetItems) {
+            // Composite back to front. The solid and sighted wireframe share the same 3D transform.
+            for (item in targetItems.sortedByDescending { it.distanceM }) {
+                val roi = item.regularRoi
+                val bounds = Rect(roi.left*w, roi.top*h, roi.right*w, roi.bottom*h)
+                val box = item.cuboid3D
+                // Hardware cuboids are already world-locked ECS geometry with binocular disparity.
+                if (worldGeometry && box != null) continue
+                var filled = false
                 if (isFoamBlockMode) {
-                    if (item.cuboid3D != null) {
-                        drawVolumetric3DCloudFoamCuboid(
-                            item = item,
-                            cuboid = item.cuboid3D,
-                            w = w,
-                            h = h,
-                            clinicalProfile = clinicalProfile,
-                            pulseBright = slowPulseBrightPhase,
-                            breathPhaseRad = breathPhaseRad,
-                        )
-                    } else {
-                        drawDensePerimeterCloudFoamBlock(
-                            item = item,
-                            w = w,
-                            h = h,
-                            clinicalProfile = clinicalProfile,
-                            pulseBright = slowPulseBrightPhase,
-                            breathPhaseRad = breathPhaseRad,
-                        )
-                    }
-                } else {
-                    if (item.cuboid3D != null) {
-                        drawStereoscopic3DCuboidBrackets(
-                            item = item,
-                            cuboid = item.cuboid3D,
-                            w = w,
-                            h = h,
-                        )
-                    } else {
-                        drawPureFourCornerBrackets(
-                            item = item,
-                            w = w,
-                            h = h,
-                        )
-                    }
+                    val standard = clinicalProfile == ClinicalColorProfile.YELLOW_ON_BLACK
+                    val core = item.clinicalPrimary
+                    filled = drawCrystalVolume(
+                        pipeline = agslPipeline, backdrop = backdrop, viewOriginInRoot = overlayOriginInRoot,
+                        bounds = bounds, box = box,
+                        crystalBright = if (standard) item.foamBright else core,
+                        crystalMid = if (standard) item.foamMid else core,
+                        crystalShadow = if (standard) item.foamShadow else Color(core.red*0.63f, core.green*0.63f, core.blue*0.63f),
+                        pulseGain = if (item.isCriticalAlert && !slowPulseBrightPhase) 0.86f else 1.0f,
+                    )
+                }
+                if (box != null) {
+                    if (!filled) drawSpatialGlass3DPrismCuboid(item, box, w, h, isFoamBlockMode,
+                        clinicalProfile.takeIf { isFoamBlockMode })
+                } else if (!filled) {
+                    drawDelicateOpticalBrackets(item, w, h)
                 }
             }
 
-            // 5. Two-Point Passage Width Endpoints ONLY when width points are pinned (zero center circle!)
-            if (userTier == AssistUserTier.SIGHTED && rangefinder.enabled && rangefinder.anchorA != null) {
-                val ptA = mapUvForCenterCrop(0.36f, 0.64f, sourceFrameAspect, dstAspect)
+            // 4. Two-Point Passage Width Endpoints when pinned
+            if (userTier == AssistUserTier.SIGHTED && rangefinder.enabled && rangeView != null) {
+                fun projectPin(point: Vec3?) = point?.let {
+                    ImageSpace.visiblePin(rangeView, it, sourceFrameAspect, dstAspect)
+                }
+                val ptA = projectPin(rangefinder.anchorA) ?: return@Canvas
                 val ax = ptA.u * w
                 val ay = ptA.v * h
-                drawCircle(color = SolclairPalette.safePavementEdge, radius = 4.dp.toPx(), center = Offset(ax, ay))
-                if (rangefinder.anchorB != null) {
-                    val ptB = mapUvForCenterCrop(0.64f, 0.64f, sourceFrameAspect, dstAspect)
+                drawCircle(color = SolclairPalette.mintBadgeDot.copy(alpha = 0.28f), radius = 7.dp.toPx(), center = Offset(ax, ay))
+                drawCircle(color = Color.White, radius = 2.6.dp.toPx(), center = Offset(ax, ay))
+                val ptB = projectPin(rangefinder.anchorB)
+                if (ptB != null) {
                     val bx = ptB.u * w
                     val by = ptB.v * h
                     drawLine(
-                        color = SolclairPalette.safePavementEdge,
+                        color = Color(0x70FFFFFF),
                         start = Offset(ax, ay),
                         end = Offset(bx, by),
-                        strokeWidth = 1.8.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(9f, 6f)),
+                        strokeWidth = 1.1.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f)),
                     )
-                    drawCircle(color = SolclairPalette.safePavementEdge, radius = 4.dp.toPx(), center = Offset(bx, by))
+                    drawCircle(color = SolclairPalette.mintBadgeDot.copy(alpha = 0.28f), radius = 7.dp.toPx(), center = Offset(bx, by))
+                    drawCircle(color = Color.White, radius = 2.6.dp.toPx(), center = Offset(bx, by))
                 }
             }
         }
 
-        // 6. Clean Micro-Tags above Targets (High-Contrast in Low-Vision; Restraint Frosted Pill in Sighted)
-        val occupiedTagRects = ArrayList<Rect>(targetItems.size + mappedElevations.size)
-        for (item in targetItems) {
-            val badgeWpx = with(density) { (if (isFoamBlockMode) 158.dp else 132.dp).toPx() }
-            val badgeHpx = with(density) { (if (isFoamBlockMode) 30.dp else 24.dp).toPx() }
-            val anchorU = item.cuboid3D?.centerU ?: ((item.regularRoi.left + item.regularRoi.right) * 0.5f)
-            val topV = item.cuboid3D?.minTopV ?: item.regularRoi.top
-            val botV = item.cuboid3D?.maxBottomV ?: item.regularRoi.bottom
-            val centerX = anchorU * widthPx
-            val rawX = (centerX - badgeWpx * 0.5f).coerceIn(156f, (widthPx - badgeWpx - 156f).coerceAtLeast(156f))
-            var rawY = if (topV * heightPx > badgeHpx + 96f) {
-                topV * heightPx - badgeHpx - 10f
-            } else {
-                (botV * heightPx + 10f).coerceAtMost(heightPx - badgeHpx - 112f)
+        // Text may move to an unoccupied side of a target. The target itself never moves.
+        val labelStyle = if (isFoamBlockMode) {
+            PicoTheme.typography.labelLarge.copy(
+                fontWeight = FontWeight.Bold, fontSize = 19.sp, lineHeight = 24.sp,
+                fontFeatureSettings = "tnum",
+            )
+        } else PicoTheme.typography.labelMedium
+            .copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
+            .withLiquidGlassShadow()
+        val measure = rememberTextMeasurer()
+        val occupied = mutableListOf<Rect>()
+        val insetImage = rawCameraBitmap?.takeIf {
+            isFoamBlockMode && lowVisionSubType == LowVisionSubType.TUNNEL_VISION_MINIFY
+        }
+        if (insetImage != null) with(density) {
+            val x = (widthPx - minifiedWidth.toPx()) / 2
+            val y = (heightPx - minifiedHeight.toPx()) / 2
+            occupied += Rect(x, y, widthPx - x, heightPx - y).inflate(7.dp.toPx())
+        }
+        if (biopticRectPx != null) occupied += biopticRectPx
+        if (!topCueBounds.isEmpty) occupied += topCueBounds.translate(-overlayOriginInRoot)
+        if (occludedLeftCalloutOpen) with(density) {
+            val top = heightPx * 0.5f - 75.dp.toPx()
+            occupied += Rect(safeSideInsetPx, top, safeSideInsetPx + 308.dp.toPx(), top + 118.dp.toPx())
+        }
+        val gap = with(density) { 8.dp.toPx() }
+        val safe = Rect(safeSideInsetPx, safeTopInsetPx, safeRightLimitPx, safeBottomLimitPx)
+        // Prefer a location that survives the short listening cue. This is only
+        // a preference for labels, never an empty exclusion over printed text.
+        val listeningSlot = with(density) {
+            Rect(widthPx / 2 - 73.dp.toPx(), 30.dp.toPx(), widthPx / 2 + 73.dp.toPx(), 84.dp.toPx())
+        }
+        val targetBounds = targetItems.map { item ->
+            val roi = item.regularRoi
+            Rect(roi.left*widthPx, roi.top*heightPx, roi.right*widthPx, roi.bottom*heightPx)
+        }
+        fun place(text: String, anchor: Rect, sideFirst: Boolean): Rect? {
+            val measured = measure.measure(text, style = labelStyle, maxLines = 1).size
+            val w = measured.width + with(density) { (if (isFoamBlockMode) 44.dp else 32.dp).toPx() }
+            val h = max(measured.height + with(density) { 6.dp.toPx() },
+                with(density) { (if (isFoamBlockMode) 38.dp else 24.dp).toPx() })
+            if (w > safe.width || h > safe.height || !anchor.overlaps(safe)) return null
+            val cx = (anchor.center.x - w/2).coerceIn(safe.left, safe.right - w)
+            val cy = (anchor.center.y - h/2).coerceIn(safe.top, safe.bottom - h)
+            val above = Offset(cx, anchor.top - gap - h)
+            val below = Offset(cx, anchor.bottom + gap)
+            val right = Offset(anchor.right+gap, cy)
+            val left = Offset(anchor.left-gap-w, cy)
+            // Wider low-vision labels may still fit above a target beside the cue.
+            // Keep the anchor within the label span and never cover the object.
+            val lateral = if (isFoamBlockMode && !topCueBounds.isEmpty) {
+                val cue = topCueBounds.translate(-overlayOriginInRoot)
+                val origin = if (anchor.center.x < cue.center.x) cue.left-gap-w else cue.right+gap
+                listOf(Offset(origin, above.y)).filter { it.x <= anchor.center.x && it.x + w >= anchor.center.x }
+            } else emptyList()
+            val options = if (sideFirst) listOf(right, left, above) + lateral + below
+                else listOf(above) + lateral + listOf(below, right, left)
+            val ordered = if (isFoamBlockMode && topCueBounds.isEmpty && !sideFirst) {
+                options.sortedBy { Rect(it, Size(w, h)).overlaps(listeningSlot) }
+            } else options
+            for (origin in ordered) {
+                val candidate = Rect(origin, Size(w,h))
+                // Use the space beside the actual cue before switching a moving label to a side.
+                val topLimit = if ((origin == above || (isFoamBlockMode && origin.y == above.y)) && !topCueBounds.isEmpty) {
+                    with(density) { 28.dp.toPx() }
+                } else safe.top
+                if (candidate.left < safe.left || candidate.top < topLimit ||
+                    candidate.right > safe.right || candidate.bottom > safe.bottom) continue
+                if (occupied.any { it.inflate(gap*0.5f).overlaps(candidate) } ||
+                    targetBounds.any { it.overlaps(candidate) }) continue
+                occupied += candidate
+                return candidate
             }
-            rawY = rawY.coerceIn(96f, (heightPx - badgeHpx - 112f).coerceAtLeast(96f))
-
-            var candidate = Rect(rawX, rawY, rawX + badgeWpx, rawY + badgeHpx)
-            if (occupiedTagRects.any { it.overlaps(candidate) }) {
-                val shiftedY = (rawY - badgeHpx - 6f).coerceAtLeast(88f)
-                candidate = Rect(rawX, shiftedY, rawX + badgeWpx, shiftedY + badgeHpx)
+            return null
+        }
+        for ((index, item) in targetItems.withIndex()) {
+            val bounds = targetBounds[index]
+            val candidate = place(item.badgeText, bounds, item.cuboid3D == null) ?: continue
+            val dot = when {
+                item.isCriticalAlert -> SolclairPalette.coralBadgeDot
+                item.risk == RiskLevel.WARN -> SolclairPalette.goldBadgeDot
+                else -> SolclairPalette.mintBadgeDot
             }
-            occupiedTagRects += candidate
+            SpatialMeasureLabel(candidate, item.badgeText, dot, labelStyle, clinicalProfile.takeIf { isFoamBlockMode })
+        }
 
-            if (isFoamBlockMode) {
-                val tagBg = if (clinicalProfile.isLightBackdrop) Color(0xF0FFFFFF) else Color(0xEA0B0F18)
-                val tagBorder = if (item.isCriticalAlert) item.clinicalPrimary else item.clinicalPrimary.copy(alpha = 0.85f)
-                val tagFg = if (clinicalProfile.isLightBackdrop) Color(0xFF080808) else item.clinicalPrimary
-                Box(
-                    modifier = Modifier
-                        .offset { IntOffset(candidate.left.roundToInt(), candidate.top.roundToInt()) }
-                        .clip(RoundedCornerShape(15.dp))
-                        .background(tagBg)
-                        .border(1.5.dp, tagBorder, RoundedCornerShape(15.dp))
-                        .padding(horizontal = 12.dp, vertical = 5.dp),
-                ) {
-                    Text(
-                        text = item.badgeText,
-                        style = PicoTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = tagFg,
-                    )
-                }
-            } else {
-                // Sighted Mode: Restrained borderless-feel translucent frosted micro-pill (1:1 to solclair_scheme1a)
-                Box(
-                    modifier = Modifier
-                        .offset { IntOffset(candidate.left.roundToInt(), candidate.top.roundToInt()) }
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0x6E18202E))
-                        .border(0.85.dp, Color(0x78FFFFFF), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 10.dp, vertical = 3.5.dp),
-                ) {
-                    Text(
-                        text = item.badgeText,
-                        style = PicoTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                        color = Color.White,
-                    )
-                }
+        if (mappedElevations.isNotEmpty()) {
+            for (strip in mappedElevations) {
+                val marker = strip.marker
+                val title = (if (marker.isDropOff) "落差 " else "台阶 ") + marker.heightText()
+                val anchor = Rect(
+                    strip.left.u*widthPx, min(strip.left.v, strip.right.v)*heightPx - gap,
+                    strip.right.u*widthPx, max(strip.left.v, strip.right.v)*heightPx + gap,
+                )
+                // A sheet may occupy the far endpoint, leaving the middle of the ribbon visible.
+                val candidate = place(title, anchor, true) ?: run {
+                    val end = min(anchor.right,safe.right)
+                    val start = max(anchor.left,safe.left)
+                    val segment = Rect(max(start,end-safe.width*0.23f), anchor.top,end,anchor.bottom)
+                    if (segment.width > 0f) place(title,segment,false) else null
+                } ?: continue
+                SpatialMeasureLabel(candidate, title, SolclairPalette.goldBadgeDot, labelStyle, clinicalProfile.takeIf { isFoamBlockMode })
             }
         }
 
-        // 7. Curb Elevation Pill Centered Above the Perspective Curb Ramp
-        for (strip in mappedElevations) {
-            val badgeWpx = with(density) { 152.dp.toPx() }
-            val badgeHpx = with(density) { 26.dp.toPx() }
-            val midX = ((strip.left.u + strip.right.u) * 0.5f) * widthPx
-            val midY = ((strip.left.v + strip.right.v) * 0.5f) * heightPx
-            val bx = (midX - badgeWpx * 0.5f).coerceIn(24f, (widthPx - badgeWpx - 24f).coerceAtLeast(24f))
-            val by = (midY - badgeHpx - 14f).coerceIn(96f, (heightPx - badgeHpx - 116f).coerceAtLeast(96f))
-
-            if (isFoamBlockMode) {
-                val bg = if (clinicalProfile.isLightBackdrop) Color(0xF2FFFFFF) else Color(0xEC0B0F18)
-                val fg = if (clinicalProfile.isLightBackdrop) Color(0xFF0A0A0A) else clinicalProfile.warnRgba.toComposeColor()
-                Box(
-                    modifier = Modifier
-                        .offset { IntOffset(bx.roundToInt(), by.roundToInt()) }
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(bg)
-                        .border(1.5.dp, fg, RoundedCornerShape(14.dp))
-                        .padding(horizontal = 11.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        text = "↑↓ ${strip.labelZh}",
-                        style = PicoTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = fg,
-                    )
-                }
-            } else {
-                Box(
-                    modifier = Modifier
-                        .offset { IntOffset(bx.roundToInt(), by.roundToInt()) }
-                        .liquidGlass(cornerRadius = 13.dp, tone = LiquidGlassTone.NEUTRAL_FROST, borderWidth = 1.0.dp)
-                        .padding(horizontal = 11.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        text = "↑↓ ${strip.labelZh}",
-                        style = PicoTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                        color = Color.White,
-                    )
-                }
-            }
+        if (readingWindow != null && isFoamBlockMode) {
+            val exclusions = occupied + targetBounds + mappedElevations.map {
+                Rect(it.left.u * widthPx, min(it.left.v, it.right.v) * heightPx - gap,
+                    it.right.u * widthPx, max(it.left.v, it.right.v) * heightPx + gap)
+            } + hazards.filter { it.risk == RiskLevel.CRITICAL || it.semantic == SemanticClass.HUMAN }
+                .mapNotNull { it.imageRoi }.map { mapRoiForCenterCrop(it, sourceFrameAspect, dstAspect) }
+                .map { Rect(it.left * widthPx, it.top * heightPx, it.right * widthPx, it.bottom * heightPx) } +
+                detections.filter { it.category.isTrafficSignal }.map { mapRoiForCenterCrop(it.roi, sourceFrameAspect, dstAspect) }
+                    .map { Rect(it.left * widthPx, it.top * heightPx, it.right * widthPx, it.bottom * heightPx) }
+            AnchoredReadingWindow(
+                readingWindow, readingPixels, sourceFrameAspect, widthPx, heightPx,
+                safe, exclusions, clinicalProfile, lowVisionSubType, zoom,
+            )
         }
 
-        // 8. Glaucoma / RP Tunnel-Vision Central 0.42x Wide-Angle Minification Keyhole HUD
-        if (isFoamBlockMode && lowVisionSubType == LowVisionSubType.TUNNEL_VISION_MINIFY) {
+        // 7. Glaucoma / RP Tunnel-Vision 0.42x Wide-Angle Minification Keyhole
+        if (insetImage != null) {
             TunnelVisionMinificationKeyhole(
-                rawCameraBitmap = rawCameraBitmap,
-                hazards = hazards,
-                detections = detections,
+                rawCameraBitmap = insetImage,
+                hazards = cameraHazards,
+                detections = cameraSigns,
                 clinicalProfile = clinicalProfile,
                 modifier = Modifier.align(Alignment.Center),
             )
@@ -968,12 +961,161 @@ fun SolclairSpatialSceneOverlay(
     }
 }
 
+internal data class ReadingPanelLayout(
+    val frame: Roi,
+    val width: Dp,
+    val height: Dp,
+    val text: String?,
+    val style: TextStyle,
+    val pixels: ImageBitmap?,
+    val profile: ClinicalColorProfile,
+    val surface: com.blindassist.contracts.SurfaceHit?,
+    val stamp: com.blindassist.contracts.Stamp,
+)
+
+/** The Stage host can move this one sheet to a measured surface. Replay uses the same content inline. */
+internal val LocalReadingPanel = compositionLocalOf<((ReadingPanelLayout?) -> Unit)?> { null }
+
+@Composable
+private fun BoxScope.AnchoredReadingWindow(
+    reading: ReadingWindow,
+    pixels: ImageBitmap?,
+    srcAspect: Float,
+    width: Float,
+    height: Float,
+    safe: Rect,
+    occupied: List<Rect>,
+    profile: ClinicalColorProfile,
+    subType: LowVisionSubType,
+    zoom: Int,
+) {
+    val roi = reading.panelRoi ?: mapRoiForCenterCrop(reading.sourceRoi, srcAspect, width / height)
+    if (roi.right <= roi.left || roi.bottom <= roi.top) return
+    val density = LocalDensity.current
+    val measure = rememberTextMeasurer()
+    val phrase = reading.transcript.orEmpty()
+    val style = PicoTheme.typography.labelLarge.copy(
+        fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum, lnum",
+        letterSpacing = .35.sp,
+    )
+    val maxW = with(density) { 316.dp.toPx() }
+    val pad = with(density) { 21.dp.toPx() }
+    val preferred = when {
+        zoom >= 6 -> 72
+        zoom <= 2 -> 46
+        else -> 60
+    }
+    // Reduce type only while legibility is preserved. Never ellipsize a numeric string.
+    val font = if (phrase.isNotEmpty()) (preferred downTo 30 step 2).firstOrNull { sp ->
+        val s = style.copy(fontSize = sp.sp, lineHeight = (sp * 1.22f).sp)
+        measure.measure(phrase, style = s, maxLines = 1).size.width + 2 * pad <= maxW
+    } else null
+    if (font == null && pixels == null) return
+    val type = style.copy(fontSize = (font ?: 30).sp, lineHeight = ((font ?: 30) * 1.22f).sp)
+    val measured = if (font != null) measure.measure(phrase, style = type, maxLines = 1).size else null
+    val w = if (measured != null) max(measured.width + 2 * pad, with(density) { 126.dp.toPx() })
+        else min(maxW, max((roi.right - roi.left) * width * 2.75f, with(density) { 176.dp.toPx() }))
+    val h = if (measured != null) measured.height + with(density) { 19.dp.toPx() }
+        else (w * reading.enlargedPixels.height / reading.enlargedPixels.width + with(density) { 18.dp.toPx() })
+            .coerceIn(with(density) { 74.dp.toPx() }, with(density) { 132.dp.toPx() })
+    fun Rect.unitBounds() = ImageSpace.clipped(left / width, top / height, right / width, bottom / height)
+    val reserved = occupied.mapNotNull { it.unitBounds() }
+    val frame = ReadingPlacement.place(
+        source = roi, width = w / width, height = h / height, safe = safe.unitBounds() ?: return,
+        reserved = reserved, peripheral = subType == LowVisionSubType.CENTRAL_SCOTOMA_AMD,
+    ) ?: return
+    val x = frame.left * width
+    val y = frame.top * height
+    val accent = profile.controlAccent
+    val target = Rect(roi.left * width, roi.top * height, roi.right * width, roi.bottom * height)
+    val window = Rect(x, y, x + w, y + h)
+    if (!window.contains(target.center) && occupied.none { it.overlaps(target) }) {
+        Canvas(Modifier.fillMaxSize()) {
+            val markerY = target.bottom + 3.dp.toPx()
+            val start = Offset(target.left, markerY)
+            val end = Offset(target.right, markerY)
+            drawLine(Color(0xCC09111E), start, end, 4.dp.toPx(), cap = StrokeCap.Round)
+            drawLine(accent, start, end, 2.4.dp.toPx(), cap = StrokeCap.Round)
+            val from = Offset(target.center.x, markerY)
+            val to = Offset(from.x.coerceIn(window.left, window.right), from.y.coerceIn(window.top, window.bottom))
+            val pathBox = Rect(min(from.x, to.x), min(from.y, to.y), max(from.x, to.x), max(from.y, to.y))
+            if (occupied.none { it.overlaps(pathBox.inflate(3.dp.toPx())) }) {
+                drawLine(accent.copy(alpha = .80f), from, to, 1.25.dp.toPx(), cap = StrokeCap.Round)
+            }
+        }
+    }
+    val layout = ReadingPanelLayout(
+        frame, with(density) { w.toDp() }, with(density) { h.toDp() },
+        phrase.takeIf { font != null }, type, pixels.takeIf { font == null }, profile,
+        reading.surface, reading.enlargedPixels.stamp,
+    )
+    val present = LocalReadingPanel.current
+    if (present != null && layout.surface != null) {
+        DisposableEffect(present) { onDispose { present(null) } }
+        SideEffect { present(layout) }
+    } else {
+        ReadingPanel(layout, Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) })
+    }
+}
+
+@Composable
+internal fun ReadingPanel(layout: ReadingPanelLayout, modifier: Modifier = Modifier) {
+    val phrase = layout.text
+    Box(
+        modifier = modifier.size(layout.width, layout.height)
+            .glassEffect(spec = layout.profile.readableGlass(), cornerRadius = 24.dp)
+            .semantics { contentDescription = if (phrase == null) "原文放大" else "放大文字 $phrase" },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (phrase != null) {
+            Text(text = phrase, style = layout.style, maxLines = 1, color = layout.profile.controlAccent)
+        } else if (layout.pixels != null) {
+            Image(
+                bitmap = layout.pixels, contentDescription = null, contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize().padding(10.dp).clip(RoundedCornerShape(14.dp)),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SpatialMeasureLabel(
+    frame: Rect,
+    title: String,
+    accent: Color,
+    style: TextStyle,
+    profile: ClinicalColorProfile?,
+) {
+    val density = LocalDensity.current
+    val enhanced = profile != null
+    val positive = profile?.isLightBackdrop == true
+    val marker = when {
+        !positive -> accent
+        accent == SolclairPalette.coralBadgeDot -> Color(0xFFBD1631)
+        accent == SolclairPalette.goldBadgeDot -> Color(0xFF985300)
+        else -> Color(0xFF00705B)
+    }
+    Row(
+        modifier = Modifier
+            .offset { IntOffset(frame.left.roundToInt(), frame.top.roundToInt()) }
+            .size(with(density) { frame.width.toDp() }, with(density) { frame.height.toDp() })
+            .glassEffect(
+                spec = profile?.readableGlass(positive) ?: GlassEffectSpec.Regular,
+                cornerRadius = if (enhanced) 24.dp else 16.dp,
+            ),
+        horizontalArrangement = Arrangement.spacedBy(if (enhanced) 8.dp else 6.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(if (enhanced) 8.dp else 5.dp).background(marker, CircleShape))
+        Text(
+            text = title, style = style, maxLines = 1,
+            color = if (positive) AccessibleOrnament.ink else profile?.controlAccent ?: Color.White,
+        )
+    }
+}
+
 /**
- * Bioptic Telescope Floating Magnifier Window (`2x / 4x / 6x` Adaptive Binarized High-Contrast Reader):
- * Keeps full-field VST at 1:1 scale to prevent Vestibulo-Ocular Reflex (VOR) walking vertigo while floating
- * a high-contrast binarized reading lens in the upper brow zone (or shifted to the right-upper Preferred
- * Retinal Locus when `LowVisionSubType.CENTRAL_SCOTOMA_AMD` is active). Automatically parks when walking
- * faster than `0.55 m/s`.
+ * Sleek Thin-Bezel Crystal Liquid Glass Bioptic Reading Loupe (`2x / 4x / 6x` Adaptive Binarized Reader).
  */
 @Composable
 fun BiopticTelescopeFloatingWindow(
@@ -982,25 +1124,18 @@ fun BiopticTelescopeFloatingWindow(
     vorMotionSuppressed: Boolean,
     clinicalProfile: ClinicalColorProfile,
     lowVisionSubType: LowVisionSubType,
-    summaryText: String?,
     modifier: Modifier = Modifier,
 ) {
-    val accent = clinicalProfile.warnRgba.toComposeColor()
-    val bg = if (clinicalProfile.isLightBackdrop) Color(0xF6FFFFFF) else Color(0xF2070A10)
-    val fg = if (clinicalProfile.isLightBackdrop) Color(0xFF0A0A0A) else accent
-
     if (vorMotionSuppressed) {
         Box(
             modifier = modifier
-                .clip(RoundedCornerShape(16.dp))
-                .background(bg)
-                .border(1.8.dp, accent, RoundedCornerShape(16.dp))
-                .padding(horizontal = 14.dp, vertical = 7.dp),
+                .glassEffect(spec = clinicalProfile.readableGlass(), cornerRadius = 22.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
             Text(
-                text = "行进防晕保护：步行 > 0.55m/s 已暂收 ${zoomFactor}x 放大窗 (驻足自动展开)",
-                style = PicoTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                color = fg,
+                text = "行进防眩晕 · 已暂收 ${zoomFactor}× 镜",
+                style = PicoTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontSize = 18.sp, lineHeight = 22.sp),
+                color = clinicalProfile.controlAccent,
             )
         }
         return
@@ -1008,76 +1143,43 @@ fun BiopticTelescopeFloatingWindow(
 
     if (biopticBitmap == null) return
 
-    val prlHint = if (lowVisionSubType == LowVisionSubType.CENTRAL_SCOTOMA_AMD) " · PRL偏心映射" else ""
+    val prlHint = if (lowVisionSubType == LowVisionSubType.CENTRAL_SCOTOMA_AMD) " · PRL" else ""
     Box(
         modifier = modifier
-            .size(width = 304.dp, height = 166.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(bg)
-            .border(2.2.dp, accent, RoundedCornerShape(20.dp)),
+            .size(width = 296.dp, height = 164.dp)
+            .glassEffect(spec = GlassEffectSpec.DeepContrastSmoke, cornerRadius = 22.dp)
+            .padding(7.dp),
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(if (clinicalProfile.isLightBackdrop) Color(0xFFEAECEF) else Color(0xFF101622))
-                    .padding(horizontal = 12.dp, vertical = 5.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "双焦点放大镜 ${zoomFactor}x · 二值化反色$prlHint",
-                    style = PicoTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = fg,
-                )
-                Text(
-                    text = clinicalProfile.shortTagZh,
-                    style = PicoTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = if (clinicalProfile.isLightBackdrop) Color(0xFF111111) else Color.White,
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .padding(6.dp)
-                    .clip(RoundedCornerShape(12.dp)),
-            ) {
-                Image(
-                    bitmap = biopticBitmap,
-                    contentDescription = "双焦点二值化局部阅读放大窗",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                if (!summaryText.isNullOrBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(4.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xD805070C))
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                    ) {
-                        Text(
-                            text = summaryText.take(22),
-                            style = PicoTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = if (clinicalProfile.isLightBackdrop) Color.White else accent,
-                        )
-                    }
-                }
-            }
+        Image(
+            bitmap = biopticBitmap,
+            contentDescription = "双焦点二值化局部阅读放大窗",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(16.dp)),
+        )
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(6.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(clinicalProfile.biopticTextBgRgba.toComposeColor().copy(alpha = 0.87f))
+                .padding(horizontal = 9.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "${zoomFactor}×$prlHint · ${clinicalProfile.shortTagZh}",
+                style = PicoTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontSize = 17.sp, lineHeight = 21.sp),
+                color = clinicalProfile.controlAccent,
+            )
         }
     }
 }
 
-/**
- * Glaucoma / Retinitis Pigmentosa Tunnel-Vision Wide-Angle Minification Keyhole (`0.42x` compressed
- * central 16° window): pulls peripheral `-60°..+60°` hazards and wide-angle camera context directly
- * into the surviving central macular keyhole instead of magnifying them out of sight.
- */
 @Composable
 private fun TunnelVisionMinificationKeyhole(
-    rawCameraBitmap: ImageBitmap?,
+    rawCameraBitmap: ImageBitmap,
     hazards: List<Hazard>,
     detections: List<Salient2DDetection>,
     clinicalProfile: ClinicalColorProfile,
@@ -1085,68 +1187,49 @@ private fun TunnelVisionMinificationKeyhole(
 ) {
     val warnCol = clinicalProfile.warnRgba.toComposeColor()
     val critCol = clinicalProfile.criticalPrimaryRgba.toComposeColor()
-    val bgCol = if (clinicalProfile.isLightBackdrop) Color(0xEEFFFFFF) else Color(0xE6060A12)
 
     Box(
         modifier = modifier
-            .size(width = 330.dp, height = 192.dp)
-            .clip(RoundedCornerShape(22.dp))
-            .background(bgCol)
-            .border(2.2.dp, warnCol, RoundedCornerShape(22.dp)),
+            .size(width = minifiedWidth, height = minifiedHeight)
+            .glassEffect(spec = GlassEffectSpec.DeepContrastSmoke, cornerRadius = 22.dp)
+            .padding(7.dp),
     ) {
-        if (rawCameraBitmap != null) {
-            Image(
-                bitmap = rawCameraBitmap,
-                contentDescription = "管状视野 90° 广角中心微缩视窗",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize().padding(4.dp).clip(RoundedCornerShape(18.dp)),
-            )
-        }
+        Image(
+            bitmap = rawCameraBitmap,
+            contentDescription = "管状视野广角微缩窗",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp)),
+        )
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            // Compress -65°..+65° peripheral hazards onto the central minified radar strip
-            for (hz in hazards.filter { it.risk != RiskLevel.UNKNOWN }.take(5)) {
-                val normX = (0.5f + (hz.azimuthDeg / 130f)).coerceIn(0.08f, 0.92f)
-                val normY = (0.86f - (hz.distanceM.coerceIn(0.6f, 4.5f) / 4.5f) * 0.62f).coerceIn(0.18f, 0.86f)
+            // The inset uses Fit, including the letterbox. Place markers in the
+            // source image coordinates instead of estimating a screen y from range.
+            val scale = min(size.width / rawCameraBitmap.width, size.height / rawCameraBitmap.height)
+            val w = rawCameraBitmap.width * scale
+            val h = rawCameraBitmap.height * scale
+            fun at(r: Roi): Offset {
+                val center = ImageSpace.center(r)
+                return Offset(size.width * .5f + (center.u - .5f) * w, size.height * .5f + (center.v - .5f) * h)
+            }
+            for (hz in hazards.filter { it.risk == RiskLevel.WARN || it.risk == RiskLevel.CRITICAL }.take(5)) {
+                val p = at(hz.imageRoi ?: continue)
                 val col = if (hz.risk == RiskLevel.CRITICAL) critCol else warnCol
-                drawCircle(color = col.copy(alpha = 0.34f), radius = 14.dp.toPx(), center = Offset(normX * w, normY * h))
-                drawCircle(color = col, radius = 6.dp.toPx(), center = Offset(normX * w, normY * h))
+                drawCircle(color = col.copy(alpha = 0.30f), radius = 11.dp.toPx(), center = p)
+                drawCircle(color = col, radius = 4.5.dp.toPx(), center = p)
             }
             for (det in detections.take(2)) {
-                val cx = ((det.roi.left + det.roi.right) * 0.5f) * w
-                val cy = ((det.roi.top + det.roi.bottom) * 0.5f) * h
+                val p = at(det.roi)
                 drawRoundRect(
                     color = warnCol,
-                    topLeft = Offset(cx - 12.dp.toPx(), cy - 10.dp.toPx()),
-                    size = Size(24.dp.toPx(), 20.dp.toPx()),
+                    topLeft = Offset(p.x - 10.dp.toPx(), p.y - 8.dp.toPx()),
+                    size = Size(20.dp.toPx(), 16.dp.toPx()),
                     cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
-                    style = Stroke(width = 2.dp.toPx()),
+                    style = Stroke(width = 1.4.dp.toPx()),
                 )
             }
-        }
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 6.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xCC000000))
-                .padding(horizontal = 9.dp, vertical = 2.dp),
-        ) {
-            Text(
-                text = "管状视野 0.42x 广角微缩窗 (周边±65°障碍汇入中心)",
-                style = PicoTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = warnCol,
-            )
         }
     }
 }
 
-/**
- * Sighted-Developer Clinical Vision-Impairment Simulation Overlay (OFF by default).
- * Lets sighted testers experience AMD central scotoma, glaucoma tunnel vision, cataract haze/blue-loss,
- * and rod-only achromatopsia directly inside the headset.
- */
 @Composable
 fun ClinicalImpairmentSimulationOverlay(
     simMode: VisionImpairmentSimMode,
@@ -1160,9 +1243,7 @@ fun ClinicalImpairmentSimulationOverlay(
         val cy = h * 0.50f
         when (simMode) {
             VisionImpairmentSimMode.OFF -> Unit
-
             VisionImpairmentSimMode.MACULAR_SCOTOMA_AMD -> {
-                // Irregular central ~17° dark metamorphopsia scotoma blocking central fixation
                 val rMain = min(w, h) * 0.23f
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -1176,20 +1257,8 @@ fun ClinicalImpairmentSimulationOverlay(
                     radius = rMain,
                     center = Offset(cx, cy),
                 )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        0.0f to Color(0xD80A0B0F),
-                        1.0f to Color.Transparent,
-                        center = Offset(cx + rMain * 0.28f, cy - rMain * 0.18f),
-                        radius = rMain * 0.65f,
-                    ),
-                    radius = rMain * 0.65f,
-                    center = Offset(cx + rMain * 0.28f, cy - rMain * 0.18f),
-                )
             }
-
             VisionImpairmentSimMode.TUNNEL_GLAUCOMA -> {
-                // Narrow ~18° surviving central keyhole surrounded by deep peripheral vision loss
                 val tunnelR = min(w, h) * 0.24f
                 val outerR = max(w, h) * 0.78f
                 drawRect(
@@ -1203,180 +1272,68 @@ fun ClinicalImpairmentSimulationOverlay(
                     ),
                 )
             }
-
             VisionImpairmentSimMode.CATARACT_HAZE_BLUE_LOSS -> {
-                // Brunescent yellow-brown milky lens scatter + contrast wash-out + glare bloom
                 drawRect(color = Color(0x6E8E7B52))
-                drawRect(
-                    brush = Brush.radialGradient(
-                        0.0f to Color(0x44FFF6DC),
-                        0.65f to Color(0x30C8B68E),
-                        1.0f to Color(0x487A6842),
-                        center = Offset(cx, h * 0.34f),
-                        radius = max(w, h) * 0.65f,
-                    ),
-                )
             }
-
             VisionImpairmentSimMode.ACHROMATOPSIA_GRAY -> {
-                // Photophobic dazzling white glare veil simulating cone-absent rod saturation
                 drawRect(color = Color(0x46E8ECF2))
             }
         }
     }
 }
 
-private fun DrawScope.drawFullPerspectiveWalkableCarpet(
-    poly: List<NormalizedPoint>,
-    w: Float,
-    h: Float,
-    isFoamMode: Boolean,
-    lightBackdrop: Boolean,
-) {
-    val path = Path().apply {
-        moveTo(poly[0].u * w, poly[0].v * h)
-        for (i in 1 until poly.size) {
-            lineTo(poly[i].u * w, poly[i].v * h)
-        }
-        close()
-    }
-    val topY = (poly.minOf { it.v } * h).coerceAtLeast(0f)
-    val botY = (poly.maxOf { it.v } * h).coerceAtLeast(topY + 16f)
-
-    if (lightBackdrop) {
-        drawPath(
-            path = path,
-            color = Color(0x28005544),
-        )
-        drawPath(
-            path = path,
-            color = Color(0xAA00382B),
-            style = Stroke(width = 2.0.dp.toPx()),
-        )
-        return
-    }
-
-    val boost = if (isFoamMode) 1.18f else 1.0f
-    drawPath(
-        path = path,
-        brush = Brush.verticalGradient(
-            colors = listOf(
-                SolclairPalette.safePavementFar.copy(alpha = (SolclairPalette.safePavementFar.alpha * boost).coerceAtMost(0.38f)),
-                SolclairPalette.safePavementMid.copy(alpha = (SolclairPalette.safePavementMid.alpha * boost).coerceAtMost(0.46f)),
-                SolclairPalette.safePavementNear.copy(alpha = (SolclairPalette.safePavementNear.alpha * boost).coerceAtMost(0.54f)),
-            ),
-            startY = topY,
-            endY = botY,
-        ),
-    )
-
-    // Clean perspective side borders along left and right pavement edges (matching solclair_scheme1a & 1b)
-    if (poly.size == 6) {
-        val leftEdge = Path().apply {
-            moveTo(poly[0].u * w, poly[0].v * h)
-            lineTo(poly[1].u * w, poly[1].v * h)
-            lineTo(poly[2].u * w, poly[2].v * h)
-        }
-        val rightEdge = Path().apply {
-            moveTo(poly[5].u * w, poly[5].v * h)
-            lineTo(poly[4].u * w, poly[4].v * h)
-            lineTo(poly[3].u * w, poly[3].v * h)
-        }
-        for (edge in listOf(leftEdge, rightEdge)) {
-            if (isFoamMode) {
-                drawPath(
-                    path = edge,
-                    color = SolclairPalette.safePavementEdge.copy(alpha = 0.34f),
-                    style = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round),
-                )
-            }
-            drawPath(
-                path = edge,
-                color = SolclairPalette.safePavementEdge.copy(alpha = if (isFoamMode) 0.90f else 0.62f),
-                style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round),
-            )
-        }
-    }
-}
-
-/**
- * 3D perspective foreshortened curb bevel hazard ramp (`solclair_scheme1a` diagonal gold-amber chevrons).
- */
-private fun DrawScope.drawPerspectiveCurbChevronRamp(
+/** A short, signed riser at the measured curb, with a tapered reflection on its lower plane. */
+private fun DrawScope.drawLuminousCurbHorizonRibbon(
     strip: MappedElevationStrip,
     w: Float,
     h: Float,
     isFoamMode: Boolean,
     clinicalProfile: ClinicalColorProfile,
-    pulseBright: Boolean,
 ) {
-    val topL = Offset(strip.left.u * w, strip.left.v * h)
-    val topR = Offset(strip.right.u * w, strip.right.v * h)
-    val rampH = if (isFoamMode) 15.dp.toPx() else 18.dp.toPx()
-    val flareX = 16.dp.toPx()
-    val botL = Offset((topL.x - flareX).coerceAtLeast(8f), topL.y + rampH)
-    val botR = Offset((topR.x + flareX).coerceAtMost(w - 8f), topR.y + rampH)
-
-    val rampPoly = Path().apply {
-        moveTo(topL.x, topL.y)
-        lineTo(topR.x, topR.y)
-        lineTo(botR.x, botR.y)
-        lineTo(botL.x, botL.y)
+    val a = Offset(strip.left.u*w, strip.left.v*h)
+    val b = Offset(strip.right.u*w, strip.right.v*h)
+    val span = (b-a).getDistance()
+    if (span < 1f) return
+    val color = if (isFoamMode && clinicalProfile != ClinicalColorProfile.YELLOW_ON_BLACK) {
+        clinicalProfile.warnRgba.toComposeColor()
+    } else {
+        Color(0xFFFFBE54)
+    }
+    val highlight = if (isFoamMode && clinicalProfile.isLightBackdrop) color else SolclairPalette.horizonAmberCore
+    val rise = (h * strip.marker.heightDeltaCm * 0.004f / strip.marker.distanceM.coerceAtLeast(0.5f))
+        .coerceIn(3.dp.toPx(), 12.dp.toPx())
+    val normal = Offset(a.y-b.y, b.x-a.x) / span
+    val depth = normal * (if (strip.marker.isDropOff) rise else -rise)
+    val reflected = Path().apply {
+        moveTo(a.x,a.y)
+        lineTo(b.x,b.y)
+        val c = b + depth - (b-a)*0.024f
+        val d = a + depth + (b-a)*0.024f
+        lineTo(c.x,c.y)
+        lineTo(d.x,d.y)
         close()
     }
-
-    val chevronCol = if (isFoamMode) {
-        val base = clinicalProfile.warnRgba.toComposeColor()
-        if (!pulseBright && clinicalProfile == ClinicalColorProfile.WHITE_ON_BLACK) base.copy(alpha = 0.78f) else base
-    } else {
-        SolclairPalette.curbChevronGold
+    drawPath(reflected, Brush.linearGradient(
+        listOf(color.copy(alpha = if (isFoamMode) 0.44f else 0.31f),color.copy(alpha = 0f)),
+        a, a + depth,
+    ))
+    fun filament(width: Dp, tint: Color, alpha: Float) {
+        drawLine(
+            Brush.linearGradient(
+                0f to tint.copy(alpha = 0f), 0.12f to tint.copy(alpha = alpha*0.8f),
+                0.52f to tint.copy(alpha = alpha), 0.88f to tint.copy(alpha = alpha*0.8f),
+                1f to tint.copy(alpha = 0f), start = a, end = b,
+            ), a, b, width.toPx(), StrokeCap.Round,
+        )
     }
-
-    // Perspective curb bevel base
-    drawPath(
-        path = rampPoly,
-        color = if (isFoamMode && clinicalProfile.isLightBackdrop) Color(0xCC222222) else SolclairPalette.curbRampBase,
-    )
-
-    // Clipped diagonal chevron hazard stripes across the curb bevel (like solclair_scheme1a!)
-    clipPath(rampPoly) {
-        val span = (botR.x - botL.x).coerceAtLeast(24f)
-        val midX = (topL.x + topR.x) * 0.5f
-        val step = 22.dp.toPx()
-        val halfCount = ((span * 0.5f) / step).toInt().coerceIn(3, 14)
-        for (i in 0..halfCount) {
-            val slant = 12.dp.toPx()
-            // Left half angled inward `>>>`
-            val lx = midX - i * step
-            val lStripe = Path().apply {
-                moveTo(lx - slant, topL.y)
-                lineTo(lx - slant + 9.dp.toPx(), topL.y)
-                lineTo(lx + 9.dp.toPx(), botL.y)
-                lineTo(lx, botL.y)
-                close()
-            }
-            drawPath(lStripe, chevronCol.copy(alpha = 0.88f))
-
-            // Right half angled inward `<<<`
-            if (i > 0) {
-                val rx = midX + i * step
-                val rStripe = Path().apply {
-                    moveTo(rx + slant, topR.y)
-                    lineTo(rx + slant - 9.dp.toPx(), topR.y)
-                    lineTo(rx - 9.dp.toPx(), botR.y)
-                    lineTo(rx, botR.y)
-                    close()
-                }
-                drawPath(rStripe, chevronCol.copy(alpha = 0.88f))
-            }
-        }
+    filament(9.dp, color, 0.07f)
+    filament(4.dp, color, 0.2f)
+    filament(2.6.dp, Color(0xFF552A0A), 0.36f)
+    filament(if (isFoamMode) 1.95.dp else 1.38.dp, highlight, 0.98f)
+    for (f in listOf(0.07f, 0.93f)) {
+        val start = a + (b-a)*f
+        drawLine(highlight, start, start + depth*0.78f, 1.4.dp.toPx(), StrokeCap.Round)
     }
-
-    drawPath(
-        path = rampPoly,
-        color = if (isFoamMode) chevronCol else SolclairPalette.curbRimHighlight,
-        style = Stroke(width = if (isFoamMode) 2.2.dp.toPx() else 1.4.dp.toPx(), join = StrokeJoin.Round),
-    )
 }
 
 private fun DrawScope.drawDepthDiscontinuityStructureEdges(
@@ -1390,668 +1347,151 @@ private fun DrawScope.drawDepthDiscontinuityStructureEdges(
     val critCol = profile.criticalPrimaryRgba.toComposeColor()
     for (seg in edges) {
         val isCrit = seg.risk == RiskLevel.CRITICAL
-        val alpha = if (isCrit) {
-            if (pulseBright) 0.96f else 0.48f
-        } else {
-            0.78f
-        }
+        val alpha = if (isCrit) (if (pulseBright) 0.48f else 0.26f) else 0.32f
         val col = (if (isCrit) critCol else warnCol).copy(alpha = alpha)
         val p0 = Offset(seg.start.u * w, seg.start.v * h)
         val p1 = Offset(seg.end.u * w, seg.end.v * h)
-        drawLine(
-            color = col,
-            start = p0,
-            end = p1,
-            strokeWidth = if (isCrit) 3.4.dp.toPx() else 2.1.dp.toPx(),
-            cap = StrokeCap.Round,
-        )
+        drawLine(color = col, start = p0, end = p1, strokeWidth = 1.4.dp.toPx(), cap = StrokeCap.Round)
     }
 }
 
-/**
- * Sighted Mode (`健全视界`): True 3D Stereoscopic Bounding Cuboid (`8` 3D vertices + glowing 3D ground-plane
- * footprint quad + translucent 3D depth planes + crisp 3-axis `(X, Y, Z)` corner triads).
- * Preserves unobstructed center visibility while communicating full 3D width, height, AND metric depth!
- */
-private fun DrawScope.drawStereoscopic3DCuboidBrackets(
+/** Twelve projected edges. Rear edges are attenuated and contact light is placed on the
+ *  projected bottom face. All edge accents are measured in dp along the projected axis. */
+private fun DrawScope.drawSpatialGlass3DPrismCuboid(
     item: SpatialTargetVisualItem,
     cuboid: Projected3DCuboid,
     w: Float,
     h: Float,
+    solidFallback: Boolean,
+    profile: ClinicalColorProfile?,
 ) {
-    fun pt(np: NormalizedPoint) = Offset(np.u * w, np.v * h)
-    val fTL = pt(cuboid.fTL)
-    val fTR = pt(cuboid.fTR)
-    val fBR = pt(cuboid.fBR)
-    val fBL = pt(cuboid.fBL)
-    val bTL = pt(cuboid.bTL)
-    val bTR = pt(cuboid.bTR)
-    val bBR = pt(cuboid.bBR)
-    val bBL = pt(cuboid.bBL)
-
-    val mainCol = item.sightBracketColor
-    val accentTint = if (item.isCriticalAlert) Color(0xFFFF6B81) else Color(0xFF56F0C8)
-
-    // 1. 3D Ground-Plane Footprint Quad anchored on the street pavement (`fBL - fBR - bBR - bBL`)
-    val floorQuad = Path().apply {
-        moveTo(fBL.x, fBL.y)
-        lineTo(fBR.x, fBR.y)
-        lineTo(bBR.x, bBR.y)
-        lineTo(bBL.x, bBL.y)
+    val pts = cuboid.corners.map { Offset(it.x * w, it.y * h) }
+    val clinicalInk = profile != null && profile != ClinicalColorProfile.YELLOW_ON_BLACK
+    val base = when {
+        clinicalInk -> item.clinicalPrimary
+        solidFallback -> item.foamMid
+        else -> item.sightPrismColor
+    }
+    val ink = when {
+        clinicalInk -> item.clinicalPrimary
+        solidFallback -> item.foamBright
+        else -> Color.White
+    }
+    fun face(vararg indices: Int) = Path().apply {
+        moveTo(pts[indices[0]].x, pts[indices[0]].y)
+        for (i in 1 until indices.size) lineTo(pts[indices[i]].x, pts[indices[i]].y)
         close()
     }
-    drawPath(path = floorQuad, color = accentTint.copy(alpha = 0.14f))
-    drawPath(
-        path = floorQuad,
-        color = accentTint.copy(alpha = 0.52f),
-        style = Stroke(width = 1.4.dp.toPx(), join = StrokeJoin.Round),
-    )
-
-    // 2. Subtle translucent 3D visible Side Depth Plane & Top Roof Plane
-    val sideFace = Path().apply {
-        if (cuboid.showRightSideFace) {
-            moveTo(fTR.x, fTR.y); lineTo(bTR.x, bTR.y); lineTo(bBR.x, bBR.y); lineTo(fBR.x, fBR.y)
-        } else {
-            moveTo(bTL.x, bTL.y); lineTo(fTL.x, fTL.y); lineTo(fBL.x, fBL.y); lineTo(bBL.x, bBL.y)
-        }
-        close()
-    }
-    val topFace = Path().apply {
-        moveTo(bTL.x, bTL.y); lineTo(bTR.x, bTR.y); lineTo(fTR.x, fTR.y); lineTo(fTL.x, fTL.y); close()
-    }
-    drawPath(path = sideFace, color = mainCol.copy(alpha = 0.065f))
-    drawPath(path = topFace, color = mainCol.copy(alpha = 0.085f))
-
-    // 3. Full 12-edge 3D structural wireframe (faint occluded back edges + crisp visible perspective edges)
-    val backWire = Path().apply {
-        moveTo(bTL.x, bTL.y); lineTo(bTR.x, bTR.y); lineTo(bBR.x, bBR.y); lineTo(bBL.x, bBL.y); close()
-    }
-    drawPath(
-        path = backWire,
-        color = mainCol.copy(alpha = 0.28f),
-        style = Stroke(
-            width = 1.15.dp.toPx(),
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 5f)),
-        ),
-    )
-
-    val depthEdges = listOf(fTL to bTL, fTR to bTR, fBR to bBR, fBL to bBL)
-    for ((fPt, bPt) in depthEdges) {
-        drawLine(
-            color = mainCol.copy(alpha = 0.48f),
-            start = fPt,
-            end = bPt,
-            strokeWidth = 1.45.dp.toPx(),
-            cap = StrokeCap.Round,
-        )
-    }
-
-    val frontWire = Path().apply {
-        moveTo(fTL.x, fTL.y); lineTo(fTR.x, fTR.y); lineTo(fBR.x, fBR.y); lineTo(fBL.x, fBL.y); close()
-    }
-    drawPath(
-        path = frontWire,
-        color = mainCol.copy(alpha = 0.36f),
-        style = Stroke(width = 1.25.dp.toPx(), join = StrokeJoin.Round),
-    )
-
-    // 4. Crisp Glowing 3-Axis `(X, Y, Z)` Corner Triads at all 4 Front 3D Vertices + 4 Back 3D Vertices
-    fun drawCornerTriad(origin: Offset, armA: Offset, armB: Offset, armZ: Offset, frac: Float, strokeW: Float, alpha: Float) {
-        fun lerpPt(a: Offset, b: Offset, t: Float) = Offset(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
-        val pA = lerpPt(origin, armA, frac)
-        val pB = lerpPt(origin, armB, frac)
-        val pZ = lerpPt(origin, armZ, (frac * 2.1f).coerceAtMost(0.68f))
-        val triad = Path().apply {
-            moveTo(pA.x, pA.y); lineTo(origin.x, origin.y); lineTo(pB.x, pB.y)
-            moveTo(origin.x, origin.y); lineTo(pZ.x, pZ.y)
-        }
-        drawPath(
-            path = triad,
-            color = mainCol.copy(alpha = alpha * 0.28f),
-            style = Stroke(width = strokeW * 2.1f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-        drawPath(
-            path = triad,
-            color = mainCol.copy(alpha = alpha),
-            style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-    }
-
-    val frontStroke = 2.4.dp.toPx()
-    val backStroke = 1.7.dp.toPx()
-    drawCornerTriad(fTL, fTR, fBL, bTL, 0.23f, frontStroke, 0.98f)
-    drawCornerTriad(fTR, fTL, fBR, bTR, 0.23f, frontStroke, 0.98f)
-    drawCornerTriad(fBR, fBL, fTR, bBR, 0.23f, frontStroke, 0.98f)
-    drawCornerTriad(fBL, fBR, fTL, bBL, 0.23f, frontStroke, 0.98f)
-
-    drawCornerTriad(bTL, bTR, bBL, fTL, 0.20f, backStroke, 0.72f)
-    drawCornerTriad(bTR, bTL, bBR, fTR, 0.20f, backStroke, 0.72f)
-    drawCornerTriad(bBR, bBL, bTR, fBR, 0.20f, backStroke, 0.72f)
-    drawCornerTriad(bBL, bBR, bTL, fBL, 0.20f, backStroke, 0.72f)
-}
-
-/**
- * Low-Vision Mode (`弱视泡沫` & `重度压黑`): True 3D Volumetric Cloud-Foam Cuboid (`solclair_scheme_1b_low_vision_foam_v3`).
- * Renders a genuine 3-face shaded 3D perspective foam hexahedron:
- * 1. Shaded 3D Side Depth Plane (`72%` side-lit volumetric foam billows)
- * 2. Sunlit 3D Top Roof Plane (`100%` brightest crown foam billows)
- * 3. High-luminance 3D Front Plane (dense 48-puff cotton-foam perimeter walls + translucent misty interior silhouette)
- * 4. Crisp 3D perspective ridge bevels + Triple-Redundancy `CRITICAL` outer 3D double-rim & safe `3 Hz` slow pulse!
- */
-private fun DrawScope.drawVolumetric3DCloudFoamCuboid(
-    item: SpatialTargetVisualItem,
-    cuboid: Projected3DCuboid,
-    w: Float,
-    h: Float,
-    clinicalProfile: ClinicalColorProfile,
-    pulseBright: Boolean,
-    breathPhaseRad: Float,
-) {
-    fun pt(np: NormalizedPoint) = Offset(np.u * w, np.v * h)
-    fun bilerp(tl: Offset, tr: Offset, br: Offset, bl: Offset, u: Float, v: Float): Offset {
-        val topX = tl.x + (tr.x - tl.x) * u
-        val topY = tl.y + (tr.y - tl.y) * u
-        val botX = bl.x + (br.x - bl.x) * u
-        val botY = bl.y + (br.y - bl.y) * u
-        return Offset(topX + (botX - topX) * v, topY + (botY - topY) * v)
-    }
-
-    val fTL = pt(cuboid.fTL)
-    val fTR = pt(cuboid.fTR)
-    val fBR = pt(cuboid.fBR)
-    val fBL = pt(cuboid.fBL)
-    val bTL = pt(cuboid.bTL)
-    val bTR = pt(cuboid.bTR)
-    val bBR = pt(cuboid.bBR)
-    val bBL = pt(cuboid.bBL)
-
-    val pulseGain = if (item.isCriticalAlert && !pulseBright) 0.62f else 1.0f
-    val isDefaultWarmFoam = clinicalProfile == ClinicalColorProfile.YELLOW_ON_BLACK
-    val primaryCol = item.clinicalPrimary
-    val puffBright = if (isDefaultWarmFoam) item.foamBright else primaryCol
-    val puffMid = if (isDefaultWarmFoam) item.foamMid else primaryCol.copy(alpha = 0.86f)
-    val puffShadow = if (isDefaultWarmFoam) item.foamShadow else Color(
-        (primaryCol.red * 0.56f).coerceIn(0f, 1f),
-        (primaryCol.green * 0.56f).coerceIn(0f, 1f),
-        (primaryCol.blue * 0.56f).coerceIn(0f, 1f),
-        1f,
-    )
-
-    val outerSilhouette = Path().apply {
-        if (cuboid.showRightSideFace) {
-            moveTo(fTL.x, fTL.y)
-            lineTo(bTL.x, bTL.y)
-            lineTo(bTR.x, bTR.y)
-            lineTo(bBR.x, bBR.y)
-            lineTo(fBR.x, fBR.y)
-            lineTo(fBL.x, fBL.y)
-        } else {
-            moveTo(bTL.x, bTL.y)
-            lineTo(bTR.x, bTR.y)
-            lineTo(fTR.x, fTR.y)
-            lineTo(fBR.x, fBR.y)
-            lineTo(fBL.x, fBL.y)
-            lineTo(bBL.x, bBL.y)
-        }
-        close()
-    }
-
-    // 1. Seamless 3-Face Volumetric Cloud-Foam Hexahedron (zero dark gaps between Front, Top & Side 3D planes!)
-    val seed = (item.id.hashCode() and 0x3FF) * 0.017f
-    val frontW = (fTR.x - fTL.x).coerceAtLeast(28f)
-    val frontH = (fBL.y - fTL.y).coerceAtLeast(32f)
-    val unitSpan = minOf(frontW, frontH).coerceAtLeast(36f)
-
-    // Soft outer volumetric cloud aura around the 3D hexahedron
-    drawPath(
-        path = outerSilhouette,
-        color = puffMid.copy(alpha = 0.24f * pulseGain),
-        style = Stroke(width = 18.dp.toPx(), join = StrokeJoin.Round, cap = StrokeCap.Round),
-    )
-    drawPath(
-        path = outerSilhouette,
-        color = puffBright.copy(alpha = 0.36f * pulseGain),
-        style = Stroke(width = 8.dp.toPx(), join = StrokeJoin.Round, cap = StrokeCap.Round),
-    )
-
-    // A) Shaded 3D Side Depth Face (deeper 3D side-lit foam tone receding toward horizon vanishing point)
-    val sTL: Offset
-    val sTR: Offset
-    val sBR: Offset
-    val sBL: Offset
-    if (cuboid.showRightSideFace) {
-        sTL = fTR; sTR = bTR; sBR = bBR; sBL = fBR
-    } else {
-        sTL = bTL; sTR = fTL; sBR = fBL; sBL = bBL
-    }
-    val sidePath = Path().apply {
-        moveTo(sTL.x, sTL.y); lineTo(sTR.x, sTR.y); lineTo(sBR.x, sBR.y); lineTo(sBL.x, sBL.y); close()
-    }
-    clipPath(sidePath) {
-        val sideTopCol = if (clinicalProfile.isLightBackdrop) primaryCol.copy(alpha = 0.30f * pulseGain) else puffMid.copy(alpha = 0.78f * pulseGain)
-        val sideBotCol = if (clinicalProfile.isLightBackdrop) primaryCol.copy(alpha = 0.22f * pulseGain) else puffShadow.copy(alpha = 0.88f * pulseGain)
-        drawPath(
-            path = sidePath,
-            brush = Brush.verticalGradient(
-                colors = listOf(sideTopCol, sideBotCol),
-                startY = minOf(sTL.y, sTR.y),
-                endY = maxOf(sBL.y, sBR.y),
-            ),
-        )
-        val sideRad = (unitSpan * 0.32f).coerceAtLeast(18.dp.toPx())
-        for (row in 0..5) {
-            val v = 0.10f + (row / 5f) * 0.80f
-            val u = if (row % 2 == 0) 0.32f else 0.68f
-            val c = bilerp(sTL, sTR, sBR, sBL, u, v)
+    val foot = (pts[2]+pts[3]+pts[6]+pts[7]) * 0.25f
+    val rx = (pts[2]-pts[3]).getDistance() * 0.69f
+    val ry = (abs(pts[3].y-pts[7].y)*0.64f).coerceIn(4.dp.toPx(), 17.dp.toPx())
+    if (rx > 1f && foot.y < h - 80.dp.toPx()) {
+        scale(1f, ry/rx, pivot = foot) {
             drawCircle(
                 brush = Brush.radialGradient(
-                    0.0f to puffBright.copy(alpha = 0.56f * pulseGain),
-                    0.58f to puffMid.copy(alpha = 0.34f * pulseGain),
-                    1.0f to Color.Transparent,
-                    center = c,
-                    radius = sideRad,
+                    0f to base.copy(alpha = if (solidFallback) 0.27f else 0.17f),
+                    0.58f to base.copy(alpha = 0.12f), 1f to base.copy(alpha = 0f),
+                    center = foot, radius = rx,
                 ),
-                radius = sideRad,
-                center = c,
+                radius = rx, center = foot,
             )
         }
     }
-
-    // B) Sunlit 3D Top Roof Face (brightest sunlit cotton-foam top deck)
-    val topPath = Path().apply {
-        moveTo(bTL.x, bTL.y); lineTo(bTR.x, bTR.y); lineTo(fTR.x, fTR.y); lineTo(fTL.x, fTL.y); close()
+    val right = cuboid.eye.x > 0f
+    val side = if (right) face(1,5,6,2) else face(0,4,7,3)
+    val near = if (right) 1 else 0
+    if (!solidFallback) {
+        drawPath(side, Brush.linearGradient(
+            listOf(base.copy(alpha = 0.05f), base.copy(alpha = 0.18f)),
+            pts[near], pts[near+4],
+        ))
+        drawPath(face(0,1,5,4), Color.White.copy(alpha = 0.12f))
+        drawPath(face(2,3,7,6), base.copy(alpha = 0.08f))
     }
-    clipPath(topPath) {
-        val topColA = if (clinicalProfile.isLightBackdrop) primaryCol.copy(alpha = 0.24f * pulseGain) else Color.White.copy(alpha = 0.90f * pulseGain)
-        val topColB = if (clinicalProfile.isLightBackdrop) primaryCol.copy(alpha = 0.18f * pulseGain) else puffBright.copy(alpha = 0.86f * pulseGain)
-        drawPath(
-            path = topPath,
+    fun edge(i: Int, j: Int, alpha: Float) {
+        val a = pts[i]
+        val b = pts[j]
+        if ((b-a).getDistance() < 0.5f) return
+        if (!solidFallback) {
+            drawLine(Color(0xFF123247).copy(alpha = alpha*0.38f), a, b, 1.52.dp.toPx(), StrokeCap.Round)
+        }
+        drawLine(
             brush = Brush.linearGradient(
-                colors = listOf(topColA, topColB),
-                start = bTL,
-                end = fBR,
+                0f to base.copy(alpha = alpha),
+                0.45f to base.copy(alpha = alpha*0.44f),
+                1f to base.copy(alpha = alpha*0.9f),
+                start = a, end = b,
             ),
-        )
-        val topRad = (unitSpan * 0.34f).coerceAtLeast(18.dp.toPx())
-        for (col in 0..4) {
-            val u = 0.12f + (col / 4f) * 0.76f
-            val c = bilerp(bTL, bTR, fTR, fTL, u, if (col % 2 == 0) 0.36f else 0.66f)
-            drawCircle(
-                brush = Brush.radialGradient(
-                    0.0f to (if (clinicalProfile.isLightBackdrop) primaryCol else Color.White).copy(alpha = 0.76f * pulseGain),
-                    0.62f to puffBright.copy(alpha = 0.42f * pulseGain),
-                    1.0f to Color.Transparent,
-                    center = c,
-                    radius = topRad,
-                ),
-                radius = topRad,
-                center = c,
-            )
-        }
-    }
-
-    // C) 3D Front Face: Seamless full-quad cotton-foam body (allowing soft obstacle silhouette visibility like solclair_scheme_1b!)
-    val frontQuad = Path().apply {
-        moveTo(fTL.x, fTL.y); lineTo(fTR.x, fTR.y); lineTo(fBR.x, fBR.y); lineTo(fBL.x, fBL.y); close()
-    }
-    clipPath(frontQuad) {
-        if (clinicalProfile.isLightBackdrop) {
-            drawRect(
-                color = primaryCol.copy(alpha = 0.16f * pulseGain),
-                topLeft = fTL,
-                size = Size(frontW, frontH),
-            )
-        } else {
-            // Smooth luminous aerogel-foam body (42% translucent center so pedestrian/scooter silhouette reads clearly,
-            // rising smoothly to 78% dense cotton foam at the 3D cuboid walls — zero dark hole or polka-dot grid!)
-            drawRect(
-                brush = Brush.radialGradient(
-                    0.0f to puffMid.copy(alpha = 0.36f * pulseGain),
-                    0.46f to puffMid.copy(alpha = 0.54f * pulseGain),
-                    0.82f to puffBright.copy(alpha = 0.76f * pulseGain),
-                    1.0f to puffShadow.copy(alpha = 0.84f * pulseGain),
-                    center = Offset(fTL.x + frontW * 0.5f, fTL.y + frontH * 0.52f),
-                    radius = (max(frontW, frontH) * 0.66f).coerceAtLeast(28f),
-                ),
-                topLeft = fTL,
-                size = Size(frontW, frontH),
-            )
-        }
-
-        // Organic overlapping large cloud billows (varied scale + organic jitter, never uniform small dots!)
-        for ((idx, lobe) in PERIMETER_CLOUD_LOBES.withIndex()) {
-            val jitterX = sin(idx * 2.37f + seed) * 0.045f
-            val jitterY = cos(idx * 1.91f + seed) * 0.045f
-            val dx = cos(breathPhaseRad + lobe.phase + seed) * (frontW * 0.012f)
-            val dy = sin(breathPhaseRad + lobe.phase + seed) * (frontH * 0.012f)
-            val cx = fTL.x + frontW * (lobe.relX + jitterX).coerceIn(0.02f, 0.98f) + dx
-            val cy = fTL.y + frontH * (lobe.relY + jitterY).coerceIn(0.02f, 0.98f) + dy
-            val scaleBoost = 1.48f + (idx % 3) * 0.24f
-            val rad = (unitSpan * lobe.radiusFrac * scaleBoost).coerceAtLeast(22.dp.toPx())
-
-            if (!clinicalProfile.isLightBackdrop) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        0.0f to puffShadow.copy(alpha = 0.24f * pulseGain),
-                        0.78f to Color.Transparent,
-                        center = Offset(cx + rad * 0.12f, cy + rad * 0.15f),
-                        radius = rad,
-                    ),
-                    radius = rad,
-                    center = Offset(cx + rad * 0.12f, cy + rad * 0.15f),
-                )
-            }
-
-            drawCircle(
-                brush = Brush.radialGradient(
-                    0.0f to puffBright.copy(alpha = (0.58f * pulseGain).coerceAtMost(0.74f)),
-                    0.55f to puffMid.copy(alpha = (0.34f * pulseGain).coerceAtMost(0.48f)),
-                    0.88f to puffMid.copy(alpha = 0.12f * pulseGain),
-                    1.0f to Color.Transparent,
-                    center = Offset(cx, cy),
-                    radius = rad,
-                ),
-                radius = rad,
-                center = Offset(cx, cy),
-            )
-        }
-    }
-
-    // 4. Soft Volumetric 3D Foam Ridge Bevels separating Front, Top, and Side 3D Faces (soft foam highlight, not harsh CAD wire)
-    val ridgeGlowCol = (if (clinicalProfile.isLightBackdrop) primaryCol else Color.White).copy(alpha = 0.42f * pulseGain)
-    val ridgeCoreCol = (if (clinicalProfile.isLightBackdrop) primaryCol else puffBright).copy(alpha = 0.88f * pulseGain)
-    fun drawSoftFoamRidge(a: Offset, b: Offset) {
-        drawLine(ridgeGlowCol, a, b, strokeWidth = 8.dp.toPx(), cap = StrokeCap.Round)
-        drawLine(ridgeCoreCol, a, b, strokeWidth = 2.6.dp.toPx(), cap = StrokeCap.Round)
-    }
-    drawSoftFoamRidge(fTL, fTR)
-    if (cuboid.showRightSideFace) {
-        drawSoftFoamRidge(fTR, fBR)
-        drawSoftFoamRidge(fTR, bTR)
-    } else {
-        drawSoftFoamRidge(fTL, fBL)
-        drawSoftFoamRidge(fTL, bTL)
-    }
-
-    // Soft glowing outer 3D hexahedron rim + Triple-Redundancy CRITICAL double 3D rim
-    drawPath(
-        path = outerSilhouette,
-        color = (if (clinicalProfile == ClinicalColorProfile.YELLOW_ON_BLACK) puffBright else primaryCol).copy(alpha = 0.86f * pulseGain),
-        style = Stroke(
-            width = if (item.isCriticalAlert) 3.0.dp.toPx() else 2.2.dp.toPx(),
-            join = StrokeJoin.Round,
+            start = a, end = b, strokeWidth = (if (solidFallback) 0.65.dp else 0.78.dp).toPx(),
             cap = StrokeCap.Round,
-        ),
-    )
-
-    if (item.isCriticalAlert && clinicalProfile != ClinicalColorProfile.YELLOW_ON_BLACK) {
-        // Redundant double-border shape cue for severe CVD / monochrome profiles
-        val cx = (fTL.x + fTR.x) * 0.5f
-        val cy = (fTL.y + fBL.y) * 0.5f
-        val expandedPath = Path().apply {
-            fun pushOut(p: Offset, amt: Float): Offset {
-                val vx = p.x - cx
-                val vy = p.y - cy
-                val len = kotlin.math.sqrt(vx * vx + vy * vy).coerceAtLeast(1f)
-                return Offset(p.x + (vx / len) * amt, p.y + (vy / len) * amt)
-            }
-            val amt = 5.5.dp.toPx()
-            val pts = if (cuboid.showRightSideFace) {
-                listOf(fTL, bTL, bTR, bBR, fBR, fBL).map { pushOut(it, amt) }
-            } else {
-                listOf(bTL, bTR, fTR, fBR, fBL, bBL).map { pushOut(it, amt) }
-            }
-            moveTo(pts[0].x, pts[0].y)
-            for (i in 1 until pts.size) lineTo(pts[i].x, pts[i].y)
-            close()
-        }
-        drawPath(
-            path = expandedPath,
-            color = item.clinicalSecondaryRim.copy(alpha = 0.90f * pulseGain),
-            style = Stroke(width = 2.0.dp.toPx(), join = StrokeJoin.Round),
         )
+    }
+    // Back, connecting and front edges share their vertices; no overlapping rounded rectangles.
+    for (i in 0..3) {
+        val j = (i+1)%4
+        val exterior = i == 0 || i == (if (right) 1 else 3)
+        edge(i+4,j+4, if (solidFallback) 0.27f else if (exterior) 0.71f else 0.22f)
+        edge(i,i+4, if (solidFallback) 0.56f else 0.75f)
+        edge(i,j, if (solidFallback) 0.48f else 0.74f)
+    }
+    val leg = min(16.dp.toPx(), min(rx*0.27f, (pts[0]-pts[3]).getDistance()*0.14f))
+    for (i in pts.indices) {
+        val rear = i >= 4
+        val idx = i%4
+        if (rear && idx >= 2 && idx != (if (right) 2 else 3)) continue
+        val corner = pts[i]
+        val len = leg * (if (rear) 0.56f else 1f) * (if (solidFallback) 0.78f else 1f)
+        fun along(j: Int, amount: Float): Offset {
+            val v = pts[j]-corner
+            return corner + v * min(0.38f, amount/v.getDistance().coerceAtLeast(0.1f))
+        }
+        val a = along(i xor 1, len)
+        val b = along(i xor 3, len)
+        val c = along(i xor 4, len * 0.70f)
+        val round = Path().apply {
+            moveTo(a.x,a.y)
+            val a1 = corner+(a-corner)*0.22f
+            val b1 = corner+(b-corner)*0.22f
+            lineTo(a1.x,a1.y)
+            quadraticTo(corner.x,corner.y,b1.x,b1.y)
+            lineTo(b.x,b.y)
+        }
+        val alpha = (if (rear) 0.61f else 0.97f) * (if (solidFallback) 0.78f else 1f)
+        val width = (if (rear) 0.95.dp else 1.52.dp).toPx()
+        drawPath(round, ink.copy(alpha = alpha), style = Stroke(width, cap = StrokeCap.Round))
+        drawLine(base.copy(alpha = alpha*0.82f), corner, c, width*0.81f, StrokeCap.Round)
     }
 }
 
-/**
- * Sighted Mode (`健全视界`): Pure 4-Corner Rounded L-Brackets for flat distant 2D traffic signals & signs.
- */
-private fun DrawScope.drawPureFourCornerBrackets(
+private fun DrawScope.drawDelicateOpticalBrackets(
     item: SpatialTargetVisualItem,
     w: Float,
     h: Float,
 ) {
-    val left = (item.regularRoi.left * w).coerceIn(8f, w - 16f)
-    val top = (item.regularRoi.top * h).coerceIn(8f, h - 16f)
-    val right = (item.regularRoi.right * w).coerceIn(left + 18f, w - 8f)
-    val bottom = (item.regularRoi.bottom * h).coerceIn(top + 18f, h - 8f)
+    val left = item.regularRoi.left*w
+    val top = item.regularRoi.top*h
+    val right = item.regularRoi.right*w
+    val bottom = item.regularRoi.bottom*h
+    if (min(right-left, bottom-top) <= 2f) return
     val bw = right - left
     val bh = bottom - top
-    val r = (minOf(bw, bh) * 0.14f).coerceIn(6.dp.toPx(), 14.dp.toPx())
-    val arm = (minOf(bw, bh) * 0.23f).coerceIn(12.dp.toPx(), 26.dp.toPx())
+    val r = min(minOf(bw, bh) * 0.22f, 10.dp.toPx())
+    val arm = min(minOf(bw, bh) * 0.34f, 20.dp.toPx())
 
     val corners = Path().apply {
-        moveTo(left, top + arm)
-        lineTo(left, top + r)
-        quadraticTo(left, top, left + r, top)
-        lineTo(left + arm, top)
-
-        moveTo(right - arm, top)
-        lineTo(right - r, top)
-        quadraticTo(right, top, right, top + r)
-        lineTo(right, top + arm)
-
-        moveTo(right, bottom - arm)
-        lineTo(right, bottom - r)
-        quadraticTo(right, bottom, right - r, bottom)
-        lineTo(right - arm, bottom)
-
-        moveTo(left + arm, bottom)
-        lineTo(left + r, bottom)
-        quadraticTo(left, bottom, left, bottom - r)
-        lineTo(left, bottom - arm)
+        moveTo(left, top + arm); lineTo(left, top + r); quadraticTo(left, top, left + r, top); lineTo(left + arm, top)
+        moveTo(right - arm, top); lineTo(right - r, top); quadraticTo(right, top, right, top + r); lineTo(right, top + arm)
+        moveTo(right, bottom - arm); lineTo(right, bottom - r); quadraticTo(right, bottom, right - r, bottom); lineTo(right - arm, bottom)
+        moveTo(left + arm, bottom); lineTo(left + r, bottom); quadraticTo(left, bottom, left, bottom - r); lineTo(left, bottom - arm)
     }
-
     drawPath(
         path = corners,
-        color = item.sightBracketColor.copy(alpha = 0.28f),
-        style = Stroke(width = 4.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
-    )
-    drawPath(
-        path = corners,
-        color = item.sightBracketColor,
-        style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+        color = Color.White.copy(alpha = 0.88f),
+        style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
     )
 }
 
-private data class PerimeterCloudLobe(
-    val relX: Float,
-    val relY: Float,
-    val radiusFrac: Float,
-    val phase: Float,
-)
-
-/**
- * 48-lobe dense cotton-cloud perimeter lattice: packs fluffy overlapping cloud-foam billows densely
- * along all 4 walls and corners of the regular rounded rectangle while leaving a soft misty central
- * window so the obstacle volume looks like a sculpted 3D cotton-foam cuboid (`solclair_scheme_1b`).
- */
-private val PERIMETER_CLOUD_LOBES: List<PerimeterCloudLobe> = buildList {
-    val steps = 8
-    for (i in 0..steps) {
-        val t = i.toFloat() / steps
-        val rTop = if (i % 2 == 0) 0.24f else 0.20f
-        add(PerimeterCloudLobe(0.06f + t * 0.88f, 0.08f, rTop, i * 0.45f))
-        add(PerimeterCloudLobe(0.06f + t * 0.88f, 0.92f, rTop, i * 0.45f + 1.2f))
-    }
-    for (j in 1 until steps) {
-        val t = j.toFloat() / steps
-        val rSide = if (j % 2 == 0) 0.25f else 0.21f
-        add(PerimeterCloudLobe(0.08f, 0.08f + t * 0.84f, rSide, j * 0.52f + 2.1f))
-        add(PerimeterCloudLobe(0.92f, 0.08f + t * 0.84f, rSide, j * 0.52f + 3.4f))
-    }
-    // Second inner cotton-cushion ring (~20% inset) for rich billowing cloud thickness
-    for (k in 0..5) {
-        val t = k.toFloat() / 5f
-        add(PerimeterCloudLobe(0.16f + t * 0.68f, 0.19f, 0.22f, k * 0.7f + 0.3f))
-        add(PerimeterCloudLobe(0.16f + t * 0.68f, 0.81f, 0.22f, k * 0.7f + 1.9f))
-        add(PerimeterCloudLobe(0.18f, 0.20f + t * 0.60f, 0.22f, k * 0.7f + 2.8f))
-        add(PerimeterCloudLobe(0.82f, 0.20f + t * 0.60f, 0.22f, k * 0.7f + 4.1f))
-    }
-}
-
-private fun DrawScope.drawDensePerimeterCloudFoamBlock(
-    item: SpatialTargetVisualItem,
-    w: Float,
-    h: Float,
-    clinicalProfile: ClinicalColorProfile,
-    pulseBright: Boolean,
-    breathPhaseRad: Float,
-) {
-    val left = (item.regularRoi.left * w).coerceIn(8f, w - 20f)
-    val top = (item.regularRoi.top * h).coerceIn(8f, h - 20f)
-    val right = (item.regularRoi.right * w).coerceIn(left + 24f, w - 8f)
-    val bottom = (item.regularRoi.bottom * h).coerceIn(top + 24f, h - 8f)
-    val bw = right - left
-    val bh = bottom - top
-    val cornerPx = (minOf(bw, bh) * 0.18f).coerceIn(14.dp.toPx(), 26.dp.toPx())
-    val cr = CornerRadius(cornerPx, cornerPx)
-
-    val regularRect = Rect(left, top, right, bottom)
-    val regularClip = Path().apply {
-        addRoundRect(RoundRect(regularRect, cr))
-    }
-
-    // Safe 3 Hz duty-cycle luminance modulation ONLY on CRITICAL targets (triple redundancy!)
-    val pulseGain = if (item.isCriticalAlert && !pulseBright) 0.62f else 1.0f
-
-    // 1. Soft ambient outer glow around the regular rounded-rectangle block
-    drawRoundRect(
-        color = item.clinicalPrimary.copy(alpha = 0.28f * pulseGain),
-        topLeft = Offset(left, top),
-        size = Size(bw, bh),
-        cornerRadius = cr,
-        style = Stroke(width = 12.dp.toPx()),
-    )
-
-    // 2. Clipped strictly inside the regular RoundRect: dense cotton-foam perimeter walls + misty center window
-    clipPath(regularClip) {
-        if (clinicalProfile.isLightBackdrop) {
-            // Inverted Black-on-White profile: translucent crisp charcoal-ink cloud frame on bright anti-glare field
-            drawRect(
-                color = item.clinicalPrimary.copy(alpha = 0.14f * pulseGain),
-                topLeft = Offset(left, top),
-                size = Size(bw, bh),
-            )
-        } else {
-            // Translucent warm/tinted misty interior (lets 55% of obstacle silhouette remain visible like solclair_scheme_1b!)
-            drawRect(
-                brush = Brush.radialGradient(
-                    0.0f to item.foamMid.copy(alpha = 0.18f * pulseGain),
-                    0.58f to item.foamMid.copy(alpha = 0.36f * pulseGain),
-                    1.0f to item.foamShadow.copy(alpha = 0.62f * pulseGain),
-                    center = Offset(left + bw * 0.5f, top + bh * 0.52f),
-                    radius = (max(bw, bh) * 0.68f).coerceAtLeast(24f),
-                ),
-                topLeft = Offset(left, top),
-                size = Size(bw, bh),
-            )
-        }
-
-        val unitSpan = minOf(bw, bh).coerceAtLeast(32f)
-        val seed = (item.id.hashCode() and 0x3FF) * 0.017f
-        val puffBright = if (clinicalProfile == ClinicalColorProfile.YELLOW_ON_BLACK) {
-            item.foamBright
-        } else {
-            item.clinicalPrimary
-        }
-        val puffMid = if (clinicalProfile == ClinicalColorProfile.YELLOW_ON_BLACK) {
-            item.foamMid
-        } else {
-            item.clinicalPrimary.copy(alpha = 0.85f)
-        }
-
-        for (lobe in PERIMETER_CLOUD_LOBES) {
-            val dx = cos(breathPhaseRad + lobe.phase + seed) * (bw * 0.014f)
-            val dy = sin(breathPhaseRad + lobe.phase + seed) * (bh * 0.014f)
-            val cx = left + bw * lobe.relX + dx
-            val cy = top + bh * lobe.relY + dy
-            val rad = (unitSpan * lobe.radiusFrac).coerceAtLeast(14.dp.toPx())
-
-            // Subtle lower-right 3D cloud-underside shadow giving volumetric cotton texture
-            if (!clinicalProfile.isLightBackdrop) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        0.0f to item.foamShadow.copy(alpha = 0.32f * pulseGain),
-                        0.75f to Color.Transparent,
-                        center = Offset(cx + rad * 0.14f, cy + rad * 0.18f),
-                        radius = rad,
-                    ),
-                    radius = rad,
-                    center = Offset(cx + rad * 0.14f, cy + rad * 0.18f),
-                )
-            }
-
-            // High-luminance sunlit cotton-cloud puff
-            drawCircle(
-                brush = Brush.radialGradient(
-                    0.0f to puffBright.copy(alpha = (0.76f * pulseGain).coerceAtMost(0.88f)),
-                    0.50f to puffMid.copy(alpha = (0.44f * pulseGain).coerceAtMost(0.56f)),
-                    0.85f to puffMid.copy(alpha = 0.12f * pulseGain),
-                    1.0f to Color.Transparent,
-                    center = Offset(cx, cy),
-                    radius = rad,
-                ),
-                radius = rad,
-                center = Offset(cx, cy),
-            )
-        }
-
-        // Top sunlit foam bevel highlight
-        val topCrown = (bh * 0.22f).coerceAtLeast(10f)
-        drawRect(
-            brush = Brush.verticalGradient(
-                colors = listOf(
-                    (if (clinicalProfile.isLightBackdrop) item.clinicalPrimary else Color.White).copy(alpha = 0.42f * pulseGain),
-                    Color.Transparent,
-                ),
-                startY = top,
-                endY = top + topCrown,
-            ),
-            topLeft = Offset(left, top),
-            size = Size(bw, topCrown),
-        )
-    }
-
-    // 3. Regular rounded-rectangle outer rim + Triple-Redundancy CRITICAL double border & midpoint ticks
-    drawRoundRect(
-        color = item.clinicalPrimary.copy(alpha = 0.88f * pulseGain),
-        topLeft = Offset(left, top),
-        size = Size(bw, bh),
-        cornerRadius = cr,
-        style = Stroke(width = if (item.isCriticalAlert) 3.6.dp.toPx() else 2.0.dp.toPx()),
-    )
-
-    if (item.isCriticalAlert) {
-        // Redundant shape cue for achromatopsia / severe CVD: outer secondary double rim + 4 midpoint hazard ticks
-        val expand = 5.dp.toPx()
-        drawRoundRect(
-            color = item.clinicalSecondaryRim.copy(alpha = 0.92f * pulseGain),
-            topLeft = Offset(left - expand, top - expand),
-            size = Size(bw + expand * 2f, bh + expand * 2f),
-            cornerRadius = CornerRadius(cornerPx + expand, cornerPx + expand),
-            style = Stroke(width = 2.0.dp.toPx()),
-        )
-        val tick = 7.dp.toPx()
-        val mx = (left + right) * 0.5f
-        val my = (top + bottom) * 0.5f
-        drawLine(item.clinicalSecondaryRim, Offset(mx, top - expand - tick), Offset(mx, top), strokeWidth = 2.4.dp.toPx(), cap = StrokeCap.Round)
-        drawLine(item.clinicalSecondaryRim, Offset(mx, bottom), Offset(mx, bottom + expand + tick), strokeWidth = 2.4.dp.toPx(), cap = StrokeCap.Round)
-        drawLine(item.clinicalSecondaryRim, Offset(left - expand - tick, my), Offset(left, my), strokeWidth = 2.4.dp.toPx(), cap = StrokeCap.Round)
-        drawLine(item.clinicalSecondaryRim, Offset(right, my), Offset(right + expand + tick, my), strokeWidth = 2.4.dp.toPx(), cap = StrokeCap.Round)
-    }
-}
-
+/** A wall-sized stationary surface gets a range cue. Leave its lettering unobscured. */
 private fun buildTargetVisualItems(
     hazards: List<Hazard>,
     detections: List<Salient2DDetection>,
@@ -2062,85 +1502,114 @@ private fun buildTargetVisualItems(
     clinicalProfile: ClinicalColorProfile,
     searchFilter: TargetSearchCategory?,
 ): List<SpatialTargetVisualItem> {
-    val out = ArrayList<SpatialTargetVisualItem>(7)
-    val pad = if (isFoamBlockMode) 0.010f else 0.006f
+    val out = ArrayList<SpatialTargetVisualItem>(4)
+    val pad = if (isFoamBlockMode) 0.008f else 0.005f
     val warnClinical = clinicalProfile.warnRgba.toComposeColor()
     val critClinical = clinicalProfile.criticalPrimaryRgba.toComposeColor()
-    val critRimClinical = clinicalProfile.criticalSecondaryRimRgba.toComposeColor()
 
-    // 1. 3D Obstacles & Pedestrians (filtered by semantic TargetSearchCategory when active!)
-    val relevantHazards = hazards
+    val candidateHazards = hazards
         .filter { hz ->
+            if (isFoamBlockMode && ImageSpace.isBroadSurface(hz)) return@filter false
             if (searchFilter != null) {
-                searchFilter.matchesHazard(hz.semantic, hz.label)
+                hz.risk == RiskLevel.CRITICAL || hz.risk == RiskLevel.WARN ||
+                    searchFilter.matchesHazard(hz.semantic, hz.label)
             } else {
-                hz.risk == RiskLevel.CRITICAL ||
-                    hz.risk == RiskLevel.WARN ||
-                    (hz.semantic == SemanticClass.HUMAN && hz.distanceM <= 4.2f)
+                val isHuman = hz.semantic == SemanticClass.HUMAN || hz.label?.contains("行人") == true
+                when {
+                    hz.risk == RiskLevel.CRITICAL -> true
+                    isHuman -> hz.distanceM <= 4.6f
+                    else -> hz.risk == RiskLevel.WARN && abs(hz.azimuthDeg) <= 18f
+                }
             }
         }
-        .ifEmpty {
-            if (searchFilter == null && isFoamBlockMode) {
-                hazards.filter { it.risk == RiskLevel.LOW && it.distanceM <= 3.8f }.take(2)
-            } else {
-                emptyList()
-            }
-        }
-        .take(3)
+        .sortedWith(
+            compareByDescending<Hazard> { it.risk == RiskLevel.CRITICAL }
+                .thenByDescending { it.semantic == SemanticClass.HUMAN }
+                .thenBy { abs(it.azimuthDeg) * 0.025f + it.distanceM },
+        )
 
-    for (hz in relevantHazards) {
-        val rawRoi = resolveRegularBoundingRoi(hz.contourPolygon, hz.imageRoi) ?: continue
-        val mappedRoi = normalizeObjectProportionalRoi(
-            roi = mapRoiForCenterCrop(rawRoi, srcAspect, dstAspect),
-            pad = pad,
-            isHuman = hz.semantic == SemanticClass.HUMAN,
-            isFoamMode = isFoamBlockMode,
+    val maxCuboids = if (candidateHazards.count { it.semantic == SemanticClass.HUMAN } >= 2) 3 else 2
+    val trafficLightSignals = detections.filter {
+        it.category == VisualSignCategory.TRAFFIC_LIGHT_RED ||
+            it.category == VisualSignCategory.TRAFFIC_LIGHT_GREEN ||
+            it.category == VisualSignCategory.TRAFFIC_LIGHT_YELLOW
+    }
+
+    for (hz in candidateHazards) {
+        if (out.size >= maxCuboids) break
+        val raw = hz.imageRoi ?: resolveRegularBoundingRoi(hz.contourPolygon, null) ?: continue
+        val isHuman = hz.semantic == SemanticClass.HUMAN || hz.label?.contains("行人") == true
+        val visible = mapRoiForCenterCrop(raw, srcAspect, dstAspect)
+        if (visible.right - visible.left < 0.006f || visible.bottom - visible.top < 0.008f) continue
+        // The depth clusterer excludes the lowest 25 cm to reject the ground plane.
+        // Restore that proportion only on grounded pedestrian clusters, never on image signs.
+        val feet = if (isHuman && hz.contourPolygon.size == 18 && raw.bottom < 0.98f) {
+            (visible.bottom-visible.top) * (0.25f / (hz.size.y - 0.25f).coerceAtLeast(0.85f))
+        } else 0f
+        val measuredBody = isFoamBlockMode && isHuman && hz.contourPolygon.size == 18
+        val crown = if (measuredBody && visible.bottom >= .98f) .059f else .034f
+        val mappedRoi = Roi(
+            (visible.left-0.021f).coerceAtLeast(0f), (visible.top-crown).coerceAtLeast(0f),
+            (visible.right+0.024f).coerceAtMost(1f), (visible.bottom+feet+0.027f).coerceAtMost(1f),
         )
-        val distStr = "${(hz.distanceM * 10f).roundToInt() / 10f}m"
-        val title = simplifyObjectTitleZh(hz.semantic, hz.label)
-        val isCrit = hz.risk == RiskLevel.CRITICAL || (hz.distanceM <= 1.95f && hz.risk == RiskLevel.WARN)
-        val depthM = when {
-            hz.semantic == SemanticClass.HUMAN -> hz.size.z.coerceIn(0.48f, 0.72f)
-            else -> hz.size.z.coerceIn(0.55f, 1.05f)
+        val outline = hz.contourPolygon.map { mapUvForCenterCrop(it.u, it.v, srcAspect, dstAspect) }
+        val hzCenterU = (mappedRoi.left + mappedRoi.right) * 0.5f
+        val isTrafficSignalSupportPole = abs(hz.azimuthDeg) > 10.0f && trafficLightSignals.any { sig ->
+            val mappedSig = mapRoiForCenterCrop(sig.roi, srcAspect, dstAspect)
+            val sigCenterU = (mappedSig.left + mappedSig.right) * 0.5f
+            abs(hzCenterU - sigCenterU) < 0.12f
         }
-        val cuboid3D = project3DPerspectiveCuboid(
-            frontRoi = mappedRoi,
-            distanceM = hz.distanceM.coerceIn(0.9f, 6.0f),
-            depthExtentM = depthM,
-            azimuthDeg = hz.azimuthDeg,
-        )
+        if (isTrafficSignalSupportPole && hz.risk != RiskLevel.CRITICAL && !isHuman) continue
+        if (out.any { roiOverlapRatio(it.regularRoi, mappedRoi) > 0.16f }) continue
+
+        val distStr = "${(hz.distanceM * 10f).roundToInt() / 10f} m"
+        val title = simplifyObjectTitleZh(hz.semantic, hz.label)
+        val isCrit = hz.risk == RiskLevel.CRITICAL || (hz.distanceM <= 1.85f && hz.risk == RiskLevel.WARN)
+        val silhouette = targetSilhouette(outline, mappedRoi, isHuman)
+        val lowerEdge = if (measuredBody && mappedRoi.bottom >= .998f) {
+            val spanV = (srcAspect / dstAspect).coerceIn(.25f, 1f)
+            val projected = (raw.bottom - .5f) / spanV + .5f
+            // Keep the bevel off-screen if the depth cluster itself reached the edge.
+            max(mappedRoi.bottom, projected + if (raw.bottom >= .98f) .11f else feet)
+        } else mappedRoi.bottom
+        val cuboid3D = project3DPerspectiveCuboid(mappedRoi, hz, silhouette.takeIf { measuredBody }, lowerEdge)
 
         out += SpatialTargetVisualItem(
             id = "hz_${hz.id}",
             regularRoi = mappedRoi,
             cuboid3D = cuboid3D,
-            badgeText = "$title · $distStr",
+            badgeText = "$title  $distStr",
+            distanceM = hz.distanceM,
+            silhouette = silhouette,
             risk = hz.risk,
             isCriticalAlert = isCrit,
-            sightBracketColor = if (isCrit) Color(0xFFFFD4DC) else Color(0xFFFFF8EA),
+            sightPrismColor = if (isCrit) Color(0xFFFF8298) else Color(0xFFA8ECFF),
             foamBright = if (isCrit) SolclairPalette.foamCoralBright else SolclairPalette.foamIvoryBright,
             foamMid = if (isCrit) SolclairPalette.foamCoralMid else SolclairPalette.foamIvoryMid,
             foamShadow = if (isCrit) SolclairPalette.foamCoralShadow else SolclairPalette.foamIvoryShadow,
             clinicalPrimary = if (isCrit) critClinical else warnClinical,
-            clinicalSecondaryRim = critRimClinical,
         )
     }
 
-    // 2. 2D Traffic Signals & Public Safety Signs (skip ground ZEBRA_CROSSING box unless explicitly searched,
-    //    because the 3D perspective safe corridor + curb chevron ramp already demarcates the crossing cleanly!)
     val filteredSigns = detections.filter { det ->
         if (searchFilter != null) {
-            searchFilter.matchesSign(det.category)
+            det.category.isTrafficSignal || det.category == VisualSignCategory.SIGN_NO_ENTRY ||
+                det.category == VisualSignCategory.SIGN_CAUTION_HAZARD || searchFilter.matchesSign(det.category)
         } else {
-            det.category != VisualSignCategory.ZEBRA_CROSSING
+            val midU = (det.roi.left + det.roi.right) * 0.5f
+            det.category != VisualSignCategory.ZEBRA_CROSSING &&
+                det.category != VisualSignCategory.SIGN_CAUTION_HAZARD &&
+                midU in 0.12f..0.88f
         }
     }
-    for (det in filteredSigns.take(3)) {
-        val mappedRoi = expandSignRoi(mapRoiForCenterCrop(det.roi, srcAspect, dstAspect), pad + 0.004f)
-        if (out.any { roiOverlapRatio(it.regularRoi, mappedRoi) > 0.40f }) continue
+    for (det in filteredSigns.take(1)) {
+        val signal = mapRoiForCenterCrop(det.roi, srcAspect, dstAspect)
+        if (signal.right <= signal.left || signal.bottom <= signal.top) continue
+        val mappedRoi = expandSignRoi(signal, pad + 0.003f)
+        if (out.any { roiOverlapRatio(it.regularRoi, mappedRoi) > 0.30f }) continue
 
-        val distSuffix = det.estimatedDistanceM?.takeIf { it.isFinite() && it > 0.3f }?.let {
-            " · ${(it * 10f).roundToInt() / 10f}m"
+        val distLabel = det.estimatedDistanceM?.takeIf { it.isFinite() && it > 0.3f }?.let {
+            "  ${(it * 10f).roundToInt() / 10f} m"
         }.orEmpty()
         val isCritSign = det.category == VisualSignCategory.TRAFFIC_LIGHT_RED ||
             det.category == VisualSignCategory.SIGN_NO_ENTRY
@@ -2149,36 +1618,41 @@ private fun buildTargetVisualItems(
             id = "det_${det.category.name}",
             regularRoi = mappedRoi,
             cuboid3D = null,
-            badgeText = "${shortSignTitleZh(det.category)}$distSuffix",
-            risk = if (isCritSign) RiskLevel.CRITICAL else RiskLevel.WARN,
+            badgeText = "${shortSignTitleZh(det.category)}$distLabel",
+            distanceM = det.estimatedDistanceM ?: Float.MAX_VALUE,
+            silhouette = targetSilhouette(emptyList(), mappedRoi),
+            risk = when {
+                isCritSign -> RiskLevel.CRITICAL
+                det.category == VisualSignCategory.TRAFFIC_LIGHT_GREEN -> RiskLevel.LOW
+                else -> RiskLevel.WARN
+            },
             isCriticalAlert = isCritSign,
-            sightBracketColor = if (isCritSign) Color(0xFFFFCBD4) else Color(0xFFFFF8EA),
+            sightPrismColor = if (isCritSign) Color(0xFFFF8298) else Color(0xFF72F5CE),
             foamBright = if (isCritSign) SolclairPalette.foamCoralBright else SolclairPalette.foamIvoryBright,
             foamMid = if (isCritSign) SolclairPalette.foamCoralMid else SolclairPalette.foamIvoryMid,
             foamShadow = if (isCritSign) SolclairPalette.foamCoralShadow else SolclairPalette.foamIvoryShadow,
             clinicalPrimary = if (isCritSign) critClinical else warnClinical,
-            clinicalSecondaryRim = critRimClinical,
         )
     }
 
-    // 3. Active Pointing Target
-    if (pointingTarget != null && searchFilter == null) {
-        val mappedRoi = expandSignRoi(mapRoiForCenterCrop(pointingTarget.roi, srcAspect, dstAspect), pad + 0.004f)
-        if (out.none { roiOverlapRatio(it.regularRoi, mappedRoi) > 0.38f }) {
-            val hint = pointingTarget.targetLabelHint ?: if (pointingTarget.isLocked) "指向识读" else "指向对焦"
+    if (pointingTarget != null && pointingTarget.hasImageProjection && searchFilter == null && !isFoamBlockMode) {
+        val mappedRoi = expandSignRoi(mapRoiForCenterCrop(pointingTarget.roi, srcAspect, dstAspect), pad + 0.003f)
+        if (out.none { roiOverlapRatio(it.regularRoi, mappedRoi) > 0.30f }) {
+            val hint = pointingTarget.targetLabelHint ?: if (pointingTarget.isLocked) "识读" else "对焦"
             out += SpatialTargetVisualItem(
                 id = "pointing_target",
                 regularRoi = mappedRoi,
                 cuboid3D = null,
-                badgeText = hint,
+                badgeText = hint.take(10),
+                distanceM = 0f,
+                silhouette = targetSilhouette(emptyList(), mappedRoi),
                 risk = RiskLevel.WARN,
                 isCriticalAlert = false,
-                sightBracketColor = Color(0xFFD8FFF6),
+                sightPrismColor = Color(0xFF72F5CE),
                 foamBright = SolclairPalette.foamIvoryBright,
                 foamMid = SolclairPalette.foamIvoryMid,
                 foamShadow = SolclairPalette.foamIvoryShadow,
                 clinicalPrimary = warnClinical,
-                clinicalSecondaryRim = critRimClinical,
             )
         }
     }
@@ -2186,53 +1660,12 @@ private fun buildTargetVisualItems(
     return out
 }
 
-/**
- * Projects a pixel-aligned 3D obstacle bounding volume `(frontRoi at zNear = distanceM, zFar = distanceM + depthExtentM)`
- * into an 8-vertex 3D perspective cuboid receding toward the street horizon vanishing point.
- */
-private fun project3DPerspectiveCuboid(
-    frontRoi: Roi,
-    distanceM: Float,
-    depthExtentM: Float,
-    azimuthDeg: Float,
-): Projected3DCuboid {
-    val k = (distanceM / (distanceM + depthExtentM)).coerceIn(0.77f, 0.86f)
-    val midU = (frontRoi.left + frontRoi.right) * 0.5f
-
-    // Street horizon principal vanishing X (with gentle stereo parallax offset if dead-center so 3D side depth is always legible)
-    val vpU = when {
-        abs(midU - 0.50f) < 0.07f -> if (azimuthDeg >= 0f) midU - 0.16f else midU + 0.16f
-        else -> 0.50f
-    }
-    val vpGroundV = 0.42f
-    val vpCrownV = min(0.39f, frontRoi.top - 0.085f)
-
-    val bLeft = (vpU + (frontRoi.left - vpU) * k).coerceIn(0.03f, 0.96f)
-    val bRight = (vpU + (frontRoi.right - vpU) * k).coerceIn(bLeft + 0.04f, 0.97f)
-    val bTop = (vpCrownV + (frontRoi.top - vpCrownV) * k).coerceIn(0.11f, frontRoi.top - 0.012f)
-    val bBottom = (vpGroundV + (frontRoi.bottom - vpGroundV) * k).coerceIn(bTop + 0.08f, frontRoi.bottom - 0.016f)
-
-    val showRightSide = midU < vpU
-    return Projected3DCuboid(
-        fTL = NormalizedPoint(frontRoi.left, frontRoi.top),
-        fTR = NormalizedPoint(frontRoi.right, frontRoi.top),
-        fBR = NormalizedPoint(frontRoi.right, frontRoi.bottom),
-        fBL = NormalizedPoint(frontRoi.left, frontRoi.bottom),
-        bTL = NormalizedPoint(bLeft, bTop),
-        bTR = NormalizedPoint(bRight, bTop),
-        bBR = NormalizedPoint(bRight, bBottom),
-        bBL = NormalizedPoint(bLeft, bBottom),
-        showRightSideFace = showRightSide,
-    )
-}
-
 private fun simplifyObjectTitleZh(semantic: SemanticClass, rawLabel: String?): String = when {
     semantic == SemanticClass.HUMAN || rawLabel?.contains("行人") == true -> "行人"
     semantic == SemanticClass.STAIRWAY || rawLabel?.contains("台阶") == true -> "台阶"
     semantic == SemanticClass.DOOR -> "门框"
-    rawLabel?.contains("车辆") == true || rawLabel?.contains("路障") == true -> "路侧障碍"
-    rawLabel?.contains("立柱") == true -> "路侧立柱"
-    !rawLabel.isNullOrBlank() -> rawLabel.take(5)
+    rawLabel?.contains("立柱") == true -> "立柱"
+    !rawLabel.isNullOrBlank() -> rawLabel.take(4)
     else -> semantic.displayNameZh
 }
 
@@ -2243,8 +1676,8 @@ private fun shortSignTitleZh(cat: VisualSignCategory): String = when (cat) {
     VisualSignCategory.ZEBRA_CROSSING -> "斑马线"
     VisualSignCategory.SIGN_EMERGENCY_EXIT -> "安全出口"
     VisualSignCategory.SIGN_ACCESSIBLE -> "无障碍"
-    VisualSignCategory.SIGN_NO_ENTRY -> "禁止通行"
-    VisualSignCategory.SIGN_CAUTION_HAZARD -> "注意警示"
+    VisualSignCategory.SIGN_NO_ENTRY -> "禁行"
+    VisualSignCategory.SIGN_CAUTION_HAZARD -> "注意"
 }
 
 private fun resolveRegularBoundingRoi(
@@ -2261,40 +1694,10 @@ private fun resolveRegularBoundingRoi(
     return fallbackRoi
 }
 
-/**
- * Ensures 3D obstacles and pedestrians render as upright, object-proportional regular geometric cuboids
- * (`solclair_scheme1a` & `solclair_scheme_1b`) rather than flat squashed horizontal bars at the bottom edge.
- */
-private fun normalizeObjectProportionalRoi(
-    roi: Roi,
-    pad: Float,
-    isHuman: Boolean,
-    isFoamMode: Boolean,
-): Roi {
-    // Keep strictly within visible camera frustum [0.138..0.862] of the 1120dp stage backdrop so 3D cuboids never clip
-    var l = (roi.left - pad).coerceIn(0.138f, 0.78f)
-    var r = (roi.right + pad).coerceIn(l + 0.085f, 0.862f)
-    val maxW = if (isHuman) 0.18f else 0.20f
-    if (r - l > maxW) {
-        val mid = (l + r) * 0.5f
-        l = (mid - maxW * 0.5f).coerceIn(0.138f, 0.862f - maxW)
-        r = (l + maxW).coerceAtMost(0.862f)
-    }
-
-    val b = (roi.bottom + pad).coerceIn(0.42f, 0.77f)
-    val minH = if (isHuman) 0.36f else if (isFoamMode) 0.29f else 0.25f
-    val rawT = (roi.top - pad).coerceIn(0.18f, b - 0.08f)
-    val t = min(rawT, (b - minH).coerceAtLeast(0.20f))
-    return Roi(l, t, r, b)
-}
-
-private fun expandSignRoi(roi: Roi, pad: Float): Roi {
-    val l = (roi.left - pad).coerceIn(0.06f, 0.89f)
-    val r = (roi.right + pad).coerceIn(l + 0.045f, 0.94f)
-    val t = (roi.top - pad).coerceIn(0.15f, 0.74f)
-    val b = (roi.bottom + pad).coerceIn(t + 0.055f, 0.80f)
-    return Roi(l, t, r, b)
-}
+private fun expandSignRoi(roi: Roi, pad: Float) = Roi(
+    (roi.left-pad).coerceAtLeast(0f), (roi.top-pad).coerceAtLeast(0f),
+    (roi.right+pad).coerceAtMost(1f), (roi.bottom+pad).coerceAtMost(1f),
+)
 
 private fun roiOverlapRatio(a: Roi, b: Roi): Float {
     val ix0 = maxOf(a.left, b.left)
@@ -2324,28 +1727,6 @@ internal fun mapUvForCenterCrop(
         val cropLeft = (1f - visibleSpanU) * 0.5f
         val mappedU = ((u - cropLeft) / visibleSpanU).coerceIn(0.015f, 0.985f)
         NormalizedPoint(mappedU, v.coerceIn(0.015f, 0.995f))
-    }
-}
-
-private fun unmapCenterCropToSourceUv(
-    normX: Float,
-    normY: Float,
-    srcAspect: Float,
-    dstAspect: Float,
-): Pair<Float, Float> {
-    if (srcAspect <= 0f || dstAspect <= 0f) return normX.coerceIn(0f, 1f) to normY.coerceIn(0f, 1f)
-    return if (dstAspect > srcAspect) {
-        val visibleSpanV = (srcAspect / dstAspect).coerceIn(0.25f, 1.0f)
-        val cropTop = (1f - visibleSpanV) * 0.5f
-        val u = normX.coerceIn(0f, 1f)
-        val v = (cropTop + normY * visibleSpanV).coerceIn(0f, 1f)
-        u to v
-    } else {
-        val visibleSpanU = (dstAspect / srcAspect).coerceIn(0.25f, 1.0f)
-        val cropLeft = (1f - visibleSpanU) * 0.5f
-        val u = (cropLeft + normX * visibleSpanU).coerceIn(0f, 1f)
-        val v = normY.coerceIn(0f, 1f)
-        u to v
     }
 }
 

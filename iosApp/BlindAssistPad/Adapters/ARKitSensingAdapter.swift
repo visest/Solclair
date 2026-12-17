@@ -30,8 +30,24 @@ final class ARKitSensingAdapter: NSObject, ARSessionDelegate {
     private var activeTapRequestOcr: Bool = false
     private var activeTapRemainingFrames: Int = 0
 
-    private var detectedHandNormalizedTip: CGPoint?
-    private var detectedHandPinch: Bool = false
+    private struct HandSample {
+        let timestamp: TimeInterval
+        let tip: CGPoint
+        let pinch: Float?
+        let side: VNChirality
+
+        var assistantHands: AssistantHands? {
+            guard let pinch else { return nil }
+            let value = KotlinFloat(value: pinch)
+            switch side {
+            case .left: return AssistantHands(left: value, right: nil)
+            case .right: return AssistantHands(left: nil, right: value)
+            default: return nil
+            }
+        }
+    }
+
+    private var detectedHand: HandSample?
     private var handBusy: Bool = false
 
     override init() {
@@ -59,8 +75,7 @@ final class ARKitSensingAdapter: NSObject, ARSessionDelegate {
         lastProcessedTimestamp = 0
         activeTapNormalizedPoint = nil
         activeTapRemainingFrames = 0
-        detectedHandNormalizedTip = nil
-        detectedHandPinch = false
+        detectedHand = nil
         handBusy = false
         stateLock.unlock()
 
@@ -73,8 +88,7 @@ final class ARKitSensingAdapter: NSObject, ARSessionDelegate {
         sessionGeneration &+= 1
         activeTapNormalizedPoint = nil
         activeTapRemainingFrames = 0
-        detectedHandNormalizedTip = nil
-        detectedHandPinch = false
+        detectedHand = nil
         handBusy = false
         stateLock.unlock()
 
@@ -125,8 +139,10 @@ final class ARKitSensingAdapter: NSObject, ARSessionDelegate {
                 activeTapNormalizedPoint = nil
             }
         }
-        let handPt = detectedHandNormalizedTip
-        let handPinch = detectedHandPinch
+        let hand = detectedHand.flatMap { sample -> HandSample? in
+            let age = frame.timestamp - sample.timestamp
+            return age >= 0 && age <= 0.24 ? sample : nil
+        }
         stateLock.unlock()
 
         let timeNs = Int64(frame.timestamp * 1_000_000_000.0)
@@ -157,7 +173,7 @@ final class ARKitSensingAdapter: NSObject, ARSessionDelegate {
             }
         }()
 
-        scheduleHandDetectionIfIdle(pixelBuffer: frame.capturedImage, generation: currentGen)
+        scheduleHandDetectionIfIdle(pixelBuffer: frame.capturedImage, generation: currentGen, timestamp: frame.timestamp)
 
         let boxes = extractSpatialBoxes(
             from: frame.anchors,
@@ -181,7 +197,6 @@ final class ARKitSensingAdapter: NSObject, ARSessionDelegate {
 
         var pointingRay: Ray?
         var pointingSource: PointingSource = .none
-        var pinchActive = false
         var primaryTrigger = false
         var secondaryTrigger = false
 
@@ -190,10 +205,9 @@ final class ARKitSensingAdapter: NSObject, ARSessionDelegate {
             pointingSource = .touchRay
             primaryTrigger = !tapOcr
             secondaryTrigger = tapOcr
-        } else if let handPt {
-            pointingRay = buildCameraRay(normalizedScreenPoint: handPt, camera: frame.camera)
+        } else if let hand, (hand.pinch ?? 0) < 0.53 {
+            pointingRay = buildCameraRay(normalizedScreenPoint: hand.tip, camera: frame.camera)
             pointingSource = .bareHand
-            pinchActive = handPinch
         }
 
         // Extract real 80x60 LiDAR metric depth map (millimeters) when available on iPad Pro
@@ -207,14 +221,17 @@ final class ARKitSensingAdapter: NSObject, ARSessionDelegate {
             meshSnapshot: meshSnapshot,
             depthFrame: depthFrame,
             pointingRay: pointingRay,
-            pinchActive: pinchActive,
+            pinchActive: false,
             imageRef: imageRef,
             health: health,
             pointingSource: pointingSource,
             controllerMode: .singleRight,
             primaryTriggerActive: primaryTrigger,
             secondaryTriggerActive: secondaryTrigger,
-            capturedImage: captured
+            voicePttButtonActive: false,
+            capturedImage: captured,
+            registration: nil,
+            assistantHands: tapPt == nil && health == .tracking ? hand?.assistantHands : nil
         )
 
         DispatchQueue.main.async { [weak self] in
@@ -284,7 +301,8 @@ final class ARKitSensingAdapter: NSObject, ARSessionDelegate {
                         hasReadableText: isPlanarTarget,
                         isDynamic: false,
                         isPlanarSurfaceTarget: isPlanarTarget,
-                        imageRoi: projectedRoi
+                        imageRoi: projectedRoi,
+                        contourPolygon: []
                     )
                 )
             } else if #available(iOS 13.4, *), let meshAnchor = anchor as? ARMeshAnchor {
@@ -331,7 +349,8 @@ final class ARKitSensingAdapter: NSObject, ARSessionDelegate {
                         hasReadableText: false,
                         isDynamic: false,
                         isPlanarSurfaceTarget: false,
-                        imageRoi: projectedRoi
+                        imageRoi: projectedRoi,
+                        contourPolygon: []
                     )
                 )
             }
@@ -357,7 +376,8 @@ final class ARKitSensingAdapter: NSObject, ARSessionDelegate {
                     hasReadableText: true,
                     isDynamic: false,
                     isPlanarSurfaceTarget: true,
-                    imageRoi: tapRoi
+                    imageRoi: tapRoi,
+                    contourPolygon: []
                 )
             )
         }
@@ -510,7 +530,23 @@ final class ARKitSensingAdapter: NSObject, ARSessionDelegate {
         return Ray(origin: origin, direction: Vec3(x: worldDir.x, y: worldDir.y, z: worldDir.z))
     }
 
-    private func scheduleHandDetectionIfIdle(pixelBuffer: CVPixelBuffer, generation: UInt64) {
+    // Use palm-relative separation, so moving an open hand farther away does not simulate a pinch.
+    private static func pinchStrength(_ observation: VNHumanHandPoseObservation, index: VNRecognizedPoint,
+                                      aspect: CGFloat) -> Float? {
+        guard index.confidence >= 0.55,
+              let thumb = try? observation.recognizedPoint(.thumbTip), thumb.confidence >= 0.55,
+              let wrist = try? observation.recognizedPoint(.wrist), wrist.confidence >= 0.55,
+              let base = try? observation.recognizedPoint(.middleMCP), base.confidence >= 0.55 else { return nil }
+        func span(_ a: CGPoint, _ b: CGPoint) -> CGFloat {
+            hypot((a.x - b.x) * aspect, a.y - b.y)
+        }
+        let palm = span(wrist.location, base.location)
+        guard palm >= 0.10 else { return nil }
+        let gap = span(index.location, thumb.location) / palm
+        return Float(min(1, max(0, (0.68 - gap) / 0.52)))
+    }
+
+    private func scheduleHandDetectionIfIdle(pixelBuffer: CVPixelBuffer, generation: UInt64, timestamp: TimeInterval) {
         stateLock.lock()
         if !isRunning || handBusy {
             stateLock.unlock()
@@ -526,25 +562,21 @@ final class ARKitSensingAdapter: NSObject, ARSessionDelegate {
             let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, options: [:])
             try? handler.perform([req])
 
-            var newTip: CGPoint?
-            var newPinch = false
+            var sample: HandSample?
             if let obs = req.results?.first,
                let indexTip = try? obs.recognizedPoint(.indexTip),
                indexTip.confidence > 0.45 {
-                let thumbTip = try? obs.recognizedPoint(.thumbTip)
-                if let thumbTip, thumbTip.confidence > 0.45 {
-                    let dx = indexTip.location.x - thumbTip.location.x
-                    let dy = indexTip.location.y - thumbTip.location.y
-                    newPinch = hypot(dx, dy) < 0.055
-                }
-                newTip = CGPoint(x: indexTip.location.x, y: 1.0 - indexTip.location.y)
+                let aspect = CGFloat(CVPixelBufferGetWidth(pixelBuffer)) / CGFloat(CVPixelBufferGetHeight(pixelBuffer))
+                sample = HandSample(
+                    timestamp: timestamp, tip: CGPoint(x: indexTip.location.x, y: 1.0 - indexTip.location.y),
+                    pinch: Self.pinchStrength(obs, index: indexTip, aspect: aspect), side: obs.chirality
+                )
             }
 
             self.stateLock.lock()
-            self.handBusy = false
             if self.isRunning && self.sessionGeneration == generation {
-                self.detectedHandNormalizedTip = newTip
-                self.detectedHandPinch = newPinch
+                self.handBusy = false
+                self.detectedHand = sample
             }
             self.stateLock.unlock()
         }

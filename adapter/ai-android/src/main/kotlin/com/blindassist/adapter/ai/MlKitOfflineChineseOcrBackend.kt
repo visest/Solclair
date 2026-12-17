@@ -4,7 +4,11 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.util.Log
+import com.blindassist.contracts.CapturedImageFrame
 import com.blindassist.contracts.InferenceRequest
+import com.blindassist.contracts.TextLineObservation
+import com.blindassist.contracts.TextLocatorPort
+import com.blindassist.geometry.ImageSpace
 import com.blindassist.contracts.PrivacyPolicy
 import com.blindassist.contracts.RecognitionBackend
 import com.blindassist.contracts.RecognitionResult
@@ -15,6 +19,7 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
 import kotlin.coroutines.resume
 import kotlin.math.max
 
@@ -23,7 +28,7 @@ import kotlin.math.max
  * (`com.google.mlkit:text-recognition-chinese`).
  * Requires zero network connectivity and runs on both PICO headsets and Android/PICO emulators.
  */
-class MlKitOfflineChineseOcrBackend : RecognitionBackend {
+class MlKitOfflineChineseOcrBackend : RecognitionBackend, TextLocatorPort {
 
     companion object {
         private const val TAG = "BlindAssistOcr"
@@ -36,7 +41,8 @@ class MlKitOfflineChineseOcrBackend : RecognitionBackend {
     override val requiredPrivacy: PrivacyPolicy = PrivacyPolicy.LOCAL_READBACK_ONLY
     override val priority: Int = 60
 
-    private val recognizer: TextRecognizer by lazy {
+    private val inFlight = Mutex()
+    private val client = lazy {
         TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
     }
 
@@ -52,16 +58,8 @@ class MlKitOfflineChineseOcrBackend : RecognitionBackend {
                 isError = true,
             )
 
-        val rawBitmap = ImageFrameBitmapConverter.toBitmap(cropped)
-        val preparedBitmap = prepareForOcr(rawBitmap)
-        if (preparedBitmap !== rawBitmap) {
-            rawBitmap.recycle()
-        }
-
         return try {
-            // Ownership of preparedBitmap is transferred to runMlKitOcr, which recycles it only
-            // inside ML Kit's addOnCompleteListener so async cancellation never touches freed pixels.
-            val recognizedText = runMlKitOcr(preparedBitmap)
+            val recognizedText = locate(cropped).joinToString("，") { it.text }
             val cleaned = normalizeRecognizedText(recognizedText)
             if (cleaned.isEmpty()) {
                 Log.i(TAG, "[OCR empty] req=${request.requestId}")
@@ -102,7 +100,7 @@ class MlKitOfflineChineseOcrBackend : RecognitionBackend {
     }
 
     fun close() {
-        runCatching { recognizer.close() }
+        if (client.isInitialized()) runCatching { client.value.close() }
     }
 
     private fun prepareForOcr(src: Bitmap): Bitmap {
@@ -131,45 +129,60 @@ class MlKitOfflineChineseOcrBackend : RecognitionBackend {
         return padded
     }
 
-    private suspend fun runMlKitOcr(ownedBitmap: Bitmap): String =
-        suspendCancellableCoroutine { continuation ->
-            val inputImage = try {
-                InputImage.fromBitmap(ownedBitmap, 0)
+    override suspend fun locate(frame: CapturedImageFrame): List<TextLineObservation> {
+        // Keep ownership until the native Task completes even if a gesture interrupts an ambient scan.
+        inFlight.lock()
+        val bitmap = try {
+            val raw = ImageFrameBitmapConverter.toBitmap(frame)
+            try { prepareForOcr(raw) } finally { raw.recycle() }
+        } catch (t: Throwable) {
+            inFlight.unlock()
+            throw t
+        }
+        return suspendCancellableCoroutine { continuation ->
+            val task = try {
+                client.value.process(InputImage.fromBitmap(bitmap, 0))
             } catch (t: Throwable) {
-                ownedBitmap.recycle()
-                if (continuation.isActive) continuation.resume("")
+                bitmap.recycle()
+                inFlight.unlock()
+                if (continuation.isActive) continuation.resume(emptyList())
                 return@suspendCancellableCoroutine
             }
-
-            recognizer.process(inputImage)
-                .addOnSuccessListener { visionText ->
-                    if (!continuation.isActive) return@addOnSuccessListener
-                    val orderedLines = visionText.textBlocks
-                        .sortedWith(
-                            compareBy<Text.TextBlock>(
-                                { it.boundingBox?.top ?: 0 },
-                                { it.boundingBox?.left ?: 0 },
-                            ),
-                        )
-                        .flatMap { block ->
-                            block.lines.sortedBy { it.boundingBox?.top ?: 0 }.map { it.text.trim() }
-                        }
-                        .filter { it.isNotEmpty() }
-                    continuation.resume(orderedLines.joinToString(separator = "，"))
+            task.addOnCompleteListener { done ->
+                try {
+                    if (!continuation.isActive) return@addOnCompleteListener
+                    val result = if (done.isSuccessful) {
+                        runCatching { lines(done.result, bitmap.width, bitmap.height) }.getOrDefault(emptyList())
+                    } else emptyList()
+                    continuation.resume(result)
+                } finally {
+                    bitmap.recycle()
+                    inFlight.unlock()
                 }
-                .addOnFailureListener { e ->
-                    if (!continuation.isActive) return@addOnFailureListener
-                    Log.w(TAG, "ML Kit recognizer failed: ${e.javaClass.simpleName}")
-                    continuation.resume("")
-                }
-                .addOnCompleteListener {
-                    runCatching { ownedBitmap.recycle() }
-                }
+            }
         }
+    }
+
+    private fun lines(text: Text, width: Int, height: Int): List<TextLineObservation> {
+        val w = (width - 2 * BORDER_PAD_PX).toFloat()
+        val h = (height - 2 * BORDER_PAD_PX).toFloat()
+        return text.textBlocks.sortedWith(compareBy({ it.boundingBox?.top }, { it.boundingBox?.left }))
+            .flatMap { it.lines.sortedBy { line -> line.boundingBox?.top } }
+            .mapNotNull { line ->
+                val rect = line.boundingBox ?: return@mapNotNull null
+                val content = line.text.trim().takeIf(String::isNotBlank) ?: return@mapNotNull null
+                // Subtract the OCR-only white border before normalizing. Uniform scaling cancels out.
+                val roi = ImageSpace.clipped(
+                    (rect.left - BORDER_PAD_PX) / w, (rect.top - BORDER_PAD_PX) / h,
+                    (rect.right - BORDER_PAD_PX) / w, (rect.bottom - BORDER_PAD_PX) / h,
+                ) ?: return@mapNotNull null
+                TextLineObservation(content, roi, line.confidence.takeIf { it > 0f && it <= 1f })
+            }
+    }
 
     private fun normalizeRecognizedText(raw: String): String =
         raw.replace(Regex("[\\r\\n\\t]+"), "，")
             .replace(Regex("\\s{2,}"), " ")
             .replace(Regex("，{2,}"), "，")
-            .trim(' ', '，', ',', '.')
+            .trim(' ', '，', ',')
 }

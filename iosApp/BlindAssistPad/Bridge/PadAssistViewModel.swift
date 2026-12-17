@@ -103,6 +103,7 @@ final class PadAssistViewModel: ObservableObject {
     private var lastBiopticStampId: Int64 = -1
     private var lastNonEmptyDrawTime: TimeInterval = 0
     private var observedSceneCycleCounter: Int64 = 0
+    private static let speechRateKey = "solclair.speechRatePercent"
 
     init() {
         audioHapticAdapter.onLedPacketUpdated = { [weak self] hex in
@@ -144,7 +145,7 @@ final class PadAssistViewModel: ObservableObject {
             self?.facade.pushVoiceListeningState(state: state)
         }
         voiceAdapter.onUtterance = { [weak self] transcript, source in
-            self?.facade.submitVoiceTranscript(transcript: transcript, source: source)
+            self?.facade.pushMicrophoneResult(transcript: transcript, source: source)
         }
         arAdapter.onSensorFrame = { [weak self] frame in
             guard self?.sourceMode == .liveARKit else { return }
@@ -173,14 +174,25 @@ final class PadAssistViewModel: ObservableObject {
         facade.setLightArrayListener(listener: audioHapticAdapter)
         facade.setNavigationCommandListener(listener: navCmdBridge)
         facade.setVoiceControlListener(listener: voiceAdapter)
+        if let rate = UserDefaults.standard.object(forKey: Self.speechRateKey) as? Int {
+            facade.restoreSpeechRate(percent: Int32(clamping: rate))
+        }
         facade.addStateListener(listener: stateBridge)
-        // Default startup mode is Low-Vision Foam ("弱视泡沫") per clinical & user priority
-        facade.setUserTier(tier: .lowVision)
+        var initialTier = AssistUserTier.lowVision
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-SolclairSighted") {
+            initialTier = .sighted
+        }
+        #endif
+        facade.setUserTier(tier: initialTier)
 
         applySourceMode(sourceMode)
     }
 
     private func applyNewState(_ state: AssistUiState) {
+        if uiState?.speechRatePercent != state.speechRatePercent {
+            UserDefaults.standard.set(Int(state.speechRatePercent), forKey: Self.speechRateKey)
+        }
         uiState = state
 
         if let requestedOpen = state.voiceRequestedDrawerOpen?.boolValue {
@@ -284,7 +296,7 @@ final class PadAssistViewModel: ObservableObject {
     }
 
     func submitSimulatedVoiceCommand(_ transcript: String) {
-        facade.submitVoiceTranscript(transcript: transcript, source: .wakeWord)
+        facade.submitVoiceTranscript(transcript: transcript, source: .screenPtt)
     }
 
     func speakImmediateSceneBrief() {
@@ -293,6 +305,10 @@ final class PadAssistViewModel: ObservableObject {
 
     func toggleDrawer() {
         drawerExpanded.toggle()
+    }
+
+    func adjustSpeechRate(_ direction: Int32) {
+        facade.adjustSpeechRate(direction: direction)
     }
 
     func cycleAcousticProfile() {

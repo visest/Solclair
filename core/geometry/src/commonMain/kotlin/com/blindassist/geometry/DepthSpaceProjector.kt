@@ -107,7 +107,7 @@ object DepthSpaceProjector {
                 val worldY = headY + relWorld.y
 
                 // Filter road/curb ground plane, high tree branches/ceilings, and outer building walls
-                // Raised sidewalk slabs (~0.15-0.24 m) are handled by detectDepthElevationStep so they don't merge with scooters
+                // Raised sidewalk slabs (~0.15-0.24 m) are handled by RegisteredGround so they don't merge with scooters
                 if (worldY < 0.25f || worldY > 2.08f) continue
                 if (abs(relWorld.x) > 2.25f) continue
                 if (relWorld.x !in GRID_MIN_X..GRID_MAX_X || relWorld.z !in GRID_MIN_Z..GRID_MAX_Z) continue
@@ -209,7 +209,7 @@ object DepthSpaceProjector {
             val centerX = (cMinX + cMaxX) * 0.5f
             if (abs(centerX - headX) > 1.85f && sizeZ > 1.35f) continue
 
-            val (semantic, label, isDynamic) = classifyClusterGeometry(sizeX, sizeY, sizeZ, cMaxY)
+            val (semantic, label, isDynamic) = classifyClusterGeometry(sizeX, sizeY, sizeZ, cMaxY, cMaxX - cMinX, cMaxZ - cMinZ)
             val roi = Roi(
                 left = (cMinU.toFloat() / w).coerceIn(0f, 1f),
                 top = (cMinV.toFloat() / h).coerceIn(0f, 1f),
@@ -252,19 +252,22 @@ object DepthSpaceProjector {
         sizeY: Float,
         sizeZ: Float,
         topY: Float,
+        measuredWidth: Float,
+        measuredDepth: Float,
     ): Triple<SemanticClass, String?, Boolean> = when {
+        // Use measured dimensions before the minimum collision envelope. A thin upright
+        // post must not become a pedestrian simply because its width was padded to 24 cm.
+        measuredWidth < .29f && measuredDepth < .34f && sizeY >= 1.05f ->
+            Triple(SemanticClass.COLUMN, "立柱", false)
         // Human silhouette (including pedestrians holding umbrellas or shopping bags up to ~1.18 m wide)
         topY >= 1.22f && sizeY >= 1.05f && sizeX in 0.22f..1.18f && sizeZ <= 0.98f && sizeY >= sizeX * 1.10f ->
             Triple(SemanticClass.HUMAN, null, true)
-        // Thin tall pole / traffic light post / bollard
-        sizeX <= 0.32f && sizeZ <= 0.36f && sizeY >= 1.15f ->
-            Triple(SemanticClass.COLUMN, "路侧立柱", false)
         // Wide vehicle / construction barrier
         sizeX >= 1.20f || sizeZ >= 1.25f ->
-            Triple(SemanticClass.OBSTACLE_GENERIC, "大型路障或车辆", false)
+            Triple(SemanticClass.OBSTACLE_GENERIC, "大型障碍物", false)
         // Waist-high sidewalk obstacle (parked e-scooter/bicycle, A-frame caution sign, bollard)
         else ->
-            Triple(SemanticClass.OBSTACLE_GENERIC, "人行道障碍物", false)
+            Triple(SemanticClass.OBSTACLE_GENERIC, "障碍物", false)
     }
 
     /**
@@ -672,14 +675,7 @@ object DepthSpaceProjector {
         return roi to CloudContourGeometry.roiToStadiumPolygon(roi, extraPad = 0.008f)
     }
 
-    /**
-     * Computes:
-     * 1. [WalkableGroundOverlay]: perspective-projected safe walkable corridor carpet on the floor (`y ≈ 0.02 m`),
-     *    narrowing smoothly around left/right obstacles and truncating safely before front obstacles, curb drops,
-     *    or red traffic signals.
-     * 2. [ElevationHazardMarker]s: curb drop-offs (`路沿高差`), steps, or stair transitions detected from vertical
-     *    depth height jumps (`|ΔworldY| >= 9 cm`), stairway anchors, or sidewalk-to-crosswalk curb edges.
-     */
+    /** A photographed crosswalk, signal or isolated obstacle is not a floor measurement. */
     fun analyzeWalkwayAndElevation(
         depthFrame: DepthFrame?,
         meshSnapshot: MeshSnapshot?,
@@ -687,175 +683,12 @@ object DepthSpaceProjector {
         hazards: List<Hazard>,
         detections: List<Salient2DDetection>,
     ): Pair<WalkableGroundOverlay, List<ElevationHazardMarker>> {
-        val hfov = depthFrame?.hfovDeg ?: 66.0f
-        val vfov = depthFrame?.vfovDeg ?: 51.85f
-        val elevationList = ArrayList<ElevationHazardMarker>(3)
-
-        // 1. Scan raw millimeter DepthFrame ground profile for curb drop-offs or steps (|ΔY| >= 0.09 m)
         if (depthFrame?.depthMillimeters != null) {
-            detectDepthElevationStep(depthFrame, headPose)?.let { elevationList += it }
+            return RegisteredGround.project(RegisteredGround.fromDepth(depthFrame, headPose), hazards, detections)
         }
-
-        // 2. Check 3D MeshSnapshot for STAIRWAY or low curb/step anchors
-        if (elevationList.isEmpty()) {
-            val stairOrStep = meshSnapshot?.boxes.orEmpty()
-                .filter {
-                    it.semantic == SemanticClass.STAIRWAY ||
-                        (!it.isPlanarSurfaceTarget && it.size.y in 0.09f..0.32f && it.center.y <= 0.35f)
-                }
-                .minByOrNull { SpatialMath.pointToAabbDistance(headPose.position, it) }
-            if (stairOrStep != null) {
-                val dist = SpatialMath.pointToAabbDistance(headPose.position, stairOrStep)
-                if (dist in 0.65f..4.50f) {
-                    val cm = (stairOrStep.size.y.coerceIn(0.10f, 0.35f) * 100f).toInt().coerceIn(10, 35)
-                    val stepY = (stairOrStep.center.y - stairOrStep.size.y * 0.5f).coerceIn(-0.25f, 0.25f)
-                    val zWorld = headPose.position.z - dist
-                    val lp = projectWorldPoint(
-                        Vec3(stairOrStep.center.x - 0.62f, stepY, zWorld),
-                        headPose,
-                        hfov,
-                        vfov,
-                    )
-                    val rp = projectWorldPoint(
-                        Vec3(stairOrStep.center.x + 0.62f, stepY, zWorld),
-                        headPose,
-                        hfov,
-                        vfov,
-                    )
-                    if (lp != null && rp != null) {
-                        val isStair = stairOrStep.semantic == SemanticClass.STAIRWAY
-                        elevationList += ElevationHazardMarker(
-                            id = "elev_${stairOrStep.id}",
-                            leftPoint = lp,
-                            rightPoint = rp,
-                            distanceM = dist,
-                            heightDeltaCm = cm,
-                            isDropOff = !isStair,
-                            labelZh = if (isStair) "台阶高差 ${cm}cm" else "路沿高差 ${cm}cm",
-                        )
-                    }
-                }
-            }
-        }
-
-        // 3. Crosswalk / Traffic-Light intersection curb transition when approaching street edge
-        val zebra = detections.firstOrNull { it.category == VisualSignCategory.ZEBRA_CROSSING }
-        val redSignal = detections.firstOrNull { it.category == VisualSignCategory.TRAFFIC_LIGHT_RED }
-        if (elevationList.isEmpty() && (zebra != null || redSignal != null)) {
-            val curbDist = (zebra?.estimatedDistanceM?.minus(0.35f) ?: redSignal?.estimatedDistanceM?.times(0.56f) ?: 2.85f)
-                .coerceIn(1.55f, 3.65f)
-            val elevV = (0.715f - (curbDist / 4.5f) * 0.115f).coerceIn(0.585f, 0.685f)
-            elevationList += ElevationHazardMarker(
-                id = "elev_curb_crosswalk",
-                leftPoint = NormalizedPoint(0.28f, elevV),
-                rightPoint = NormalizedPoint(0.72f, elevV),
-                distanceM = curbDist,
-                heightDeltaCm = 15,
-                isDropOff = true,
-                labelZh = "路沿高差 15cm",
-            )
-        }
-
-        // Normalize any 3D-projected elevation marker onto the visible crosswalk/curb floor horizon
-        val normalizedElevations = elevationList.map { em ->
-            val targetV = (0.715f - (em.distanceM.coerceIn(0.8f, 4.4f) / 4.5f) * 0.115f).coerceIn(0.585f, 0.685f)
-            val lU = min(em.leftPoint.u, em.rightPoint.u).coerceIn(0.24f, 0.44f)
-            val rU = max(em.leftPoint.u, em.rightPoint.u).coerceIn(lU + 0.24f, 0.76f)
-            em.copy(
-                leftPoint = NormalizedPoint(lU, targetV),
-                rightPoint = NormalizedPoint(rU, targetV),
-            )
-        }
-
-        // 4. Compute unobstructed safe walkable ground corridor carpet in visible street perspective
-        var maxSafeForwardM = 3.55f
-        var stopForRedOrDrop = false
-
-        // Truncate before any central-path obstacle (|azimuth| <= 23°)
-        for (hz in hazards) {
-            if (hz.risk == RiskLevel.UNKNOWN) continue
-            if (abs(hz.azimuthDeg) <= 23f && hz.distanceM > 0.35f) {
-                val stop = (hz.distanceM - 0.22f).coerceAtLeast(0.50f)
-                if (stop < maxSafeForwardM) maxSafeForwardM = stop
-            }
-        }
-
-        val nearestElev = normalizedElevations.minByOrNull { it.distanceM }
-        if (nearestElev != null && nearestElev.distanceM - 0.14f < maxSafeForwardM) {
-            maxSafeForwardM = (nearestElev.distanceM - 0.14f).coerceAtLeast(0.85f)
-            stopForRedOrDrop = true
-        }
-        if (redSignal != null) {
-            val redStop = ((redSignal.estimatedDistanceM ?: 5.0f) * 0.54f).coerceIn(1.50f, 3.20f)
-            if (redStop < maxSafeForwardM) {
-                maxSafeForwardM = redStop
-                stopForRedOrDrop = true
-            }
-        }
-
-        // Adaptively shift & narrow left / right corridor flanks around lateral obstacles
-        var leftBoundU = 0.28f
-        var rightBoundU = 0.72f
-        for (hz in hazards) {
-            if (hz.risk == RiskLevel.UNKNOWN || hz.distanceM > maxSafeForwardM + 0.85f) continue
-            val roi = hz.imageRoi
-            if (roi != null) {
-                val cx = (roi.left + roi.right) * 0.5f
-                if (cx < 0.48f && roi.right in 0.15f..0.52f) {
-                    leftBoundU = max(leftBoundU, (roi.right + 0.025f).coerceAtMost(0.44f))
-                } else if (cx >= 0.48f && roi.left in 0.44f..0.88f) {
-                    rightBoundU = min(rightBoundU, (roi.left - 0.025f).coerceAtLeast(0.54f))
-                }
-            } else {
-                val relX = hz.worldPosition.x - headPose.position.x
-                if (relX < -0.10f) {
-                    leftBoundU = max(leftBoundU, 0.34f)
-                } else if (relX > 0.10f) {
-                    rightBoundU = min(rightBoundU, 0.64f)
-                }
-            }
-        }
-        if (rightBoundU - leftBoundU < 0.16f) {
-            val mid = ((leftBoundU + rightBoundU) * 0.5f).coerceIn(0.36f, 0.64f)
-            leftBoundU = mid - 0.08f
-            rightBoundU = mid + 0.08f
-        }
-
-        val centerU = (leftBoundU + rightBoundU) * 0.5f
-        val nearHalfSpan = ((rightBoundU - leftBoundU) * 0.76f).coerceIn(0.18f, 0.34f)
-        val farHalfSpan = (nearHalfSpan * 0.46f).coerceIn(0.08f, 0.16f)
-        val midHalfSpan = (nearHalfSpan + farHalfSpan) * 0.5f
-
-        // Start safe walkable carpet all the way from bottom edge (0.89 in 4:3 -> 1.00 in 16:9 CenterCrop)
-        // so it flows continuously beneath the transparent Liquid Glass dock up to the curb elevation ramp!
-        val nearV = 0.895f
-        val rawFarV = (0.735f - (maxSafeForwardM.coerceIn(0.85f, 3.65f) / 3.65f) * 0.155f).coerceIn(0.565f, 0.695f)
-        val farV = if (nearestElev != null) {
-            max(rawFarV, (nearestElev.leftPoint.v + 0.014f).coerceAtMost(0.715f))
-        } else {
-            rawFarV
-        }
-        val midV = (nearV + farV) * 0.5f
-
-        val poly = listOf(
-            NormalizedPoint((centerU - nearHalfSpan).coerceIn(0.08f, 0.90f), nearV),
-            NormalizedPoint((centerU - midHalfSpan).coerceIn(0.10f, 0.90f), midV),
-            NormalizedPoint((centerU - farHalfSpan).coerceIn(0.12f, 0.88f), farV),
-            NormalizedPoint((centerU + farHalfSpan).coerceIn(0.12f, 0.88f), farV),
-            NormalizedPoint((centerU + midHalfSpan).coerceIn(0.10f, 0.90f), midV),
-            NormalizedPoint((centerU + nearHalfSpan).coerceIn(0.08f, 0.92f), nearV),
-        )
-        val overlay = if (maxSafeForwardM >= 0.60f && nearV - farV >= 0.035f) {
-            WalkableGroundOverlay(
-                polygon = poly,
-                safeClearanceM = maxSafeForwardM,
-                isStopBeforeRedOrDrop = stopForRedOrDrop,
-            )
-        } else {
-            WalkableGroundOverlay()
-        }
-
-        return overlay to normalizedElevations
+        // A coarse mesh box carries neither a tread height nor an observed ground patch.
+        // Mesh-only platforms can submit measured surface samples in FrameRegistration.
+        return WalkableGroundOverlay() to emptyList()
     }
 
     /**
@@ -1020,112 +853,5 @@ object DepthSpaceProjector {
         return rawSegments
             .sortedWith(compareByDescending<DepthEdgeSegment> { it.risk.severity }.thenBy { it.distanceM })
             .take(32)
-    }
-
-    private fun detectDepthElevationStep(
-        depthFrame: DepthFrame,
-        headPose: Pose,
-    ): ElevationHazardMarker? {
-        val samples = depthFrame.depthMillimeters ?: return null
-        val w = depthFrame.width
-        val h = depthFrame.height
-        if (w < 16 || h < 16 || samples.size != w * h) return null
-
-        val tanHalfH = tan(depthFrame.hfovDeg * PI / 360.0).toFloat()
-        val tanHalfV = tan(depthFrame.vfovDeg * PI / 360.0).toFloat()
-        val headY = headPose.position.y
-        val rot = headPose.rotation
-
-        val binCount = 14
-        val minDist = 0.90f
-        val binStep = 0.25f
-        val sumY = FloatArray(binCount)
-        val cntY = IntArray(binCount)
-
-        val uStart = (w * 0.30f).toInt()
-        val uEnd = (w * 0.70f).toInt()
-        val vStart = (h * 0.52f).toInt()
-
-        for (v in vStart until h) {
-            val ny = 1f - 2f * (v + 0.5f) / h
-            val rowOff = v * w
-            for (u in uStart until uEnd) {
-                val rawMm = samples[rowOff + u].toInt() and 0xFFFF
-                if (rawMm == 0) continue
-                val d = rawMm * 0.001f
-                if (d !in minDist..4.35f) continue
-                val nx = 2f * (u + 0.5f) / w - 1f
-                val rel = SpatialMath.rotate(rot, Vec3(nx * d * tanHalfH, ny * d * tanHalfV, -d))
-                val wy = headY + rel.y
-                if (wy !in -0.42f..0.34f || abs(rel.x) > 0.75f) continue
-                val fwd = -rel.z
-                val bIdx = ((fwd - minDist) / binStep).toInt()
-                if (bIdx in 0 until binCount) {
-                    sumY[bIdx] += wy
-                    cntY[bIdx] += 1
-                }
-            }
-        }
-
-        var prevValidBin = -1
-        for (b in 0 until binCount) {
-            if (cntY[b] < 3) continue
-            if (prevValidBin >= 0 && b - prevValidBin <= 2) {
-                val yPrev = sumY[prevValidBin] / cntY[prevValidBin]
-                val yCurr = sumY[b] / cntY[b]
-                val deltaM = yCurr - yPrev
-                if (abs(deltaM) in 0.09f..0.42f) {
-                    val stepDist = minDist + (b + 0.2f) * binStep
-                    val cm = (abs(deltaM) * 100f).toInt().coerceIn(9, 42)
-                    val isDrop = deltaM < 0f
-                    val lp = projectWorldPoint(
-                        Vec3(headPose.position.x - 0.65f, yPrev, headPose.position.z - stepDist),
-                        headPose,
-                        depthFrame.hfovDeg,
-                        depthFrame.vfovDeg,
-                    ) ?: return null
-                    val rp = projectWorldPoint(
-                        Vec3(headPose.position.x + 0.65f, yPrev, headPose.position.z - stepDist),
-                        headPose,
-                        depthFrame.hfovDeg,
-                        depthFrame.vfovDeg,
-                    ) ?: return null
-                    return ElevationHazardMarker(
-                        id = "elev_depth_$b",
-                        leftPoint = lp,
-                        rightPoint = rp,
-                        distanceM = stepDist,
-                        heightDeltaCm = cm,
-                        isDropOff = isDrop,
-                        labelZh = if (isDrop) "路沿下沉高差 ${cm}cm" else "台阶上升高差 ${cm}cm",
-                    )
-                }
-            }
-            prevValidBin = b
-        }
-        return null
-    }
-
-    private fun projectWorldPoint(
-        worldPt: Vec3,
-        headPose: Pose,
-        hfovDeg: Float,
-        vfovDeg: Float,
-        clampViewport: Boolean = false,
-    ): NormalizedPoint? {
-        val tanHalfH = tan(hfovDeg * PI / 360.0).toFloat().coerceAtLeast(0.15f)
-        val tanHalfV = tan(vfovDeg * PI / 360.0).toFloat().coerceAtLeast(0.15f)
-        val invRot = Quat(-headPose.rotation.x, -headPose.rotation.y, -headPose.rotation.z, headPose.rotation.w)
-        val rel = SpatialMath.subtract(worldPt, headPose.position)
-        val cam = SpatialMath.rotate(invRot, rel)
-        val fwd = -cam.z
-        if (fwd <= 0.22f) return null
-        val rawU = 0.5f + 0.5f * (cam.x / (fwd * tanHalfH))
-        val rawV = 0.5f - 0.5f * (cam.y / (fwd * tanHalfV))
-        if (!clampViewport && (rawU !in -0.15f..1.15f || rawV !in 0.05f..1.05f)) return null
-        return NormalizedPoint(
-            u = rawU.coerceIn(0.02f, 0.98f),
-            v = rawV.coerceIn(0.12f, 0.99f),
-        )
     }
 }
