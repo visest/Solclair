@@ -2,6 +2,7 @@ package com.blindassist.feature.obstacle
 
 import com.blindassist.contracts.MeshBoxSummary
 import com.blindassist.contracts.MeshSnapshot
+import com.blindassist.contracts.ObstacleSensitivityTier
 import com.blindassist.contracts.Pose
 import com.blindassist.contracts.RiskLevel
 import com.blindassist.contracts.SemanticClass
@@ -147,5 +148,38 @@ class DefaultObstaclePerceptionEngineTest {
         val sLost = Stamp(6L, 2_000_000_000L)
         val lost = engine.evaluate(SensorFrame(sLost, headPose, meshSnapshot = MeshSnapshot(sLost, emptyList()), health = TrackingHealth.LOST))
         assertEquals(RiskLevel.UNKNOWN, lost.single().risk)
+    }
+
+    @Test
+    fun obstacleSensitivityTierScalesWarnAndCriticalThresholdsImmediately() {
+        val engine = DefaultObstaclePerceptionEngine()
+        val headPose = Pose(Vec3(0f, 1.6f, 0f))
+        // Clearance ~ 2.25 m (center at -2.75 m, half-depth 0.15 m + body radius 0.35 m -> 2.25 m)
+        val target = MeshBoxSummary("post", Vec3(0f, 0.8f, -2.75f), Vec3(0.30f, 1.2f, 0.30f), SemanticClass.COLUMN)
+
+        val s1 = Stamp(1L, 1_000_000_000L)
+        val std = engine.evaluate(
+            SensorFrame(s1, headPose, meshSnapshot = MeshSnapshot(s1, listOf(target))),
+            emptyList(),
+            ObstacleSensitivityTier.STANDARD,
+        )
+        assertEquals(RiskLevel.LOW, std.single().risk)
+
+        val s2 = Stamp(2L, 1_100_000_000L)
+        val early = engine.evaluate(
+            SensorFrame(s2, headPose, meshSnapshot = MeshSnapshot(s2, listOf(target))),
+            emptyList(),
+            ObstacleSensitivityTier.OUTDOOR_EARLY,
+        )
+        assertEquals(RiskLevel.WARN, early.single().risk)
+
+        // Switching down to INDOOR_COMPACT expires prior threat hold immediately
+        val s3 = Stamp(3L, 1_200_000_000L)
+        val compact = engine.evaluate(
+            SensorFrame(s3, headPose, meshSnapshot = MeshSnapshot(s3, listOf(target))),
+            emptyList(),
+            ObstacleSensitivityTier.INDOOR_COMPACT,
+        )
+        assertEquals(RiskLevel.LOW, compact.single().risk)
     }
 }

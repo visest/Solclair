@@ -20,6 +20,7 @@ object VoiceHardwareBridge {
     sealed interface MenuEvent {
         data object Toggle : MenuEvent
         data class Move(val delta: Int) : MenuEvent
+        data class AdjustValue(val delta: Int) : MenuEvent
         data object Confirm : MenuEvent
     }
 
@@ -29,6 +30,7 @@ object VoiceHardwareBridge {
     private var lastPttMs: Long = -1_000L
     private var lastMenuToggleMs: Long = -1_000L
     private var lastMenuMoveMs: Long = -1_000L
+    private var lastMenuAdjustMs: Long = -1_000L
     private var lastMenuConfirmMs: Long = -1_000L
 
     private val pending = Channel<Request>(1, BufferOverflow.DROP_OLDEST)
@@ -67,6 +69,15 @@ object VoiceHardwareBridge {
     }
 
     @Synchronized
+    fun emitMenuAdjust(delta: Int) {
+        if (delta == 0) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastMenuAdjustMs < 140L) return
+        lastMenuAdjustMs = now
+        menuChannel.trySend(MenuEvent.AdjustValue(if (delta > 0) 1 else -1))
+    }
+
+    @Synchronized
     fun emitMenuConfirm() {
         val now = SystemClock.elapsedRealtime()
         if (now - lastMenuConfirmMs < 220L) return
@@ -100,6 +111,14 @@ object VoiceHardwareBridge {
             } else false
             KeyEvent.KEYCODE_DPAD_RIGHT -> if (menuCaptureActive) {
                 emitMenuMove(1)
+                true
+            } else false
+            KeyEvent.KEYCODE_DPAD_UP -> if (menuCaptureActive) {
+                emitMenuAdjust(1)
+                true
+            } else false
+            KeyEvent.KEYCODE_DPAD_DOWN -> if (menuCaptureActive) {
+                emitMenuAdjust(-1)
                 true
             } else false
             KeyEvent.KEYCODE_DPAD_CENTER,

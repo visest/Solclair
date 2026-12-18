@@ -20,8 +20,18 @@ data class SensorFrame(
     val assistantHands: AssistantHands? = null,
 )
 
-/** An untracked hand is unknown, never a release. Independent of the active pointing ray. */
-data class AssistantHands(val left: Float? = null, val right: Float? = null)
+/**
+ * An untracked hand is unknown, never a release. Independent of the active pointing ray.
+ * [leftLocalPos] and [rightLocalPos] are pinch positions in head-local meters (+X right, +Y up, -Z forward).
+ */
+data class AssistantHands(
+    val left: Float? = null,
+    val right: Float? = null,
+    val leftLocalPos: Vec3? = null,
+    val rightLocalPos: Vec3? = null,
+) {
+    constructor(left: Float?, right: Float?) : this(left, right, null, null)
+}
 
 data class TrackedObject(
     val trackId: String,
@@ -115,6 +125,8 @@ data class EnhancementConfig(
     val enableLightPerceptionBlocks: Boolean = false,
     val viewerMode: DisplayViewerMode = DisplayViewerMode.TESTER_TRANSLUCENT,
     val backgroundDimAlpha: Float = 0.88f,
+    val dimmingPreset: DimmingGlarePreset? = null,
+    val antiGlareSoftDisplay: Boolean = false,
 )
 
 data class RgbaColor(

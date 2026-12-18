@@ -53,7 +53,11 @@ import com.blindassist.contracts.VoiceListeningState
 import com.blindassist.contracts.BiopticFilterMode
 import com.blindassist.contracts.ClinicalColorProfile
 import com.blindassist.contracts.DepthEdgeSegment
+import com.blindassist.contracts.DimmingGlarePreset
+import com.blindassist.contracts.HandMenuAction
+import com.blindassist.contracts.HandMenuActionKind
 import com.blindassist.contracts.LowVisionSubType
+import com.blindassist.contracts.ObstacleSensitivityTier
 import com.blindassist.contracts.TargetSearchCategory
 import com.blindassist.contracts.VisionImpairmentSimMode
 import com.blindassist.contracts.VoiceTriggerSource
@@ -73,8 +77,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.update
@@ -130,6 +137,8 @@ data class AssistUiState(
     val voiceRequestedMenuOpen: Boolean? = null,
     val voiceMenuRequestEpoch: Long = 0L,
     val voiceSceneCycleCounter: Long = 0L,
+    val obstacleSensitivity: ObstacleSensitivityTier = ObstacleSensitivityTier.STANDARD,
+    val eyesFreeMenuOpen: Boolean = false,
     val lastSpatialBeepStampNs: Long = 0L,
     val lastSpatialBeepPitchHz: Int = 440,
 )
@@ -195,6 +204,8 @@ class BlindAssistOrchestrator(
     } else RecognitionMode.OFFLINE_ONLY
     private val _uiState = MutableStateFlow(AssistUiState(recognitionMode = initialMode))
     val uiState: StateFlow<AssistUiState> = _uiState.asStateFlow()
+    private val _handMenuActions = MutableSharedFlow<HandMenuAction>(extraBufferCapacity = 8)
+    val handMenuActions: Flow<HandMenuAction> = _handMenuActions.asSharedFlow()
 
     private var signPose: Pose? = null
     private var lastSignImageNs: Long? = null
@@ -240,7 +251,7 @@ class BlindAssistOrchestrator(
     private var voiceUtteranceJob: Job? = null
     private var voiceStateJob: Job? = null
     private var commandWindowExpiryJob: Job? = null
-    private val assistantPinch = AssistantPinch()
+    private val handGestureTracker = EyesFreeHandGestureTracker()
     private var assistantHandoff: Job? = null
     private var rateNoticeExpiry: Job? = null
     private var speechNoticeExpiry: Job? = null
@@ -332,7 +343,7 @@ class BlindAssistOrchestrator(
         speechNoticeExpiry = null
         assistantHandoff?.cancel()
         assistantHandoff = null
-        assistantPinch.reset()
+        handGestureTracker.reset()
         commandWindowActive = false
         prevControllerPttPressed = false
         activeScope = null
@@ -372,6 +383,7 @@ class BlindAssistOrchestrator(
                 acousticProfile = it.acousticProfile,
                 rangefinder = RangefinderReading(enabled = rangefinderEnabled),
                 userTier = it.userTier,
+                obstacleSensitivity = it.obstacleSensitivity,
             )
         }
         inputNormalizer.reset()
@@ -441,6 +453,8 @@ class BlindAssistOrchestrator(
                 updateEnhancementConfig {
                     it.copy(
                         viewerMode = DisplayViewerMode.LOW_VISION_CONTOUR,
+                        dimmingPreset = null,
+                        antiGlareSoftDisplay = false,
                         enableMagnifierViewport = true,
                         enableLightPerceptionBlocks = false,
                     )
@@ -452,6 +466,8 @@ class BlindAssistOrchestrator(
                     it.copy(
                         viewerMode = DisplayViewerMode.SEVERE_DARK_ISOLATION,
                         backgroundDimAlpha = maxOf(it.backgroundDimAlpha, 0.95f).coerceIn(0.94f, 0.96f),
+                        dimmingPreset = null,
+                        antiGlareSoftDisplay = false,
                         enableMagnifierViewport = true,
                     )
                 }
@@ -474,6 +490,75 @@ class BlindAssistOrchestrator(
     fun cycleUserTier() {
         val tiers = AssistUserTier.entries
         setUserTier(tiers[(uiState.value.userTier.ordinal + 1) % tiers.size])
+    }
+
+    fun stepUserTier(delta: Int): AssistUserTier {
+        val tiers = AssistUserTier.entries
+        val cur = uiState.value.userTier.ordinal
+        val next = tiers[((cur + delta) % tiers.size + tiers.size) % tiers.size]
+        setUserTier(next)
+        return next
+    }
+
+    fun setEyesFreeMenuOpen(open: Boolean) {
+        _uiState.update {
+            if (it.eyesFreeMenuOpen == open) it else it.copy(eyesFreeMenuOpen = open)
+        }
+    }
+
+    fun setObstacleSensitivity(tier: ObstacleSensitivityTier) {
+        _uiState.update { it.copy(obstacleSensitivity = tier) }
+    }
+
+    fun cycleObstacleSensitivity(): ObstacleSensitivityTier {
+        val entries = ObstacleSensitivityTier.entries
+        val next = entries[(uiState.value.obstacleSensitivity.ordinal + 1) % entries.size]
+        setObstacleSensitivity(next)
+        return next
+    }
+
+    fun stepObstacleSensitivity(delta: Int): ObstacleSensitivityTier {
+        val entries = ObstacleSensitivityTier.entries
+        val cur = uiState.value.obstacleSensitivity.ordinal
+        val next = entries[(cur + delta.coerceIn(-1, 1)).coerceIn(0, entries.lastIndex)]
+        setObstacleSensitivity(next)
+        return next
+    }
+
+    fun effectiveDimmingPreset(): DimmingGlarePreset {
+        val cur = uiState.value
+        cur.enhancementConfig.dimmingPreset?.let { return it }
+        return if (cur.userTier == AssistUserTier.SEVERE_DARK) {
+            DimmingGlarePreset.EXTREME_95
+        } else {
+            DimmingGlarePreset.STANDARD_78
+        }
+    }
+
+    fun setDimmingGlarePreset(preset: DimmingGlarePreset) {
+        updateEnhancementConfig {
+            it.copy(
+                dimmingPreset = preset,
+                backgroundDimAlpha = preset.dimAlpha.coerceIn(0.70f, 0.96f),
+                antiGlareSoftDisplay = preset.antiGlareSoftDisplay,
+            )
+        }
+    }
+
+    fun cycleDimmingGlarePreset(): DimmingGlarePreset {
+        val entries = DimmingGlarePreset.entries
+        val cur = effectiveDimmingPreset().ordinal
+        val next = entries[(cur + 1) % entries.size]
+        setDimmingGlarePreset(next)
+        return next
+    }
+
+    fun stepDimmingGlarePreset(delta: Int): DimmingGlarePreset {
+        val entries = DimmingGlarePreset.entries
+        val cur = effectiveDimmingPreset().ordinal
+        val next = entries[(cur + delta.coerceIn(-1, 1)).coerceIn(0, entries.lastIndex)]
+        setDimmingGlarePreset(next)
+        return next
     }
 
     /**
@@ -533,41 +618,88 @@ class BlindAssistOrchestrator(
      */
     fun triggerVoicePushToTalk(source: VoiceTriggerSource = VoiceTriggerSource.CONTROLLER_PTT) {
         if (assistantHandoff?.isActive == true) return
-        if (assistantPinch.pending) {
+        if (handGestureTracker.speechPending) {
             // A standard UI pinch can also click the microphone. Consume only one request.
-            assistantPinch.reset()
+            handGestureTracker.reset()
         } else if (!perception.beginSpeech()) return
         startVoiceCapture(source)
     }
 
-    private fun sampleAssistantHands(scope: CoroutineScope, frame: SensorFrame, blocked: Boolean) {
+    private fun sampleAssistantHands(
+        scope: CoroutineScope,
+        frame: SensorFrame,
+        speechBlocked: Boolean,
+        horizSpeedMps: Float,
+    ) {
+        val menuOpen = _uiState.value.eyesFreeMenuOpen
         val hands = frame.assistantHands.takeUnless {
-            blocked || commandWindowActive || assistantHandoff?.isActive == true || frame.voicePttButtonActive ||
-                frame.primaryTriggerActive || frame.secondaryTriggerActive
+            frame.health == TrackingHealth.LOST ||
+                commandWindowActive ||
+                assistantHandoff?.isActive == true ||
+                frame.voicePttButtonActive ||
+                (!menuOpen && (frame.primaryTriggerActive || frame.secondaryTriggerActive))
         }
-        when (assistantPinch.sample(hands, frame.stamp.timeNs)) {
-            AssistantPinch.Event.BEGIN -> {
-                // Snapshot the last pointed surface before a bent finger changes the ray.
-                if (!perception.beginSpeech(fromPinch = true)) assistantPinch.reset()
-            }
-            AssistantPinch.Event.CANCEL -> perception.endSpeech()
-            AssistantPinch.Event.SPEAK -> startVoiceCapture(VoiceTriggerSource.HAND_PINCH)
-            AssistantPinch.Event.HAND_OFF -> {
-                // The platform can require a main-thread hop. Do not suspend the safety loop.
-                assistantHandoff = scope.launch {
-                    val accepted = voiceControlPort.requestSystemAssistant()
-                    if (!isActive) return@launch
-                    if (accepted) {
-                        feedbackArbiter.resetAudio()
-                        perception.endSpeech()
-                    } else startVoiceCapture(VoiceTriggerSource.HAND_PINCH)
+        when (val outcome = handGestureTracker.sample(
+            hands = hands,
+            nowNs = frame.stamp.timeNs,
+            menuOpen = menuOpen,
+            allowMenuSummon = horizSpeedMps <= 0.55f,
+        )) {
+            EyesFreeHandGestureTracker.Outcome.BeginSpeechSnapshot -> {
+                if (speechBlocked || !perception.beginSpeech(fromPinch = true)) {
+                    handGestureTracker.reset()
                 }
+            }
+            EyesFreeHandGestureTracker.Outcome.CancelSpeechSnapshot -> perception.endSpeech()
+            EyesFreeHandGestureTracker.Outcome.Speak -> {
+                if (speechBlocked) perception.endSpeech()
+                else startVoiceCapture(VoiceTriggerSource.HAND_PINCH)
+            }
+            EyesFreeHandGestureTracker.Outcome.HandoffAssistant -> {
+                if (speechBlocked) {
+                    perception.endSpeech()
+                } else {
+                    // The platform can require a main-thread hop. Do not suspend the safety loop.
+                    assistantHandoff = scope.launch {
+                        val accepted = voiceControlPort.requestSystemAssistant()
+                        if (!isActive) return@launch
+                        if (accepted) {
+                            feedbackArbiter.resetAudio()
+                            perception.endSpeech()
+                        } else startVoiceCapture(VoiceTriggerSource.HAND_PINCH)
+                    }
+                }
+            }
+            is EyesFreeHandGestureTracker.Outcome.Menu -> {
+                if (outcome.cancelPendingSpeech) perception.endSpeech()
+                if (outcome.action.kind == HandMenuActionKind.TOGGLE) {
+                    _uiState.update { it.copy(eyesFreeMenuOpen = !it.eyesFreeMenuOpen) }
+                }
+                _handMenuActions.tryEmit(outcome.action)
             }
             null -> Unit
         }
     }
 
     private fun startVoiceCapture(source: VoiceTriggerSource) {
+        if (!voiceControlPort.isSpeechRecognitionAvailable) {
+            perception.endSpeech()
+            val scope = activeScope
+            if (scope != null) {
+                assistantHandoff = scope.launch {
+                    val accepted = voiceControlPort.requestSystemAssistant()
+                    if (!isActive) return@launch
+                    if (accepted) {
+                        feedbackArbiter.resetAudio()
+                    } else {
+                        speakImmediateSceneBrief(prefix = "当前路况")
+                    }
+                }
+            } else {
+                speakImmediateSceneBrief(prefix = "当前路况")
+            }
+            return
+        }
         if (!voiceControlPort.prepareMicrophone()) {
             perception.endSpeech()
             return
@@ -654,10 +786,10 @@ class BlindAssistOrchestrator(
     }
 
     private fun abortSpeechCapture() {
-        if (assistantPinch.pending || assistantHandoff?.isActive == true) perception.endSpeech()
+        if (handGestureTracker.speechPending || assistantHandoff?.isActive == true) perception.endSpeech()
         assistantHandoff?.cancel()
         assistantHandoff = null
-        assistantPinch.reset()
+        handGestureTracker.reset()
         if (!commandWindowActive) return
         commandWindowActive = false
         commandWindowExpiryJob?.cancel()
@@ -733,6 +865,15 @@ class BlindAssistOrchestrator(
             is VoiceCommandIntent.SwitchLowVisionSubType -> {
                 setLowVisionSubType(intent.subType)
                 spokenReply = intent.subType.shortTagZh
+            }
+            is VoiceCommandIntent.SetObstacleSensitivity -> {
+                setObstacleSensitivity(intent.tier)
+                spokenReply = "避障灵敏度，${intent.tier.labelZh}"
+            }
+            is VoiceCommandIntent.AdjustDimmingGlare -> {
+                val chosen = intent.preset ?: stepDimmingGlarePreset(intent.stepDelta)
+                if (intent.preset != null) setDimmingGlarePreset(chosen)
+                spokenReply = chosen.labelZh
             }
             is VoiceCommandIntent.SetBiopticFilter -> {
                 setBiopticFilterMode(intent.mode)
@@ -998,6 +1139,14 @@ class BlindAssistOrchestrator(
         setClinicalColorProfile(nextClinicalColorProfile())
     }
 
+    fun stepClinicalColorProfile(delta: Int): ClinicalColorProfile {
+        val all = ClinicalColorProfile.entries
+        val cur = _uiState.value.enhancementConfig.clinicalProfile.ordinal
+        val next = all[((cur + delta) % all.size + all.size) % all.size]
+        setClinicalColorProfile(next)
+        return next
+    }
+
     fun setLowVisionSubType(subType: LowVisionSubType) {
         updateEnhancementConfig {
             it.copy(
@@ -1226,7 +1375,7 @@ class BlindAssistOrchestrator(
         lastFrameStamp = frame.stamp
         frameReceivedAt = TimeSource.Monotonic.markNow()
         if (currentWorldEpoch != frame.stamp.worldEpoch) {
-            assistantPinch.reset()
+            handGestureTracker.reset()
             if (assistantHandoff?.isActive == true || _uiState.value.registration != null ||
                 _uiState.value.hasFreshEnvironmentFrame
             ) abortSpeechCapture()
@@ -1260,7 +1409,7 @@ class BlindAssistOrchestrator(
         }
 
         // 1. Fast Safety Loop: Obstacle Perception
-        val hazards = obstacleEngine.evaluate(frame)
+        val hazards = obstacleEngine.evaluate(frame, emptyList(), _uiState.value.obstacleSensitivity)
         val primaryHazard = hazards.firstOrNull()
         if (frame.health == TrackingHealth.LOST || primaryHazard?.risk == RiskLevel.CRITICAL) abortSpeechCapture()
 
@@ -1405,8 +1554,13 @@ class BlindAssistOrchestrator(
             )
         }
 
-        sampleAssistantHands(scope, frame, immediateStep || frame.health == TrackingHealth.LOST ||
-            hazards.any { it.risk == RiskLevel.CRITICAL })
+        sampleAssistantHands(
+            scope = scope,
+            frame = frame,
+            speechBlocked = immediateStep || frame.health == TrackingHealth.LOST ||
+                hazards.any { it.risk == RiskLevel.CRITICAL },
+            horizSpeedMps = horizSpeedMps,
+        )
         perception.update(
             scope, SceneSample(
                 frame = if (registration === frame.registration &&

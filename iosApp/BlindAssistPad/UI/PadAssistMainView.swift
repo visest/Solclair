@@ -242,6 +242,10 @@ struct PadAssistMainView: View {
 
     private var backgroundDarkenAlpha: Double {
         let boost = colorSchemeContrast == .increased ? 0.01 : 0.0
+        if isFoamBlockMode, let explicit = vm.uiState?.enhancementConfig.dimmingPreset {
+            let base = Double(explicit.dimAlpha)
+            return min(max(base + boost, 0.70), 0.96)
+        }
         if isSevereDarkMode {
             let base = max(0.95, Double(vm.uiState?.enhancementConfig.backgroundDimAlpha ?? 0.95))
             return min(max(base + boost, 0.94), 0.96)
@@ -259,7 +263,7 @@ struct PadAssistMainView: View {
     }
 
     private var showBottomDock: Bool {
-        !isFoamBlockMode || vm.foamDockRevealed || vm.isVoiceOverRunning
+        !isFoamBlockMode || vm.foamDockRevealed || vm.eyesFreeMenuOpen || vm.isVoiceOverRunning
     }
 
     private var rotorEntries: [PadRotorObstacleEntry] {
@@ -316,21 +320,53 @@ struct PadAssistMainView: View {
                     vm.triggerVoicePushToTalk(source: .screenPtt)
                 }
                 .overlay {
-                    if isFoamBlockMode && !vm.isVoiceOverRunning {
+                    if vm.eyesFreeMenuOpen && !vm.isVoiceOverRunning {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                vm.confirmEyesFreeMenuItem()
+                            }
+                            .gesture(
+                                DragGesture(minimumDistance: 36)
+                                    .onEnded { value in
+                                        let dx = value.translation.width
+                                        let dy = value.translation.height
+                                        if abs(dx) > 1.45 * abs(dy) && abs(dx) >= 42 {
+                                            vm.stepEyesFreeMenuCategory(delta: dx > 0 ? 1 : -1)
+                                        } else if abs(dy) > 1.45 * abs(dx) && abs(dy) >= 42 {
+                                            // Upward swipe (dy < 0) increments (+1); downward swipe (dy > 0) decrements (-1)
+                                            vm.stepEyesFreeMenuValue(delta: dy < 0 ? 1 : -1)
+                                        }
+                                    }
+                            )
+                            .ignoresSafeArea()
+                    }
+                }
+                .overlay {
+                    if currentTier != .sighted && !vm.isVoiceOverRunning {
                         TwoFingerSingleTapCatcher(isEnabled: true) {
-                            vm.toggleFoamDock()
+                            vm.toggleEyesFreeMenu()
                         }
                         .ignoresSafeArea()
                     }
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("见晴空间实景视图")
-                .accessibilityHint(vm.isVoiceOverRunning ? "双指连点两下说话；使用转子切换障碍物或操作" : "双指轻点打开或收起控制栏")
+                .accessibilityHint(vm.isVoiceOverRunning ? "双指连点两下说话；使用转子切换障碍物或参数调节" : "双指轻点打开菜单；菜单打开后左右划选项目、上下划调档、轻点确认")
                 .accessibilityAction(named: "播报前方路况") { vm.speakImmediateSceneBrief() }
+                .accessibilityAction(named: "打开或关闭无视线菜单") { vm.toggleEyesFreeMenu() }
                 .accessibilityAction(named: "切换弱视模式") { vm.setUserTier(.lowVision) }
                 .accessibilityAction(named: "切换压黑模式") { vm.setUserTier(.severeDark) }
                 .accessibilityAction(named: "切换全盲模式") { vm.setUserTier(.totallyBlind) }
                 .accessibilityAction(named: "切换健全模式") { vm.setUserTier(.sighted) }
+                .accessibilityAction(named: "切换避障灵敏度") {
+                    vm.focusedRotorCategory = .sensitivity
+                    vm.confirmEyesFreeMenuItem()
+                }
+                .accessibilityAction(named: "切换压暗与防眩") {
+                    vm.focusedRotorCategory = .dimming
+                    vm.confirmEyesFreeMenuItem()
+                }
                 .accessibilityAction(named: "切换双焦点放大镜") { vm.toggleOrCycleBioptic() }
                 .accessibilityAction(named: "切换步行导航") { vm.toggleSimulatedAmapRoute() }
 
@@ -388,6 +424,12 @@ struct PadAssistMainView: View {
 
                 Spacer()
 
+                if vm.eyesFreeMenuOpen || vm.isVoiceOverRunning {
+                    padEyesFreeMenuBanner
+                        .padding(.horizontal, 18)
+                        .padding(.bottom, 8)
+                }
+
                 if showBottomDock {
                     ios26BottomToolbar
                         .padding(.horizontal, 18)
@@ -407,6 +449,17 @@ struct PadAssistMainView: View {
             }
         }
         .accessibilityRotor("障碍物", entries: currentRotorEntries, entryID: \.id, entryLabel: \.spokenSummary)
+        .accessibilityRotor("参数调节") {
+            ForEach(PadEyesFreeRotorCategory.allCases) { cat in
+                AccessibilityRotorEntry(vm.rotorSpokenSummary(for: cat), id: "param_\(cat.rawValue)") {
+                    vm.focusedRotorCategory = cat
+                    if !vm.eyesFreeMenuOpen {
+                        vm.eyesFreeMenuOpen = true
+                        vm.foamDockRevealed = true
+                    }
+                }
+            }
+        }
         .accessibilityAction(.magicTap) {
             vm.triggerVoicePushToTalk(source: .screenPtt)
         }
@@ -685,7 +738,111 @@ struct PadAssistMainView: View {
         .accessibilityHint("按下说出语音指令")
     }
 
-    // MARK: - iOS 26 `GlassEffectContainer` Bottom Sibling Islands (Mode Capsule + Tool Union Capsule + PTT Droplet)
+    // MARK: - Eyes-Free Rotor Readout Banner + iOS 26 `GlassEffectContainer` Bottom Sibling Islands
+
+    private var padEyesFreeMenuBanner: some View {
+        let cat = vm.focusedRotorCategory
+        let allCount = PadEyesFreeRotorCategory.allCases.count
+        let valueText = vm.rotorValueLabel(for: cat)
+        let highContrast = currentTier != .sighted
+        let accentColor = highContrast ? Color(red: 1.0, green: 0.92, blue: 0.41) : Color.mint
+
+        return HStack(spacing: highContrast ? 14 : 10) {
+            Button {
+                vm.stepEyesFreeMenuCategory(delta: -1)
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: highContrast ? 18 : 14, weight: .bold))
+                    .foregroundStyle(accentColor)
+                    .frame(width: highContrast ? 38 : 30, height: highContrast ? 38 : 30)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHidden(true)
+
+            Button {
+                vm.confirmEyesFreeMenuItem()
+            } label: {
+                HStack(spacing: 9) {
+                    Text("\(cat.rawValue + 1)/\(allCount) \(cat.titleZh)")
+                        .font((highContrast ? Font.title3 : Font.subheadline).weight(.bold))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                    Rectangle()
+                        .fill(accentColor.opacity(0.55))
+                        .frame(width: 1.5, height: highContrast ? 20 : 14)
+                    Text(valueText)
+                        .font((highContrast ? Font.title3 : Font.subheadline).weight(.bold))
+                        .foregroundStyle(accentColor)
+                }
+                .padding(.horizontal, 6)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            HStack(spacing: 4) {
+                Button {
+                    vm.stepEyesFreeMenuValue(delta: -1)
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: highContrast ? 15 : 12, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.88))
+                        .frame(width: highContrast ? 34 : 26, height: highContrast ? 34 : 26)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHidden(true)
+
+                Button {
+                    vm.stepEyesFreeMenuValue(delta: 1)
+                } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: highContrast ? 15 : 12, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.88))
+                        .frame(width: highContrast ? 34 : 26, height: highContrast ? 34 : 26)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHidden(true)
+            }
+
+            Button {
+                vm.stepEyesFreeMenuCategory(delta: 1)
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: highContrast ? 18 : 14, weight: .bold))
+                    .foregroundStyle(accentColor)
+                    .frame(width: highContrast ? 38 : 30, height: highContrast ? 38 : 30)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHidden(true)
+        }
+        .padding(.horizontal, highContrast ? 18 : 14)
+        .padding(.vertical, highContrast ? 10 : 7)
+        .ios26LiquidGlass(cornerRadius: 100, style: .deepContrastSmoke)
+        .overlay {
+            Capsule()
+                .strokeBorder(accentColor.opacity(highContrast ? 0.90 : 0.45), lineWidth: highContrast ? 2.0 : 1.0)
+                .allowsHitTesting(false)
+        }
+        .environment(\.colorScheme, .dark)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(cat.titleZh)
+        .accessibilityValue(valueText)
+        .accessibilityHint("上下轻扫调节当前参数，轻点两下循环切换，使用参数调节转子切换其他项目")
+        .id("param_\(cat.rawValue)")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                vm.stepEyesFreeMenuValue(delta: 1)
+            case .decrement:
+                vm.stepEyesFreeMenuValue(delta: -1)
+            @unknown default:
+                break
+            }
+        }
+    }
 
     private var ios26BottomToolbar: some View {
         let nav = vm.uiState?.navigationTelemetry

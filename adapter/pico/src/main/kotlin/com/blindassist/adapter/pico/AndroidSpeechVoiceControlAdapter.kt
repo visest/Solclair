@@ -51,6 +51,9 @@ class AndroidSpeechVoiceControlAdapter(
     private val _utterances = MutableSharedFlow<VoiceUtteranceEvent>(extraBufferCapacity = 16)
     override val utterances: Flow<VoiceUtteranceEvent> = _utterances.asSharedFlow()
 
+    override val isSpeechRecognitionAvailable: Boolean
+        get() = isSpeechServiceAvailable()
+
     /** The endpointer is ready. A request to start listening can still fail before this callback. */
     var onSpeechReady: (() -> Unit)? = null
 

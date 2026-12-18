@@ -4,8 +4,11 @@ import com.blindassist.contracts.AcousticProfile
 import com.blindassist.contracts.AssistUserTier
 import com.blindassist.contracts.BiopticFilterMode
 import com.blindassist.contracts.ClinicalColorProfile
+import com.blindassist.contracts.DimmingGlarePreset
 import com.blindassist.contracts.DisplayViewerMode
+import com.blindassist.contracts.HandMenuAction
 import com.blindassist.contracts.LowVisionSubType
+import com.blindassist.contracts.ObstacleSensitivityTier
 import com.blindassist.contracts.TargetSearchCategory
 import com.blindassist.contracts.VisionImpairmentSimMode
 import com.blindassist.contracts.VoiceControlPort
@@ -88,6 +91,10 @@ interface IosVoiceControlListener {
     fun onStartAlwaysOnWake()
     fun onTriggerPushToTalk(source: VoiceTriggerSource)
     fun onStopListening()
+}
+
+interface IosHandMenuListener {
+    fun onHandMenuAction(action: HandMenuAction)
 }
 
 internal expect fun callbackDispatcher(): CoroutineDispatcher
@@ -198,6 +205,7 @@ class IosAssistFacade internal constructor(
     private var lightArrayListener: IosPeripheralLightArrayListener? = null
     private var navigationCommandListener: IosNavigationCommandListener? = null
     private var voiceControlListener: IosVoiceControlListener? = null
+    private var handMenuListener: IosHandMenuListener? = null
     private var input: SensorInputPort? = null
 
     private val output = object : FeedbackOutputPort {
@@ -299,6 +307,10 @@ class IosAssistFacade internal constructor(
         voiceControlListener = listener
     }
 
+    fun setHandMenuListener(listener: IosHandMenuListener?) = dispatch {
+        handMenuListener = listener
+    }
+
     /** Only a live command window may consume a microphone result. App shortcuts use submitVoiceTranscript. */
     fun pushMicrophoneResult(transcript: String, source: VoiceTriggerSource) = dispatch {
         if (source != VoiceTriggerSource.WAKE_WORD) voiceUtteranceFlow.tryEmit(VoiceUtteranceEvent(transcript, source))
@@ -314,6 +326,7 @@ class IosAssistFacade internal constructor(
 
     fun addStateListener(listener: IosStateListener) = dispatch {
         observers += scope.launch { assist.uiState.collect { listener.onStateChanged(it) } }
+        observers += scope.launch { assist.handMenuActions.collect { handMenuListener?.onHandMenuAction(it) } }
     }
 
     fun notifySensorInterrupted() = dispatch {
@@ -374,6 +387,26 @@ class IosAssistFacade internal constructor(
     fun setUserTier(tier: AssistUserTier) = dispatch { assist.setUserTier(tier) }
 
     fun cycleUserTier() = dispatch { assist.cycleUserTier() }
+
+    fun stepUserTier(delta: Int) = dispatch { assist.stepUserTier(delta) }
+
+    fun setEyesFreeMenuOpen(open: Boolean) = dispatch { assist.setEyesFreeMenuOpen(open) }
+
+    fun setObstacleSensitivity(tier: ObstacleSensitivityTier) = dispatch { assist.setObstacleSensitivity(tier) }
+
+    fun cycleObstacleSensitivity() = dispatch { assist.cycleObstacleSensitivity() }
+
+    fun stepObstacleSensitivity(delta: Int) = dispatch { assist.stepObstacleSensitivity(delta) }
+
+    fun setDimmingGlarePreset(preset: DimmingGlarePreset) = dispatch { assist.setDimmingGlarePreset(preset) }
+
+    fun cycleDimmingGlarePreset() = dispatch { assist.cycleDimmingGlarePreset() }
+
+    fun stepDimmingGlarePreset(delta: Int) = dispatch { assist.stepDimmingGlarePreset(delta) }
+
+    fun stepClinicalColorProfile(delta: Int) = dispatch { assist.stepClinicalColorProfile(delta) }
+
+    fun setBiopticZoomFactor(zoomFactor: Int) = dispatch { assist.setBiopticZoomFactor(zoomFactor) }
 
     fun speakImmediateSceneBrief() = dispatch { assist.speakImmediateSceneBrief() }
 
@@ -448,5 +481,6 @@ class IosAssistFacade internal constructor(
         lightArrayListener = null
         navigationCommandListener = null
         voiceControlListener = null
+        handMenuListener = null
     }
 }

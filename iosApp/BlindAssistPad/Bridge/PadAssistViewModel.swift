@@ -44,6 +44,42 @@ private final class StateListenerBridge: NSObject, IosStateListener {
     }
 }
 
+enum PadEyesFreeRotorCategory: Int, CaseIterable, Identifiable {
+    case mode = 0
+    case sensitivity = 1
+    case dimming = 2
+    case palette = 3
+    case bioptic = 4
+    case speechRate = 5
+    case roadNav = 6
+    case voice = 7
+
+    var id: Int { rawValue }
+
+    var titleZh: String {
+        switch self {
+        case .mode: return "工作模式"
+        case .sensitivity: return "避障灵敏度"
+        case .dimming: return "压暗与防眩"
+        case .palette: return "高对比配色"
+        case .bioptic: return "双焦点放大"
+        case .speechRate: return "播报语速"
+        case .roadNav: return "路况与导航"
+        case .voice: return "系统语音"
+        }
+    }
+}
+
+private final class HandMenuListenerBridge: NSObject, IosHandMenuListener {
+    var onAction: ((HandMenuAction) -> Void)?
+
+    func onHandMenuAction(action: HandMenuAction) {
+        DispatchQueue.main.async { [weak self] in
+            self?.onAction?(action)
+        }
+    }
+}
+
 private final class NavigationCommandBridge: NSObject, IosNavigationCommandListener {
     var onStartDestination: ((String) -> Void)?
     var onStop: (() -> Void)?
@@ -89,6 +125,8 @@ final class PadAssistViewModel: ObservableObject {
 
     @Published private(set) var isVoiceOverRunning: Bool = UIAccessibility.isVoiceOverRunning
     @Published var foamDockRevealed: Bool = false
+    @Published var eyesFreeMenuOpen: Bool = false
+    @Published var focusedRotorCategory: PadEyesFreeRotorCategory = .mode
     @Published private(set) var startupVoiceHintEnabled: Bool = {
         if UserDefaults.standard.object(forKey: PadAssistViewModel.startupHintEnabledKey) == nil {
             return true
@@ -111,6 +149,9 @@ final class PadAssistViewModel: ObservableObject {
     private let renderBridge = RenderListenerBridge()
     private let stateBridge = StateListenerBridge()
     private let navCmdBridge = NavigationCommandBridge()
+    private let handMenuBridge = HandMenuListenerBridge()
+    private var savedSystemBrightness: CGFloat = UIScreen.main.brightness
+    private var brightnessOverridden: Bool = false
     private var pulseTimer: Timer?
     private var breathTimer: Timer?
     private var dockHideTimer: Timer?
@@ -161,6 +202,9 @@ final class PadAssistViewModel: ObservableObject {
         navCmdBridge.onStop = { [weak self] in
             self?.navigationAdapter.stop()
         }
+        handMenuBridge.onAction = { [weak self] action in
+            self?.handleHandMenuAction(action)
+        }
         voiceAdapter.onStateChanged = { [weak self] state in
             self?.facade.pushVoiceListeningState(state: state)
         }
@@ -203,7 +247,31 @@ final class PadAssistViewModel: ObservableObject {
                 self?.submitSimulatedVoiceCommand(cmd)
             }
         }
-        notificationObservers = [voObserver, siriObserver]
+        let resignObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.restoreSystemScreenBrightness()
+            }
+        }
+        let activeObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                if !self.brightnessOverridden {
+                    self.savedSystemBrightness = UIScreen.main.brightness
+                }
+                if let state = self.uiState {
+                    self.syncScreenBrightness(for: state)
+                }
+            }
+        }
+        notificationObservers = [voObserver, siriObserver, resignObserver, activeObserver]
 
         startSession()
         startFoamBreathTimer()
@@ -218,6 +286,7 @@ final class PadAssistViewModel: ObservableObject {
         facade.setLightArrayListener(listener: audioHapticAdapter)
         facade.setNavigationCommandListener(listener: navCmdBridge)
         facade.setVoiceControlListener(listener: voiceAdapter)
+        facade.setHandMenuListener(listener: handMenuBridge)
         if let rate = UserDefaults.standard.object(forKey: Self.speechRateKey) as? Int {
             facade.restoreSpeechRate(percent: Int32(clamping: rate))
         }
@@ -232,6 +301,7 @@ final class PadAssistViewModel: ObservableObject {
         }
         if ProcessInfo.processInfo.arguments.contains("-SolclairShowDock") {
             foamDockRevealed = true
+            eyesFreeMenuOpen = true
         }
         #endif
         facade.setUserTier(tier: initialTier)
@@ -262,9 +332,9 @@ final class PadAssistViewModel: ObservableObject {
             }
             let prompt: String
             if self.isVoiceOverRunning {
-                prompt = seen ? "双指双击说话" : "双指连点两下说话，左右划浏览控制"
+                prompt = seen ? "双指双击说话" : "双指连点两下说话，转子调节参数"
             } else {
-                prompt = seen ? "双指轻点控制" : "双指轻点打开控制"
+                prompt = seen ? "双指轻点菜单，双击说话" : "双指轻点打开菜单，左右划选项目，上下划调档"
             }
             self.facade.announceUiControlFeedback(text: prompt, hapticConfirm: false)
         }
@@ -282,7 +352,9 @@ final class PadAssistViewModel: ObservableObject {
         if state.voiceMenuRequestEpoch > observedMenuEpoch {
             observedMenuEpoch = state.voiceMenuRequestEpoch
             let open = state.voiceRequestedMenuOpen?.boolValue == true
+            eyesFreeMenuOpen = open
             foamDockRevealed = open
+            facade.setEyesFreeMenuOpen(open: open)
             if open {
                 armFoamDockAutoHide()
             } else {
@@ -290,6 +362,7 @@ final class PadAssistViewModel: ObservableObject {
                 dockHideTimer = nil
             }
         }
+        syncScreenBrightness(for: state)
         if state.voiceSceneCycleCounter > observedSceneCycleCounter {
             observedSceneCycleCounter = state.voiceSceneCycleCounter
             cycleVideoScene()
@@ -348,10 +421,18 @@ final class PadAssistViewModel: ObservableObject {
     }
 
     func toggleFoamDock() {
-        foamDockRevealed.toggle()
-        if foamDockRevealed {
+        toggleEyesFreeMenu()
+    }
+
+    func toggleEyesFreeMenu() {
+        let nextOpen = !eyesFreeMenuOpen
+        eyesFreeMenuOpen = nextOpen
+        foamDockRevealed = nextOpen
+        facade.setEyesFreeMenuOpen(open: nextOpen)
+        if nextOpen {
             armFoamDockAutoHide()
-            facade.announceUiControlFeedback(text: "控制已打开", hapticConfirm: true)
+            let label = rotorSpokenSummary(for: focusedRotorCategory)
+            facade.announceUiControlFeedback(text: "控制已打开，\(label)", hapticConfirm: true)
         } else {
             dockHideTimer?.invalidate()
             dockHideTimer = nil
@@ -359,8 +440,192 @@ final class PadAssistViewModel: ObservableObject {
         }
     }
 
+    func stepEyesFreeMenuCategory(delta: Int) {
+        guard delta != 0 else { return }
+        let all = PadEyesFreeRotorCategory.allCases
+        let idx = all.firstIndex(of: focusedRotorCategory) ?? 0
+        let nextIdx = ((idx + delta) % all.count + all.count) % all.count
+        focusedRotorCategory = all[nextIdx]
+        keepFoamDockAlive()
+        facade.announceUiControlFeedback(
+            text: rotorSpokenSummary(for: focusedRotorCategory),
+            hapticConfirm: true
+        )
+    }
+
+    func stepEyesFreeMenuValue(delta: Int) {
+        guard delta != 0 else { return }
+        keepFoamDockAlive()
+        let step = delta > 0 ? 1 : -1
+        let announcement = applyRotorAdjustment(category: focusedRotorCategory, stepDelta: step, isConfirm: false)
+        facade.announceUiControlFeedback(text: announcement ?? "", hapticConfirm: true)
+    }
+
+    func confirmEyesFreeMenuItem() {
+        keepFoamDockAlive()
+        let announcement = applyRotorAdjustment(category: focusedRotorCategory, stepDelta: 1, isConfirm: true)
+        facade.announceUiControlFeedback(text: announcement ?? "", hapticConfirm: true)
+    }
+
+    func rotorValueLabel(for category: PadEyesFreeRotorCategory) -> String {
+        switch category {
+        case .mode:
+            return (uiState?.userTier ?? .lowVision).labelZh
+        case .sensitivity:
+            return (uiState?.obstacleSensitivity ?? .standard).labelZh
+        case .dimming:
+            return effectiveDimmingPreset().labelZh
+        case .palette:
+            return (uiState?.enhancementConfig.clinicalProfile ?? .yellowOnBlack).labelZh
+        case .bioptic:
+            return biopticLensOpen ? "\(uiState?.enhancementConfig.biopticZoomFactor ?? 2)倍" : "已关闭"
+        case .speechRate:
+            return "\(uiState?.speechRatePercent ?? 100)%"
+        case .roadNav:
+            let navState = uiState?.navigationTelemetry.state ?? .disconnected
+            let active = navState == .amapRouting || navState == .simulatedRouting
+            return active ? "步行导航中" : "播报前方路况"
+        case .voice:
+            return "说出指令"
+        }
+    }
+
+    func rotorSpokenSummary(for category: PadEyesFreeRotorCategory) -> String {
+        "\(category.titleZh)，\(rotorValueLabel(for: category))"
+    }
+
+    func effectiveDimmingPreset() -> DimmingGlarePreset {
+        if let explicit = uiState?.enhancementConfig.dimmingPreset {
+            return explicit
+        }
+        return (uiState?.userTier == .severeDark) ? .extreme95 : .standard78
+    }
+
+    private func handleHandMenuAction(_ action: HandMenuAction) {
+        switch action.kind {
+        case .toggle:
+            toggleEyesFreeMenu()
+        case .stepItem:
+            if eyesFreeMenuOpen { stepEyesFreeMenuCategory(delta: Int(action.delta)) }
+        case .stepValue:
+            if eyesFreeMenuOpen { stepEyesFreeMenuValue(delta: Int(action.delta)) }
+        case .confirm:
+            if eyesFreeMenuOpen { confirmEyesFreeMenuItem() }
+        default:
+            break
+        }
+    }
+
+    private func applyRotorAdjustment(category: PadEyesFreeRotorCategory, stepDelta: Int, isConfirm: Bool) -> String? {
+        switch category {
+        case .mode:
+            let all: [AssistUserTier] = [.sighted, .lowVision, .severeDark, .totallyBlind]
+            let cur = all.firstIndex(of: uiState?.userTier ?? .lowVision) ?? 1
+            let next = all[((cur + stepDelta) % all.count + all.count) % all.count]
+            setUserTier(next, keepMenuOpen: eyesFreeMenuOpen)
+            return next == .totallyBlind ? nil : "已切到\(next.labelZh)"
+
+        case .sensitivity:
+            let all: [ObstacleSensitivityTier] = [.indoorCompact, .standard, .outdoorEarly]
+            let cur = all.firstIndex(of: uiState?.obstacleSensitivity ?? .standard) ?? 1
+            let nextIdx = isConfirm ? ((cur + 1) % all.count) : min(max(cur + stepDelta, 0), all.count - 1)
+            let next = all[nextIdx]
+            facade.setObstacleSensitivity(tier: next)
+            return "避障灵敏度，\(next.labelZh)"
+
+        case .dimming:
+            let all: [DimmingGlarePreset] = [.light70, .standard78, .deep88, .extreme95, .antiGlareSoft]
+            let cur = all.firstIndex(of: effectiveDimmingPreset()) ?? 1
+            let nextIdx = isConfirm ? ((cur + 1) % all.count) : min(max(cur + stepDelta, 0), all.count - 1)
+            let next = all[nextIdx]
+            facade.setDimmingGlarePreset(preset: next)
+            return "压暗与防眩，\(next.labelZh)"
+
+        case .palette:
+            let all: [ClinicalColorProfile] = [.yellowOnBlack, .whiteOnBlack, .neonGreenOnBlack, .blackOnWhite, .yellowOnNavy]
+            let cur = all.firstIndex(of: uiState?.enhancementConfig.clinicalProfile ?? .yellowOnBlack) ?? 0
+            let next = all[((cur + stepDelta) % all.count + all.count) % all.count]
+            facade.setClinicalColorProfile(profile: next)
+            return next.labelZh
+
+        case .bioptic:
+            if isConfirm {
+                toggleOrCycleBioptic()
+                return biopticLensOpen ? "双焦点放大\(uiState?.enhancementConfig.biopticZoomFactor ?? 2)倍" : "放大窗已关"
+            }
+            let levels = [0, 2, 4, 6]
+            let curZ = Int(uiState?.enhancementConfig.biopticZoomFactor ?? 2)
+            let curLevel = !biopticLensOpen ? 0 : (curZ >= 5 ? 6 : (curZ >= 3 ? 4 : 2))
+            let curIdx = levels.firstIndex(of: curLevel) ?? 0
+            let nextLevel = levels[min(max(curIdx + stepDelta, 0), levels.count - 1)]
+            if nextLevel == 0 {
+                biopticLensOpen = false
+                videoAutoPointAtSign = false
+                videoAdapter.autoPointAtSign = false
+                return "放大窗已关"
+            } else {
+                facade.setBiopticZoomFactor(zoomFactor: Int32(nextLevel))
+                biopticLensOpen = true
+                videoAutoPointAtSign = true
+                videoAdapter.autoPointAtSign = true
+                return "双焦点放大\(nextLevel)倍"
+            }
+
+        case .speechRate:
+            facade.adjustSpeechRate(direction: isConfirm ? 0 : Int32(stepDelta))
+            return nil
+
+        case .roadNav:
+            if isConfirm {
+                speakImmediateSceneBrief()
+                return nil
+            } else {
+                let state = uiState?.navigationTelemetry.state ?? .disconnected
+                let wasActive = state == .amapRouting || state == .simulatedRouting
+                toggleSimulatedAmapRoute()
+                return wasActive ? "步行导航已停" : "模拟导航已开"
+            }
+
+        case .voice:
+            triggerVoicePushToTalk(source: .screenPtt)
+            return nil
+        }
+    }
+
+    private func syncScreenBrightness(for state: AssistUiState) {
+        let tier = state.userTier
+        let profile = state.enhancementConfig.clinicalProfile
+        let soft = state.enhancementConfig.antiGlareSoftDisplay
+        if (tier == .lowVision || tier == .severeDark) && !profile.isLightBackdrop && !soft {
+            if !brightnessOverridden {
+                savedSystemBrightness = UIScreen.main.brightness
+                brightnessOverridden = true
+            }
+            if abs(UIScreen.main.brightness - 1.0) > 0.01 {
+                UIScreen.main.brightness = 1.0
+            }
+        } else if tier == .totallyBlind {
+            if !brightnessOverridden {
+                savedSystemBrightness = UIScreen.main.brightness
+                brightnessOverridden = true
+            }
+            if abs(UIScreen.main.brightness - 0.15) > 0.01 {
+                UIScreen.main.brightness = 0.15
+            }
+        } else {
+            restoreSystemScreenBrightness()
+        }
+    }
+
+    private func restoreSystemScreenBrightness() {
+        if brightnessOverridden {
+            UIScreen.main.brightness = savedSystemBrightness
+            brightnessOverridden = false
+        }
+    }
+
     func keepFoamDockAlive() {
-        guard foamDockRevealed else { return }
+        guard foamDockRevealed || eyesFreeMenuOpen else { return }
         armFoamDockAutoHide()
     }
 
@@ -374,6 +639,8 @@ final class PadAssistViewModel: ObservableObject {
                     self.armFoamDockAutoHide()
                 } else {
                     self.foamDockRevealed = false
+                    self.eyesFreeMenuOpen = false
+                    self.facade.setEyesFreeMenuOpen(open: false)
                 }
             }
         }
@@ -407,8 +674,10 @@ final class PadAssistViewModel: ObservableObject {
             return true
         }
         let tier = uiState?.userTier ?? .lowVision
-        if (tier == .lowVision || tier == .severeDark) && foamDockRevealed && !isVoiceOverRunning {
+        if (eyesFreeMenuOpen || ((tier == .lowVision || tier == .severeDark) && foamDockRevealed)) && !isVoiceOverRunning {
             foamDockRevealed = false
+            eyesFreeMenuOpen = false
+            facade.setEyesFreeMenuOpen(open: false)
             dockHideTimer?.invalidate()
             dockHideTimer = nil
             facade.announceUiControlFeedback(text: "控制已收起", hapticConfirm: false)
@@ -461,15 +730,22 @@ final class PadAssistViewModel: ObservableObject {
         videoAdapter.autoPointAtSign = videoAutoPointAtSign
     }
 
-    func setUserTier(_ tier: AssistUserTier) {
+    func setUserTier(_ tier: AssistUserTier, keepMenuOpen: Bool = false) {
         keepFoamDockAlive()
         facade.setUserTier(tier: tier)
         if tier == .lowVision || tier == .severeDark {
             drawerExpanded = false
+            if keepMenuOpen {
+                foamDockRevealed = true
+            }
         } else {
-            foamDockRevealed = false
-            dockHideTimer?.invalidate()
-            dockHideTimer = nil
+            if !keepMenuOpen {
+                foamDockRevealed = false
+                eyesFreeMenuOpen = false
+                facade.setEyesFreeMenuOpen(open: false)
+                dockHideTimer?.invalidate()
+                dockHideTimer = nil
+            }
             if tier == .sighted {
                 biopticLensOpen = false
             }
@@ -637,6 +913,7 @@ final class PadAssistViewModel: ObservableObject {
     }
 
     func shutdown() {
+        restoreSystemScreenBrightness()
         pulseTimer?.invalidate()
         pulseTimer = nil
         breathTimer?.invalidate()

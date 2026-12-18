@@ -4,6 +4,7 @@ import com.blindassist.contracts.Hazard
 import com.blindassist.contracts.MeshBoxSummary
 import com.blindassist.contracts.NormalizedPoint
 import com.blindassist.contracts.ObstaclePerceptionEngine
+import com.blindassist.contracts.ObstacleSensitivityTier
 import com.blindassist.contracts.RiskLevel
 import com.blindassist.contracts.Roi
 import com.blindassist.contracts.SemanticClass
@@ -75,6 +76,7 @@ class DefaultObstaclePerceptionEngine(
     )
 
     private var trackedEpoch: Long = Long.MIN_VALUE
+    private var lastSensitivity: ObstacleSensitivityTier = ObstacleSensitivityTier.STANDARD
     private var nextDepthTrackSeq: Long = 1L
     private val motionByBoxId = LinkedHashMap<String, TrackedMotion>()
     private val depthTracks = ArrayList<PersistentDepthTrack>()
@@ -82,7 +84,34 @@ class DefaultObstaclePerceptionEngine(
     override fun evaluate(
         frame: SensorFrame,
         semanticCache: List<TrackedObject>,
+    ): List<Hazard> = evaluate(frame, semanticCache, ObstacleSensitivityTier.STANDARD)
+
+    override fun evaluate(
+        frame: SensorFrame,
+        semanticCache: List<TrackedObject>,
+        sensitivity: ObstacleSensitivityTier,
     ): List<Hazard> {
+        val activeCriticalM = if (sensitivity == ObstacleSensitivityTier.STANDARD) {
+            criticalDistanceM
+        } else {
+            criticalDistanceM * (sensitivity.criticalDistanceM / ObstacleSensitivityTier.STANDARD.criticalDistanceM)
+        }
+        val activeWarnM = if (sensitivity == ObstacleSensitivityTier.STANDARD) {
+            warnDistanceM
+        } else {
+            warnDistanceM * (sensitivity.warnDistanceM / ObstacleSensitivityTier.STANDARD.warnDistanceM)
+        }
+        val activeMaxRangeM = if (sensitivity == ObstacleSensitivityTier.STANDARD) {
+            maxDetectionRangeM
+        } else {
+            maxDetectionRangeM * (sensitivity.maxDetectionRangeM / ObstacleSensitivityTier.STANDARD.maxDetectionRangeM)
+        }
+        if (sensitivity != lastSensitivity) {
+            lastSensitivity = sensitivity
+            for ((id, trk) in motionByBoxId) {
+                motionByBoxId[id] = trk.copy(latchedRisk = RiskLevel.LOW, riskHoldUntilNs = 0L)
+            }
+        }
         val mesh = frame.meshSnapshot
         val depth = frame.depthFrame?.takeIf { it.depthMillimeters != null }
         if (frame.health == TrackingHealth.LOST || (mesh == null && depth == null)) {
@@ -135,7 +164,7 @@ class DefaultObstaclePerceptionEngine(
             val rawClusters = DepthSpaceProjector.extractObstaclesFromDepth(
                 depthFrame = depth,
                 headPose = frame.headPose,
-                maxClusterRangeM = maxDetectionRangeM + 0.45f,
+                maxClusterRangeM = activeMaxRangeM + 0.45f,
             )
             val (trackedDepthBoxes, directlyMatchedDepthIds) = associateAndCoastDepthClusters(rawClusters, nowNs)
             observedIds.addAll(directlyMatchedDepthIds)
@@ -155,7 +184,7 @@ class DefaultObstaclePerceptionEngine(
                 val isDirectlyObserved = box.id in observedIds
                 val motion = updateBoxMotion(box, nowNs, isDirectlyObserved)
                 val clearanceM = SpatialMath.bodyClearanceDistanceM(frame.headPose.position, box)
-                if (clearanceM > maxDetectionRangeM + WARN_EXIT_MARGIN_M) return@mapNotNull null
+                if (clearanceM > activeMaxRangeM + WARN_EXIT_MARGIN_M) return@mapNotNull null
 
                 val azimuth = SpatialMath.horizontalAzimuthDeg(
                     forwardDir = travelDir,
@@ -167,10 +196,10 @@ class DefaultObstaclePerceptionEngine(
                 } else {
                     forwardHalfFovDeg
                 }
-                if (abs(azimuth) > fovAllowance && clearanceM > criticalDistanceM + CRITICAL_EXIT_MARGIN_M) {
+                if (abs(azimuth) > fovAllowance && clearanceM > activeCriticalM + CRITICAL_EXIT_MARGIN_M) {
                     return@mapNotNull null
                 }
-                if (clearanceM > maxDetectionRangeM && motion.latchedRisk.severity < RiskLevel.WARN.severity) {
+                if (clearanceM > activeMaxRangeM && motion.latchedRisk.severity < RiskLevel.WARN.severity) {
                     return@mapNotNull null
                 }
 
@@ -205,16 +234,16 @@ class DefaultObstaclePerceptionEngine(
 
                 // Suppress false WARN alarms on pedestrians walking ahead/away or passing safely outside personal corridor
                 val safePassingPedestrian = isMovingAgent &&
-                    clearanceM > criticalDistanceM &&
+                    clearanceM > activeCriticalM &&
                     (approach.closingSpeedMps <= 0.08f || approach.cpaClearanceM > 0.65f)
 
-                val isStairHazard = effectiveSemantic == SemanticClass.STAIRWAY && clearanceM <= warnDistanceM
+                val isStairHazard = effectiveSemantic == SemanticClass.STAIRWAY && clearanceM <= activeWarnM
                 val rawRisk = when {
-                    clearanceM <= criticalDistanceM -> RiskLevel.CRITICAL
+                    clearanceM <= activeCriticalM -> RiskLevel.CRITICAL
                     ttc != null && ttc <= criticalTtcSec && (!isMovingAgent || approach.cpaClearanceM <= 0.48f) -> RiskLevel.CRITICAL
                     isStairHazard -> RiskLevel.CRITICAL
                     safePassingPedestrian -> RiskLevel.LOW
-                    clearanceM <= warnDistanceM -> RiskLevel.WARN
+                    clearanceM <= activeWarnM -> RiskLevel.WARN
                     ttc != null && ttc <= warnTtcSec -> RiskLevel.WARN
                     else -> RiskLevel.LOW
                 }
@@ -226,6 +255,8 @@ class DefaultObstaclePerceptionEngine(
                     clearanceM = clearanceM,
                     ttc = ttc,
                     nowNs = nowNs,
+                    activeCriticalM = activeCriticalM,
+                    activeWarnM = activeWarnM,
                 )
 
                 val baseLabel = matchedSemantic?.label ?: box.label ?: effectiveSemantic.displayNameZh
@@ -292,6 +323,8 @@ class DefaultObstaclePerceptionEngine(
         clearanceM: Float,
         ttc: Float?,
         nowNs: Long,
+        activeCriticalM: Float,
+        activeWarnM: Float,
     ): RiskLevel {
         val prevRisk = motion.latchedRisk
         val prevHold = motion.riskHoldUntilNs
@@ -320,12 +353,12 @@ class DefaultObstaclePerceptionEngine(
                 val holdActive = nowNs < prevHold
                 chosenRisk = when (prevRisk) {
                     RiskLevel.CRITICAL -> {
-                        val stayCritical = clearanceM <= criticalDistanceM + CRITICAL_EXIT_MARGIN_M ||
+                        val stayCritical = clearanceM <= activeCriticalM + CRITICAL_EXIT_MARGIN_M ||
                             (ttc != null && ttc <= criticalTtcSec + 0.45f) ||
-                            (holdActive && clearanceM <= criticalDistanceM + 0.35f)
+                            (holdActive && clearanceM <= activeCriticalM + 0.35f)
                         if (stayCritical) {
                             RiskLevel.CRITICAL
-                        } else if (holdActive || clearanceM <= warnDistanceM + WARN_EXIT_MARGIN_M) {
+                        } else if (holdActive || clearanceM <= activeWarnM + WARN_EXIT_MARGIN_M) {
                             // Step down gracefully through WARN rather than blinking straight to LOW
                             RiskLevel.WARN
                         } else {
@@ -333,8 +366,8 @@ class DefaultObstaclePerceptionEngine(
                         }
                     }
                     RiskLevel.WARN -> {
-                        val stayWarn = (holdActive && clearanceM <= warnDistanceM + 0.65f) ||
-                            clearanceM <= warnDistanceM + WARN_EXIT_MARGIN_M ||
+                        val stayWarn = (holdActive && clearanceM <= activeWarnM + 0.65f) ||
+                            clearanceM <= activeWarnM + WARN_EXIT_MARGIN_M ||
                             (ttc != null && ttc <= warnTtcSec + 0.55f)
                         if (stayWarn) RiskLevel.WARN else rawRisk
                     }

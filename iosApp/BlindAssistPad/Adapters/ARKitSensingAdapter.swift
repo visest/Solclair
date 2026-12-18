@@ -30,24 +30,35 @@ final class ARKitSensingAdapter: NSObject, ARSessionDelegate {
     private var activeTapRequestOcr: Bool = false
     private var activeTapRemainingFrames: Int = 0
 
-    private struct HandSample {
-        let timestamp: TimeInterval
+    private struct SingleHandSample {
         let tip: CGPoint
         let pinch: Float?
-        let side: VNChirality
+        let localPos: Vec3
+    }
+
+    private struct DualHandSample {
+        let timestamp: TimeInterval
+        let left: SingleHandSample?
+        let right: SingleHandSample?
+
+        var pointingHand: SingleHandSample? {
+            if let r = right, (r.pinch ?? 0) < 0.53 { return r }
+            if let l = left, (l.pinch ?? 0) < 0.53 { return l }
+            return nil
+        }
 
         var assistantHands: AssistantHands? {
-            guard let pinch else { return nil }
-            let value = KotlinFloat(value: pinch)
-            switch side {
-            case .left: return AssistantHands(left: value, right: nil)
-            case .right: return AssistantHands(left: nil, right: value)
-            default: return nil
-            }
+            if left == nil && right == nil { return nil }
+            return AssistantHands(
+                left: left?.pinch.map { KotlinFloat(value: $0) },
+                right: right?.pinch.map { KotlinFloat(value: $0) },
+                leftLocalPos: left?.localPos,
+                rightLocalPos: right?.localPos
+            )
         }
     }
 
-    private var detectedHand: HandSample?
+    private var detectedHands: DualHandSample?
     private var handBusy: Bool = false
 
     override init() {
@@ -75,7 +86,7 @@ final class ARKitSensingAdapter: NSObject, ARSessionDelegate {
         lastProcessedTimestamp = 0
         activeTapNormalizedPoint = nil
         activeTapRemainingFrames = 0
-        detectedHand = nil
+        detectedHands = nil
         handBusy = false
         stateLock.unlock()
 
@@ -88,7 +99,7 @@ final class ARKitSensingAdapter: NSObject, ARSessionDelegate {
         sessionGeneration &+= 1
         activeTapNormalizedPoint = nil
         activeTapRemainingFrames = 0
-        detectedHand = nil
+        detectedHands = nil
         handBusy = false
         stateLock.unlock()
 
@@ -139,7 +150,7 @@ final class ARKitSensingAdapter: NSObject, ARSessionDelegate {
                 activeTapNormalizedPoint = nil
             }
         }
-        let hand = detectedHand.flatMap { sample -> HandSample? in
+        let handsSample = detectedHands.flatMap { sample -> DualHandSample? in
             let age = frame.timestamp - sample.timestamp
             return age >= 0 && age <= 0.24 ? sample : nil
         }
@@ -205,8 +216,8 @@ final class ARKitSensingAdapter: NSObject, ARSessionDelegate {
             pointingSource = .touchRay
             primaryTrigger = !tapOcr
             secondaryTrigger = tapOcr
-        } else if let hand, (hand.pinch ?? 0) < 0.53 {
-            pointingRay = buildCameraRay(normalizedScreenPoint: hand.tip, camera: frame.camera)
+        } else if let pointingHand = handsSample?.pointingHand {
+            pointingRay = buildCameraRay(normalizedScreenPoint: pointingHand.tip, camera: frame.camera)
             pointingSource = .bareHand
         }
 
@@ -231,7 +242,7 @@ final class ARKitSensingAdapter: NSObject, ARSessionDelegate {
             voicePttButtonActive: false,
             capturedImage: captured,
             registration: nil,
-            assistantHands: tapPt == nil && health == .tracking ? hand?.assistantHands : nil
+            assistantHands: tapPt == nil && health == .tracking ? handsSample?.assistantHands : nil
         )
 
         DispatchQueue.main.async { [weak self] in
@@ -558,25 +569,42 @@ final class ARKitSensingAdapter: NSObject, ARSessionDelegate {
         handPoseQueue.async { [weak self] in
             guard let self else { return }
             let req = VNDetectHumanHandPoseRequest()
-            req.maximumHandCount = 1
+            req.maximumHandCount = 2
             let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, options: [:])
             try? handler.perform([req])
 
-            var sample: HandSample?
-            if let obs = req.results?.first,
-               let indexTip = try? obs.recognizedPoint(.indexTip),
-               indexTip.confidence > 0.45 {
-                let aspect = CGFloat(CVPixelBufferGetWidth(pixelBuffer)) / CGFloat(CVPixelBufferGetHeight(pixelBuffer))
-                sample = HandSample(
-                    timestamp: timestamp, tip: CGPoint(x: indexTip.location.x, y: 1.0 - indexTip.location.y),
-                    pinch: Self.pinchStrength(obs, index: indexTip, aspect: aspect), side: obs.chirality
+            let aspect = CGFloat(CVPixelBufferGetWidth(pixelBuffer)) / CGFloat(CVPixelBufferGetHeight(pixelBuffer))
+            var leftHand: SingleHandSample?
+            var rightHand: SingleHandSample?
+            for obs in (req.results ?? []) {
+                guard let indexTip = try? obs.recognizedPoint(.indexTip), indexTip.confidence > 0.45 else { continue }
+                let tip = CGPoint(x: indexTip.location.x, y: 1.0 - indexTip.location.y)
+                let pinch = Self.pinchStrength(obs, index: indexTip, aspect: aspect)
+                // Approximate camera-local meters (~0.45 m arm's length): +X right, +Y up, -Z forward
+                let localX = Float((tip.x - 0.5) * 0.56)
+                let localY = Float((0.5 - tip.y) * 0.42)
+                let single = SingleHandSample(
+                    tip: tip,
+                    pinch: pinch,
+                    localPos: Vec3(x: localX, y: localY, z: -0.45)
                 )
+                switch obs.chirality {
+                case .left where leftHand == nil:
+                    leftHand = single
+                case .right where rightHand == nil:
+                    rightHand = single
+                default:
+                    if rightHand == nil { rightHand = single } else if leftHand == nil { leftHand = single }
+                }
             }
+            let combined: DualHandSample? = (leftHand != nil || rightHand != nil)
+                ? DualHandSample(timestamp: timestamp, left: leftHand, right: rightHand)
+                : nil
 
             self.stateLock.lock()
             if self.isRunning && self.sessionGeneration == generation {
                 self.handBusy = false
-                self.detectedHand = sample
+                self.detectedHands = combined
             }
             self.stateLock.unlock()
         }

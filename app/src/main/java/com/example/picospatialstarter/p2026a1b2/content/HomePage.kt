@@ -6,12 +6,13 @@ import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
+import android.view.WindowManager
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -72,9 +73,11 @@ import com.blindassist.contracts.AssistUserTier
 import com.blindassist.contracts.ClinicalColorProfile
 import com.blindassist.contracts.ControllerMode
 import com.blindassist.contracts.DisplayViewerMode
+import com.blindassist.contracts.HandMenuActionKind
 import com.blindassist.contracts.HapticTarget
 import com.blindassist.contracts.LowVisionSubType
 import com.blindassist.contracts.MeshBoxSummary
+import com.blindassist.contracts.NavigationConnectionState
 import com.blindassist.contracts.Pose
 import com.blindassist.contracts.PrivacyPolicy
 import com.blindassist.contracts.Quat
@@ -260,6 +263,7 @@ fun HomePage() {
                     picoSensing.onControllerMenuConfirmPressed = null
                     picoSensing.setControllerMenuOpen(false)
                     VoiceHardwareBridge.menuCaptureActive = false
+                    orchestrator.setEyesFreeMenuOpen(false)
                     picoSensing.stopSensors(keepControllerButtonWatch = false)
                     orchestrator.stop()
                 }
@@ -287,11 +291,48 @@ fun HomePage() {
         val seen = speechPrefs.getBoolean("startupHintSeen", false)
         val prompt = if (!seen) {
             speechPrefs.edit().putBoolean("startupHintSeen", true).apply()
-            "按 B 键打开控制，按 A 键说话"
+            "双手捏合或按 B 键打开菜单，单手捏合或按 A 键说话"
         } else {
-            "B键控制，A键说话"
+            "双手捏合菜单，单手捏合说话"
         }
         orchestrator.announceUiControlFeedback(prompt)
+    }
+
+    // Smart headset screen brightness: default 100% max in Low-Vision / Severe-Dark dark backdrops,
+    // system comfort on White-on-Black / Anti-Glare Soft / Sighted, and 15% power-save in Totally Blind.
+    val hostActivity = remember(context) { context.findActivity() }
+    LaunchedEffect(
+        foreground,
+        uiState.userTier,
+        uiState.enhancementConfig.clinicalProfile,
+        uiState.enhancementConfig.antiGlareSoftDisplay,
+    ) {
+        val win = hostActivity?.window ?: return@LaunchedEffect
+        val targetBrightness = if (!foreground) {
+            WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        } else {
+            resolveHeadsetScreenBrightness(
+                tier = uiState.userTier,
+                profile = uiState.enhancementConfig.clinicalProfile,
+                antiGlareSoftDisplay = uiState.enhancementConfig.antiGlareSoftDisplay,
+            )
+        }
+        val attrs = win.attributes
+        if (attrs.screenBrightness != targetBrightness) {
+            attrs.screenBrightness = targetBrightness
+            win.attributes = attrs
+        }
+    }
+    DisposableEffect(hostActivity) {
+        onDispose {
+            hostActivity?.window?.let { win ->
+                val attrs = win.attributes
+                if (attrs.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
+                    attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    win.attributes = attrs
+                }
+            }
+        }
     }
 
     var observedBiopticZoom by remember { mutableStateOf(uiState.enhancementConfig.biopticZoomFactor) }
@@ -408,6 +449,9 @@ fun HomePage() {
     LaunchedEffect(picoSensing, foreground) {
         if (foreground) picoSensing.menuFocusSteps.collect { VoiceHardwareBridge.emitMenuMove(it) }
     }
+    LaunchedEffect(picoSensing, foreground) {
+        if (foreground) picoSensing.menuValueAdjustSteps.collect { VoiceHardwareBridge.emitMenuAdjust(it) }
+    }
 
     LaunchedEffect(orchestrator, foreground) {
         if (!foreground) return@LaunchedEffect
@@ -438,22 +482,27 @@ fun HomePage() {
         uiState.userTier == AssistUserTier.SEVERE_DARK
     var foamDockRevealed by remember { mutableStateOf(presetSpec.dockRevealed) }
     var controllerFocusActive by remember { mutableStateOf(presetSpec.controllerMenuFocused) }
-    var focusedDockIndex by remember { mutableIntStateOf(presetSpec.userTier.ordinal) }
+    var focusedRotorIndex by remember { mutableIntStateOf(0) }
     var foamDockTouchEpoch by remember { mutableLongStateOf(0L) }
 
-    // Sync hardware Trigger/Thumbstick capture state whenever controller menu focus is active.
+    // Sync hardware Trigger/Thumbstick & bare-hand two-hand pinch menu state whenever eyes-free menu is active.
     LaunchedEffect(controllerFocusActive, foamDockRevealed, isFoamDarkTier) {
         val active = controllerFocusActive && (!isFoamDarkTier || foamDockRevealed)
         picoSensing.setControllerMenuOpen(active)
         VoiceHardwareBridge.menuCaptureActive = active
+        orchestrator.setEyesFreeMenuOpen(active)
     }
 
-    // 15-second inactivity auto-hide in low-vision / severe-dark modes; resets on every interaction.
-    LaunchedEffect(isFoamDarkTier, foamDockRevealed, foamDockTouchEpoch, uiState.voiceTelemetry.state) {
+    // 15-second inactivity auto-hide for eyes-free menu; resets on every interaction.
+    LaunchedEffect(isFoamDarkTier, foamDockRevealed, controllerFocusActive, foamDockTouchEpoch, uiState.voiceTelemetry.state) {
         val listening = uiState.voiceTelemetry.state == VoiceListeningState.PTT_ACTIVE ||
             uiState.voiceTelemetry.state == VoiceListeningState.COMMAND_WINDOW
         if (!isFoamDarkTier) {
             foamDockRevealed = false
+            if (controllerFocusActive && !listening) {
+                delay(ACCESSIBLE_DOCK_AUTO_HIDE_MS)
+                controllerFocusActive = false
+            }
         } else if (foamDockRevealed && !listening) {
             delay(ACCESSIBLE_DOCK_AUTO_HIDE_MS)
             foamDockRevealed = false
@@ -473,7 +522,7 @@ fun HomePage() {
                 controllerFocusActive = open
             }
             if (open) {
-                focusedDockIndex = uiState.userTier.ordinal
+                focusedRotorIndex = 0
                 foamDockTouchEpoch += 1L
             }
         }
@@ -635,23 +684,64 @@ fun HomePage() {
         keepDockAlive()
         drawerExpanded = !drawerExpanded
     }
-    val onToggleOrCycleBioptic: () -> Unit = {
+    val onStepTierAction: (Int) -> AssistUserTier = { delta ->
+        keepDockAlive()
+        val next = orchestrator.stepUserTier(delta)
+        if (next == AssistUserTier.LOW_VISION || next == AssistUserTier.SEVERE_DARK) {
+            drawerExpanded = false
+            if (controllerFocusActive) foamDockRevealed = true
+        } else {
+            foamDockRevealed = false
+            if (next == AssistUserTier.SIGHTED) biopticLensOpen = false
+        }
+        next
+    }
+    val onCycleBiopticWithPrompt: () -> String = {
         keepDockAlive()
         if (!biopticLensOpen) {
             biopticLensOpen = true
             videoAutoPoint = true
             videoSceneInput.setAutoPointAtSign(true)
+            "双焦点放大${uiState.enhancementConfig.biopticZoomFactor}倍"
         } else {
             val curZ = uiState.enhancementConfig.biopticZoomFactor
             if (curZ < 6) {
                 orchestrator.cycleBiopticZoomFactor()
+                "双焦点放大${orchestrator.uiState.value.enhancementConfig.biopticZoomFactor}倍"
             } else {
                 orchestrator.setBiopticZoomFactor(2)
                 biopticLensOpen = false
                 videoAutoPoint = false
                 videoSceneInput.setAutoPointAtSign(false)
+                "放大窗已关"
             }
         }
+    }
+    val onStepBiopticWithPrompt: (Int) -> String = { delta ->
+        keepDockAlive()
+        val tiers = listOf(0, 2, 4, 6)
+        val curLevel = if (!biopticLensOpen) 0 else when {
+            uiState.enhancementConfig.biopticZoomFactor >= 5 -> 6
+            uiState.enhancementConfig.biopticZoomFactor >= 3 -> 4
+            else -> 2
+        }
+        val curIdx = tiers.indexOf(curLevel).coerceAtLeast(0)
+        val nextLevel = tiers[(curIdx + delta.coerceIn(-1, 1)).coerceIn(0, tiers.lastIndex)]
+        if (nextLevel == 0) {
+            biopticLensOpen = false
+            videoAutoPoint = false
+            videoSceneInput.setAutoPointAtSign(false)
+            "放大窗已关"
+        } else {
+            orchestrator.setBiopticZoomFactor(nextLevel)
+            biopticLensOpen = true
+            videoAutoPoint = true
+            videoSceneInput.setAutoPointAtSign(true)
+            "双焦点放大${nextLevel}倍"
+        }
+    }
+    val onToggleOrCycleBioptic: () -> Unit = {
+        onCycleBiopticWithPrompt()
     }
     val onCycleClinicalColor: () -> Unit = {
         keepDockAlive()
@@ -691,45 +781,77 @@ fun HomePage() {
         triggerPttAction()
     }
 
-    val dockDescriptors = buildDockControlDescriptors(
+    val rotorItems = buildEyesFreeRotorItems(
         state = uiState,
         drawerExpanded = showTesterDrawer,
         biopticOpen = showBiopticWindow,
-        videoAutoPoint = videoAutoPoint,
-        onSelectTier = onSelectTierAction,
-        onRangeAction = onRangeAction,
-        onToggleAmapQuick = onToggleAmapQuick,
-        onCycleImpairmentSim = onCycleImpairmentSim,
-        onToggleDrawer = onToggleDrawer,
-        onToggleOrCycleBioptic = onToggleOrCycleBioptic,
-        onCycleClinicalColor = onCycleClinicalColor,
-        onCycleSubType = onCycleSubType,
-        onCycleTargetSearch = onCycleTargetSearch,
-        onToggleLightWings = onToggleLightWings,
+        onStepTier = onStepTierAction,
+        onCycleSensitivity = {
+            keepDockAlive()
+            orchestrator.cycleObstacleSensitivity()
+        },
+        onStepSensitivity = { delta ->
+            keepDockAlive()
+            orchestrator.stepObstacleSensitivity(delta)
+        },
+        onCycleDimming = {
+            keepDockAlive()
+            orchestrator.cycleDimmingGlarePreset()
+        },
+        onStepDimming = { delta ->
+            keepDockAlive()
+            orchestrator.stepDimmingGlarePreset(delta)
+        },
+        onStepClinicalColor = { delta ->
+            keepDockAlive()
+            orchestrator.stepClinicalColorProfile(delta)
+        },
+        onCycleBioptic = onCycleBiopticWithPrompt,
+        onStepBioptic = onStepBiopticWithPrompt,
+        onAdjustSpeechRate = { delta ->
+            keepDockAlive()
+            orchestrator.adjustSpeechRate(delta)
+        },
         onSpeakBrief = onSpeakBrief,
-        onTogglePointingOcr = onTogglePointingOcr,
+        onToggleAmapQuick = {
+            val wasActive = uiState.navigationTelemetry.state == NavigationConnectionState.AMAP_ROUTING ||
+                uiState.navigationTelemetry.state == NavigationConnectionState.SIMULATED_ROUTING
+            onToggleAmapQuick()
+            if (uiState.userTier == AssistUserTier.TOTALLY_BLIND) null
+            else if (wasActive) "步行导航已停" else "模拟导航已开"
+        },
+        onRangeAction = {
+            val wasOn = uiState.rangefinder.enabled
+            onRangeAction()
+            if (wasOn) "已更新测距" else "测距已开"
+        },
+        onCycleImpairmentSim = {
+            onCycleImpairmentSim()
+            orchestrator.uiState.value.visionImpairmentSim.labelZh
+        },
+        onToggleDrawer = {
+            onToggleDrawer()
+            if (drawerExpanded) "检视已展开" else "检视已收起"
+        },
         onTriggerVoicePtt = onTriggerVoiceFromDock,
     )
-    val latestDescriptors by rememberUpdatedState(dockDescriptors)
+    val latestRotorItems by rememberUpdatedState(rotorItems)
     val latestIsFoamTier by rememberUpdatedState(isFoamDarkTier)
-    val latestUserTier by rememberUpdatedState(uiState.userTier)
 
-    LaunchedEffect(orchestrator, foreground) {
-        if (!foreground) return@LaunchedEffect
-        VoiceHardwareBridge.menuEvents.collect { event ->
-            val items = latestDescriptors
-            if (items.isEmpty()) return@collect
+    val dispatchEyesFreeMenuEvent: (VoiceHardwareBridge.MenuEvent) -> Unit = { event ->
+        val items = latestRotorItems
+        if (items.isNotEmpty()) {
             when (event) {
                 VoiceHardwareBridge.MenuEvent.Toggle -> {
                     if (latestIsFoamTier) {
-                        val opening = !foamDockRevealed
+                        val opening = !(foamDockRevealed && controllerFocusActive)
                         foamDockRevealed = opening
                         controllerFocusActive = opening
                         if (opening) {
-                            focusedDockIndex = latestUserTier.ordinal.coerceIn(0, items.lastIndex)
+                            focusedRotorIndex = focusedRotorIndex.coerceIn(0, items.lastIndex)
                             foamDockTouchEpoch += 1L
                             orchestrator.announceUiControlFeedback(
-                                "控制已打开，${items[focusedDockIndex].spokenLabelZh}",
+                                "控制已打开，${items[focusedRotorIndex].spokenLabelZh}",
                                 hapticConfirm = true,
                             )
                         } else {
@@ -739,9 +861,10 @@ fun HomePage() {
                         val entering = !controllerFocusActive
                         controllerFocusActive = entering
                         if (entering) {
-                            focusedDockIndex = latestUserTier.ordinal.coerceIn(0, items.lastIndex)
+                            focusedRotorIndex = focusedRotorIndex.coerceIn(0, items.lastIndex)
+                            foamDockTouchEpoch += 1L
                             orchestrator.announceUiControlFeedback(
-                                "控制已打开，${items[focusedDockIndex].spokenLabelZh}",
+                                "控制已打开，${items[focusedRotorIndex].spokenLabelZh}",
                                 hapticConfirm = true,
                             )
                         } else {
@@ -750,27 +873,55 @@ fun HomePage() {
                     }
                 }
                 is VoiceHardwareBridge.MenuEvent.Move -> {
-                    val menuVisible = if (latestIsFoamTier) foamDockRevealed else controllerFocusActive
-                    if (!menuVisible) return@collect
-                    controllerFocusActive = true
-                    focusedDockIndex = wrapMenuFocusIndex(focusedDockIndex, event.delta, items.size)
-                    foamDockTouchEpoch += 1L
-                    orchestrator.announceUiControlFeedback(
-                        items[focusedDockIndex].spokenLabelZh,
-                        hapticConfirm = true,
-                    )
+                    val menuVisible = if (latestIsFoamTier) foamDockRevealed && controllerFocusActive else controllerFocusActive
+                    if (menuVisible) {
+                        focusedRotorIndex = wrapMenuFocusIndex(focusedRotorIndex, event.delta, items.size)
+                        foamDockTouchEpoch += 1L
+                        orchestrator.announceUiControlFeedback(
+                            items[focusedRotorIndex].spokenLabelZh,
+                            hapticConfirm = true,
+                        )
+                    }
+                }
+                is VoiceHardwareBridge.MenuEvent.AdjustValue -> {
+                    val menuVisible = if (latestIsFoamTier) foamDockRevealed && controllerFocusActive else controllerFocusActive
+                    if (menuVisible) {
+                        val target = items[focusedRotorIndex.coerceIn(0, items.lastIndex)]
+                        foamDockTouchEpoch += 1L
+                        val reply = target.onStepValue?.invoke(event.delta) ?: target.onConfirm()
+                        orchestrator.announceUiControlFeedback(reply.orEmpty(), hapticConfirm = true)
+                    }
                 }
                 VoiceHardwareBridge.MenuEvent.Confirm -> {
-                    val menuVisible = if (latestIsFoamTier) foamDockRevealed else controllerFocusActive
-                    if (!menuVisible || !controllerFocusActive) return@collect
-                    val target = items[focusedDockIndex.coerceIn(0, items.lastIndex)]
-                    foamDockTouchEpoch += 1L
-                    target.onActivate()
-                    target.confirmationZh?.let { msg ->
-                        orchestrator.announceUiControlFeedback(msg, hapticConfirm = true)
+                    val menuVisible = if (latestIsFoamTier) foamDockRevealed && controllerFocusActive else controllerFocusActive
+                    if (menuVisible) {
+                        val target = items[focusedRotorIndex.coerceIn(0, items.lastIndex)]
+                        foamDockTouchEpoch += 1L
+                        val reply = target.onConfirm()
+                        orchestrator.announceUiControlFeedback(reply.orEmpty(), hapticConfirm = true)
                     }
                 }
             }
+        }
+    }
+    val latestDispatchMenu by rememberUpdatedState(dispatchEyesFreeMenuEvent)
+
+    LaunchedEffect(orchestrator, foreground) {
+        if (!foreground) return@LaunchedEffect
+        VoiceHardwareBridge.menuEvents.collect { event ->
+            latestDispatchMenu(event)
+        }
+    }
+    LaunchedEffect(orchestrator, foreground) {
+        if (!foreground) return@LaunchedEffect
+        orchestrator.handMenuActions.collect { action ->
+            val evt = when (action.kind) {
+                HandMenuActionKind.TOGGLE -> VoiceHardwareBridge.MenuEvent.Toggle
+                HandMenuActionKind.STEP_ITEM -> VoiceHardwareBridge.MenuEvent.Move(action.delta)
+                HandMenuActionKind.STEP_VALUE -> VoiceHardwareBridge.MenuEvent.AdjustValue(action.delta)
+                HandMenuActionKind.CONFIRM -> VoiceHardwareBridge.MenuEvent.Confirm
+            }
+            latestDispatchMenu(evt)
         }
     }
 
@@ -868,7 +1019,10 @@ fun HomePage() {
                 val isSevereDark = uiState.userTier == AssistUserTier.SEVERE_DARK ||
                     uiState.viewerMode == DisplayViewerMode.SEVERE_DARK_ISOLATION
 
+                val explicitDimPreset = uiState.enhancementConfig.dimmingPreset
                 val dimOverlayAlpha = when {
+                    isFoamDarkTier && explicitDimPreset != null ->
+                        if (clinicalProfile.isLightBackdrop) maxOf(explicitDimPreset.dimAlpha, 0.76f) else explicitDimPreset.dimAlpha
                     isSevereDark ->
                         maxOf(uiState.enhancementConfig.backgroundDimAlpha, 0.95f).coerceIn(0.94f, 0.96f)
                     uiState.userTier == AssistUserTier.LOW_VISION ->
@@ -910,21 +1064,7 @@ fun HomePage() {
                     LocalOpticalGlassBackdrop provides backdropState,
                     LocalReadingPanel provides attach,
                 ) {
-                    val backdropTapInteraction = remember { MutableInteractionSource() }
-                    val backdropTapModifier = if (isFoamDarkTier) {
-                        Modifier.clickable(
-                            interactionSource = backdropTapInteraction,
-                            indication = null,
-                            onClickLabel = if (foamDockRevealed) "收起控制栏" else "展开控制栏",
-                        ) {
-                            val opening = !foamDockRevealed
-                            foamDockRevealed = opening
-                            if (!opening) controllerFocusActive = false
-                            foamDockTouchEpoch += 1L
-                        }
-                    } else Modifier
-
-                    Box(modifier = Modifier.fillMaxSize().then(backdropTapModifier)) {
+                    Box(modifier = Modifier.fillMaxSize()) {
                         if (isSimulatedBackdrop && rawCameraBitmap != null) {
                             Image(
                                 bitmap = rawCameraBitmap,
@@ -1097,6 +1237,9 @@ fun HomePage() {
                                         } else RecognitionMode.OFFLINE_ONLY
                                         orchestrator.setRecognitionMode(next)
                                     },
+                                    onStartDestinationByName = { dest ->
+                                        navGateway.startDestinationByName(dest)
+                                    },
                                     onToggleSimAmap = { navGateway.toggleSimulatedWalkingRoute() },
                                     onCycleSimPointing = {
                                         val entries = SimulatedPointingMode.entries
@@ -1112,35 +1255,53 @@ fun HomePage() {
                             }
                         }
 
-                        // Low-vision tiers stay clutter-free by default; controller B/Y, voice, or tap reveals the enlarged dock.
-                        if (!isFoamDarkTier || foamDockRevealed) Box(
-                            modifier = controls
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = 30.dp),
-                        ) {
-                            val activeFocus = focusedDockIndex
-                                .coerceIn(0, (dockDescriptors.size - 1).coerceAtLeast(0))
-                                .takeIf { controllerFocusActive }
-                            VisionOsJewelOrnamentDock(
-                                state = uiState,
-                                drawerExpanded = showTesterDrawer,
-                                biopticOpen = showBiopticWindow,
-                                videoAutoPoint = videoAutoPoint,
-                                focusedItemIndex = activeFocus,
-                                onSelectTier = onSelectTierAction,
-                                onRangeAction = onRangeAction,
-                                onToggleAmapQuick = onToggleAmapQuick,
-                                onCycleImpairmentSim = onCycleImpairmentSim,
-                                onToggleDrawer = onToggleDrawer,
-                                onToggleOrCycleBioptic = onToggleOrCycleBioptic,
-                                onCycleClinicalColor = onCycleClinicalColor,
-                                onCycleSubType = onCycleSubType,
-                                onCycleTargetSearch = onCycleTargetSearch,
-                                onToggleLightWings = onToggleLightWings,
-                                onSpeakBrief = onSpeakBrief,
-                                onTogglePointingOcr = onTogglePointingOcr,
-                                onTriggerVoicePtt = onTriggerVoiceFromDock,
-                            )
+                        // Low-vision tiers stay clutter-free by default; two-hand pinch, controller B/Y, or voice reveals the eyes-free menu & dock.
+                        val eyesFreeMenuVisible = controllerFocusActive && (!isFoamDarkTier || foamDockRevealed)
+                        if (!isFoamDarkTier || foamDockRevealed) {
+                            val clampedRotorIdx = focusedRotorIndex.coerceIn(0, (rotorItems.size - 1).coerceAtLeast(0))
+                            val activeRotor = rotorItems.getOrNull(clampedRotorIdx)?.takeIf { eyesFreeMenuVisible }
+                            val activeDockFocus = activeRotor?.dockFocusIndex
+                            Column(
+                                modifier = controls
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 26.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(9.dp),
+                            ) {
+                                if (activeRotor != null) {
+                                    EyesFreeMenuReadoutBanner(
+                                        state = uiState,
+                                        item = activeRotor,
+                                        itemIndex = clampedRotorIdx,
+                                        itemCount = rotorItems.size,
+                                        onPrevItem = { latestDispatchMenu(VoiceHardwareBridge.MenuEvent.Move(-1)) },
+                                        onNextItem = { latestDispatchMenu(VoiceHardwareBridge.MenuEvent.Move(1)) },
+                                        onStepUp = { latestDispatchMenu(VoiceHardwareBridge.MenuEvent.AdjustValue(1)) },
+                                        onStepDown = { latestDispatchMenu(VoiceHardwareBridge.MenuEvent.AdjustValue(-1)) },
+                                        onConfirm = { latestDispatchMenu(VoiceHardwareBridge.MenuEvent.Confirm) },
+                                    )
+                                }
+                                VisionOsJewelOrnamentDock(
+                                    state = uiState,
+                                    drawerExpanded = showTesterDrawer,
+                                    biopticOpen = showBiopticWindow,
+                                    videoAutoPoint = videoAutoPoint,
+                                    focusedItemIndex = activeDockFocus,
+                                    onSelectTier = onSelectTierAction,
+                                    onRangeAction = onRangeAction,
+                                    onToggleAmapQuick = onToggleAmapQuick,
+                                    onCycleImpairmentSim = onCycleImpairmentSim,
+                                    onToggleDrawer = onToggleDrawer,
+                                    onToggleOrCycleBioptic = onToggleOrCycleBioptic,
+                                    onCycleClinicalColor = onCycleClinicalColor,
+                                    onCycleSubType = onCycleSubType,
+                                    onCycleTargetSearch = onCycleTargetSearch,
+                                    onToggleLightWings = onToggleLightWings,
+                                    onSpeakBrief = onSpeakBrief,
+                                    onTogglePointingOcr = onTogglePointingOcr,
+                                    onTriggerVoicePtt = onTriggerVoiceFromDock,
+                                )
+                            }
                         }
                     }
                 }

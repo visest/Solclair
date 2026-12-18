@@ -50,6 +50,25 @@ class PicoInputTest {
         assertNull(stepper.update(-0.8f, 0f, 0.8f, 0f)) // opposing sticks ignored
     }
 
+    @Test fun thumbstickMenuStepper2DStepsVerticalValuesWithoutDiagonalCrossTalk() {
+        val stepper = ThumbstickMenuStepper()
+        assertNull(stepper.update2D(0f, 0.85f, 0f, 0f)) // held at menu open -> ignored
+        assertNull(stepper.update2D(0f, 0f, 0f, 0f)) // neutral arms stepper
+        assertEquals(
+            ThumbstickMenuStepper.Step(ThumbstickMenuStepper.Axis.VERTICAL, 1),
+            stepper.update2D(0.1f, 0.78f, 0f, 0f),
+        )
+        assertNull(stepper.update2D(0.1f, 0.88f, 0f, 0f)) // held -> no repeat
+        assertNull(stepper.update2D(0f, 0.05f, 0f, 0f)) // re-arms
+        assertEquals(
+            ThumbstickMenuStepper.Step(ThumbstickMenuStepper.Axis.VERTICAL, -1),
+            stepper.update2D(0f, 0f, -0.15f, -0.80f),
+        )
+        assertNull(stepper.update2D(0f, 0f, 0f, 0f))
+        // Diagonal 45-degree push (> 0.52 cross-axis drift) is rejected to prevent cross-talk
+        assertNull(stepper.update2D(0.75f, 0.75f, 0f, 0f))
+    }
+
     @Test fun identifiersKeepLettersLeadingZerosAndDecimalPointInSpeech() {
         assertEquals("右侧，B 二 零 七", spokenIdentifier("右侧，B207"))
         assertEquals("A 横杠 零 零 七 点 五 零", spokenIdentifier("A-007.50"))

@@ -9,9 +9,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -40,11 +43,200 @@ import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
 import kotlin.math.abs
 
+@Composable
+internal fun EyesFreeMenuReadoutBanner(
+    state: AssistUiState,
+    item: EyesFreeRotorItem,
+    itemIndex: Int,
+    itemCount: Int,
+    onPrevItem: () -> Unit,
+    onNextItem: () -> Unit,
+    onStepUp: () -> Unit,
+    onStepDown: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val typo = PicoTheme.typography
+    val isHighContrast = state.userTier != AssistUserTier.SIGHTED
+    val profile = state.enhancementConfig.clinicalProfile
+    val spec = if (isHighContrast) {
+        profile.readableGlass().copy(bevelDp = 9.dp, refractionDp = 24.dp)
+    } else GlassEffectSpec.Regular.copy(bevelDp = 8.dp, refractionDp = 20.dp)
+    val bannerHeight = if (isHighContrast) 56.dp else 42.dp
+    val ink = if (isHighContrast && profile.isLightBackdrop) AccessibleOrnament.ink else Color.White
+    val accent = when {
+        isHighContrast && profile.isLightBackdrop -> AccessibleOrnament.ink
+        isHighContrast -> profile.controlAccent
+        else -> SolclairPalette.textChampagne
+    }
+
+    Row(
+        modifier = Modifier
+            .height(bannerHeight)
+            .glassEffect(spec = spec, cornerRadius = bannerHeight / 2f)
+            .border(
+                width = if (isHighContrast) 2.2.dp else 1.dp,
+                color = accent.copy(alpha = if (isHighContrast) 0.92f else 0.48f),
+                shape = CircleShape,
+            )
+            .padding(horizontal = if (isHighContrast) 16.dp else 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (isHighContrast) 12.dp else 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val prevInteraction = remember { MutableInteractionSource() }
+        Box(
+            modifier = Modifier
+                .size(if (isHighContrast) 36.dp else 28.dp)
+                .clip(CircleShape)
+                .spatialHoverEffect()
+                .clickable(
+                    interactionSource = prevInteraction,
+                    indication = LocalIndication.current,
+                    role = Role.Button,
+                    onClickLabel = "上一项",
+                    onClick = onPrevItem,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "◀",
+                style = typo.labelLarge.copy(
+                    fontSize = if (isHighContrast) 18.sp else 13.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = accent,
+            )
+        }
+
+        val centerInteraction = remember { MutableInteractionSource() }
+        Row(
+            modifier = Modifier
+                .clip(CircleShape)
+                .spatialHoverEffect()
+                .clickable(
+                    interactionSource = centerInteraction,
+                    indication = LocalIndication.current,
+                    role = Role.Button,
+                    onClickLabel = "确认${item.titleZh}",
+                    onClick = onConfirm,
+                )
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "${itemIndex + 1}/$itemCount ${item.titleZh}",
+                style = if (isHighContrast) typo.labelLarge.copy(
+                    fontSize = 20.sp, lineHeight = 25.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum",
+                ) else typo.labelLarge.copy(
+                    fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum",
+                ).withLiquidGlassShadow(strong = true),
+                color = ink,
+                maxLines = 1,
+            )
+            Box(
+                modifier = Modifier
+                    .width(if (isHighContrast) 1.5.dp else 1.dp)
+                    .height(if (isHighContrast) 20.dp else 13.dp)
+                    .background(accent.copy(alpha = 0.55f)),
+            )
+            Text(
+                text = item.valueZh,
+                style = if (isHighContrast) typo.labelLarge.copy(
+                    fontSize = 21.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold,
+                ) else typo.labelLarge.copy(fontWeight = FontWeight.Bold).withLiquidGlassShadow(strong = true),
+                color = accent,
+                maxLines = 1,
+            )
+        }
+
+        if (item.onStepValue != null) {
+            val downInteraction = remember { MutableInteractionSource() }
+            val upInteraction = remember { MutableInteractionSource() }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(if (isHighContrast) 34.dp else 26.dp)
+                        .clip(CircleShape)
+                        .spatialHoverEffect()
+                        .clickable(
+                            interactionSource = downInteraction,
+                            indication = LocalIndication.current,
+                            role = Role.Button,
+                            onClickLabel = "下调",
+                            onClick = onStepDown,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "▼",
+                        style = typo.labelMedium.copy(
+                            fontSize = if (isHighContrast) 15.sp else 11.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = ink.copy(alpha = 0.86f),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(if (isHighContrast) 34.dp else 26.dp)
+                        .clip(CircleShape)
+                        .spatialHoverEffect()
+                        .clickable(
+                            interactionSource = upInteraction,
+                            indication = LocalIndication.current,
+                            role = Role.Button,
+                            onClickLabel = "上调",
+                            onClick = onStepUp,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "▲",
+                        style = typo.labelMedium.copy(
+                            fontSize = if (isHighContrast) 15.sp else 11.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = ink.copy(alpha = 0.86f),
+                    )
+                }
+            }
+        }
+
+        val nextInteraction = remember { MutableInteractionSource() }
+        Box(
+            modifier = Modifier
+                .size(if (isHighContrast) 36.dp else 28.dp)
+                .clip(CircleShape)
+                .spatialHoverEffect()
+                .clickable(
+                    interactionSource = nextInteraction,
+                    indication = LocalIndication.current,
+                    role = Role.Button,
+                    onClickLabel = "下一项",
+                    onClick = onNextItem,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "▶",
+                style = typo.labelLarge.copy(
+                    fontSize = if (isHighContrast) 18.sp else 13.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = accent,
+            )
+        }
+    }
+}
+
 /**
  * Bottom `GlassEffectContainer` Ornament:
  * - Compact Sighted dock with 2-character tool captions (`测距 · 导航 · 模拟 · 检视`).
  * - Enlarged high-contrast Low-Vision / Severe-Dark dock (`68.dp` height, bold 21.sp labels).
- * - Full PICO controller B/Y + thumbstick focus ring (`focusedItemIndex`) + Trigger confirm across all tiers.
+ * - Full PICO bare-hand two-hand pinch & controller B/Y focus ring (`focusedItemIndex`) across all tiers.
  */
 @Composable
 internal fun VisionOsJewelOrnamentDock(

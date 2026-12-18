@@ -174,6 +174,8 @@ class PicoSensingAdapter(
     val speechRateSteps: Flow<Int> = rateSteps
     private val menuSteps = MutableSharedFlow<Int>(extraBufferCapacity = 4)
     val menuFocusSteps: Flow<Int> = menuSteps
+    private val menuValueSteps = MutableSharedFlow<Int>(extraBufferCapacity = 4)
+    val menuValueAdjustSteps: Flow<Int> = menuValueSteps
 
     fun setControllerMenuOpen(open: Boolean) {
         if (controllerMenuOpen != open) {
@@ -223,10 +225,15 @@ class PicoSensingAdapter(
                     onControllerMenuConfirmPressed?.invoke()
                 }
                 prevMenuTriggerPressed = triggerNow
-                thumbstickMenu.update(
+                thumbstickMenu.update2D(
                     left.thumbstickValue.x, left.thumbstickValue.y,
                     right.thumbstickValue.x, right.thumbstickValue.y,
-                )?.let { menuSteps.tryEmit(it) }
+                )?.let { step ->
+                    when (step.axis) {
+                        ThumbstickMenuStepper.Axis.HORIZONTAL -> menuSteps.tryEmit(step.delta)
+                        ThumbstickMenuStepper.Axis.VERTICAL -> menuValueSteps.tryEmit(step.delta)
+                    }
+                }
             } else {
                 prevMenuTriggerPressed = triggerNow
                 thumbstickRate.update(
@@ -482,12 +489,18 @@ class PicoSensingAdapter(
             }
             // A provider can keep returning its last packet after tracking stops.
             val hands = currentHands?.takeIf { nowNs - handSampleNs in 0L..200_000_000L }
+            val leftPinchVal = hands?.leftPinch?.takeIf { p -> p.isReady }?.pinchValue
+            val rightPinchVal = hands?.rightPinch?.takeIf { p -> p.isReady }?.pinchValue
+            val dualPinching = (leftPinchVal ?: 0f) >= 0.62f && (rightPinchVal ?: 0f) >= 0.62f
+            val suppressedByPanel = !dualPinching && (panelOwnsPinch || nowNs - panelReleasedNs < 300_000_000L)
             val assistantHands = hands?.takeUnless {
-                panelOwnsPinch || nowNs - panelReleasedNs < 300_000_000L || prevControllerPttPressed
+                suppressedByPanel || prevControllerPttPressed
             }?.let {
                 AssistantHands(
-                    it.leftPinch?.takeIf { p -> p.isReady }?.pinchValue,
-                    it.rightPinch?.takeIf { p -> p.isReady }?.pinchValue,
+                    left = leftPinchVal,
+                    right = rightPinchVal,
+                    leftLocalPos = localHandPinchPos(head, it, right = false),
+                    rightLocalPos = localHandPinchPos(head, it, right = true),
                 )
             }
             val actions = latestControllerAction
@@ -552,6 +565,21 @@ class PicoSensingAdapter(
             primary = !controllerMenuOpen && action?.let { it.triggerPressed || it.triggerValue > .72f } == true,
             secondary = action?.let { it.gripPressed || it.gripValue > .72f } == true,
         )
+    }
+
+    private fun localHandPinchPos(head: Pose, data: HandTrackingData, right: Boolean): Vec3? {
+        val pinch = if (right) data.rightPinch else data.leftPinch
+        val worldFromPinch = pinch?.takeIf { it.isReady }?.pinchPose?.position?.let { p ->
+            Vec3(p.x, p.y, p.z).takeIf { it.x.isFinite() && it.y.isFinite() && it.z.isFinite() }
+        }
+        val worldPos = worldFromPinch ?: (if (right) data.right else data.left)?.let { joints ->
+            runCatching {
+                joints[HandJoint.Index.INDEX_TIP].position.let { p ->
+                    Vec3(p.x, p.y, p.z).takeIf { it.x.isFinite() && it.y.isFinite() && it.z.isFinite() }
+                }
+            }.getOrNull()
+        }
+        return worldPos?.let { ImageSpace.local(head, it) }
     }
 
     private fun bareHand(policy: PicoAimPolicy, data: HandTrackingData?, right: Boolean, now: Long): AimInput? {

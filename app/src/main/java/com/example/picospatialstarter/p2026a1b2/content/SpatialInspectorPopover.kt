@@ -17,8 +17,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -26,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.blindassist.adapter.ai.RenderedVideoScene
@@ -40,6 +47,8 @@ import com.blindassist.orchestrator.AssistUiState
 import com.blindassist.testing.fakes.SimulatedPointingMode
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
+import com.pico.spatial.ui.design.TextField
+import com.pico.spatial.ui.design.TextFieldDefaults
 import kotlin.math.roundToInt
 
 @Composable
@@ -209,6 +218,7 @@ internal fun LiquidGlassInspectorPopover(
     onToggleStartupVoiceHint: () -> Unit,
     onCycleContrast: () -> Unit,
     onToggleRecognitionMode: () -> Unit,
+    onStartDestinationByName: (String) -> Unit,
     onToggleSimAmap: () -> Unit,
     onCycleSimPointing: () -> Unit,
     onToggleSimApproach: () -> Unit,
@@ -336,20 +346,36 @@ internal fun LiquidGlassInspectorPopover(
                     val nav = state.navigationTelemetry
                     val active = nav.state == NavigationConnectionState.SIMULATED_ROUTING ||
                         nav.state == NavigationConnectionState.AMAP_ROUTING
+                    var destinationDraft by remember(nav.destinationName) {
+                        mutableStateOf(nav.destinationName ?: "中关村地铁站A口")
+                    }
                     Column(
                         modifier = Modifier.fillMaxWidth().weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
                         Text(
-                            text = if (active) nav.state.labelZh else "步行目的地",
-                            style = typo.labelMedium.withLiquidGlassShadow(),
+                            text = if (active) nav.state.labelZh else "步行目的地（支持系统键盘语音输入）",
+                            style = typo.labelSmall.withLiquidGlassShadow(),
                             color = SolclairPalette.textSecondary,
                         )
-                        Text(
-                            text = nav.destinationName ?: "中关村地铁站A口",
-                            style = typo.titleSmall.copy(fontWeight = FontWeight.Bold).withLiquidGlassShadow(strong = true),
-                            color = Color.White,
-                            maxLines = 2,
+                        TextField(
+                            value = destinationDraft,
+                            onValueChange = { destinationDraft = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = { Text("输入或语音听写目的地") },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    val clean = destinationDraft.trim()
+                                    if (clean.isNotEmpty()) onStartDestinationByName(clean)
+                                },
+                            ),
+                            colors = TextFieldDefaults.textFieldColors(
+                                backgroundColor = Color(0x38101C30),
+                                focusedColor = Color(0x54162640),
+                                textColor = Color.White,
+                                placeholderColor = SolclairPalette.textMuted,
+                            ),
                         )
                         if (active) {
                             Text(
@@ -371,22 +397,29 @@ internal fun LiquidGlassInspectorPopover(
                                 color = if (rf.isSpanPassable == false) SolclairPalette.coralBadgeDot else Color.White,
                             )
                         }
-                        if (!active) {
-                            Text(
-                                text = nav.state.labelZh,
-                                style = typo.labelMedium.withLiquidGlassShadow(),
-                                color = SolclairPalette.textSecondary,
+                        Spacer(modifier = Modifier.weight(1f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            SheetInlineActionChip(
+                                label = "路线导航",
+                                emphasized = !active,
+                                modifier = Modifier.weight(1f),
+                                verticalPadding = 7.dp,
+                                onClick = {
+                                    val clean = destinationDraft.trim()
+                                    if (clean.isNotEmpty()) onStartDestinationByName(clean)
+                                },
+                            )
+                            SheetInlineActionChip(
+                                label = if (active) "结束导航" else "模拟路线",
+                                emphasized = active,
+                                modifier = Modifier.weight(1f),
+                                verticalPadding = 7.dp,
+                                onClick = onToggleSimAmap,
                             )
                         }
-                        Spacer(modifier = Modifier.weight(1f))
-                        SheetInlineActionChip(
-                            label = if (active) "结束步行导航" else "开始模拟步行",
-                            emphasized = true,
-                            textStyle = typo.labelLarge,
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalPadding = 7.dp,
-                            onClick = onToggleSimAmap,
-                        )
                     }
                 }
 

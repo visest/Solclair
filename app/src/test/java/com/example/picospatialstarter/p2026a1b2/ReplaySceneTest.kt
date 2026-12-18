@@ -3,7 +3,7 @@ package com.example.picospatialstarter.p2026a1b2
 import com.blindassist.adapter.ai.RenderedVideoScene
 import com.blindassist.contracts.*
 import com.blindassist.feature.obstacle.DefaultObstaclePerceptionEngine
-import com.example.picospatialstarter.p2026a1b2.content.buildDockControlDescriptors
+import com.example.picospatialstarter.p2026a1b2.content.buildEyesFreeRotorItems
 import com.example.picospatialstarter.p2026a1b2.content.isPicoEmulator
 import com.example.picospatialstarter.p2026a1b2.content.replayForPreset
 import com.example.picospatialstarter.p2026a1b2.content.resolveLaunchPreset
@@ -84,16 +84,50 @@ class ReplaySceneTest {
         assertEquals(AssistUserTier.LOW_VISION, menuPreset.userTier)
         assertNotNull(resolveLaunchPreset("rangefinder_span", isEmulator = true).demoRangeSpan)
 
-        val lowVisionItems = buildDockControlDescriptors(
+        val lowVisionItems = buildEyesFreeRotorItems(
             state = AssistUiState(userTier = AssistUserTier.LOW_VISION),
-            drawerExpanded = false, biopticOpen = false, videoAutoPoint = false,
-            onSelectTier = {}, onRangeAction = {}, onToggleAmapQuick = {}, onCycleImpairmentSim = {},
-            onToggleDrawer = {}, onToggleOrCycleBioptic = {}, onCycleClinicalColor = {}, onCycleSubType = {},
-            onCycleTargetSearch = {}, onToggleLightWings = {}, onSpeakBrief = {}, onTogglePointingOcr = {},
+            drawerExpanded = false,
+            biopticOpen = false,
+            onStepTier = { AssistUserTier.LOW_VISION },
+            onCycleSensitivity = { ObstacleSensitivityTier.STANDARD },
+            onStepSensitivity = { ObstacleSensitivityTier.STANDARD },
+            onCycleDimming = { DimmingGlarePreset.STANDARD_78 },
+            onStepDimming = { DimmingGlarePreset.STANDARD_78 },
+            onStepClinicalColor = { ClinicalColorProfile.YELLOW_ON_BLACK },
+            onCycleBioptic = { "放大窗已关" },
+            onStepBioptic = { "放大窗已关" },
+            onAdjustSpeechRate = {},
+            onSpeakBrief = {},
+            onToggleAmapQuick = { null },
+            onRangeAction = { "测距已开" },
+            onCycleImpairmentSim = { "正常裸眼" },
+            onToggleDrawer = { "检视已展开" },
             onTriggerVoicePtt = {},
         )
-        assertEquals(9, lowVisionItems.size) // 4 tiers + 4 tools + 1 voice PTT
-        assertEquals(8, wrapMenuFocusIndex(0, -1, lowVisionItems.size))
-        assertEquals(0, wrapMenuFocusIndex(8, 1, lowVisionItems.size))
+        assertEquals(8, lowVisionItems.size)
+        assertEquals(7, wrapMenuFocusIndex(0, -1, lowVisionItems.size))
+        assertEquals(0, wrapMenuFocusIndex(7, 1, lowVisionItems.size))
+
+        val sightedItems = buildEyesFreeRotorItems(
+            state = AssistUiState(userTier = AssistUserTier.SIGHTED),
+            drawerExpanded = false,
+            biopticOpen = false,
+            onStepTier = { AssistUserTier.SIGHTED },
+            onCycleSensitivity = { ObstacleSensitivityTier.STANDARD },
+            onStepSensitivity = { ObstacleSensitivityTier.STANDARD },
+            onCycleDimming = { DimmingGlarePreset.STANDARD_78 },
+            onStepDimming = { DimmingGlarePreset.STANDARD_78 },
+            onStepClinicalColor = { ClinicalColorProfile.YELLOW_ON_BLACK },
+            onCycleBioptic = { "放大窗已关" },
+            onStepBioptic = { "放大窗已关" },
+            onAdjustSpeechRate = {},
+            onSpeakBrief = {},
+            onToggleAmapQuick = { null },
+            onRangeAction = { "测距已开" },
+            onCycleImpairmentSim = { "正常裸眼" },
+            onToggleDrawer = { "检视已展开" },
+            onTriggerVoicePtt = {},
+        )
+        assertEquals(11, sightedItems.size)
     }
 }

@@ -201,12 +201,58 @@ data class ElevationHazardMarker(
 )
 
 enum class VoiceListeningState(val labelZh: String) {
-    WAKE_ARMED("“见晴”唤醒待命"),
+    WAKE_ARMED("系统语音就绪"),
     COMMAND_WINDOW("请直接说指令..."),
-    PTT_ACTIVE("按键聆听中..."),
+    PTT_ACTIVE("正在聆听..."),
     EXECUTED("语音指令已执行"),
     UNAVAILABLE("语音待授权"),
 }
+
+/**
+ * Three discrete obstacle alert range presets for eyes-free sensitivity adjustment:
+ * - [INDOOR_COMPACT]: Tight indoor rooms/corridors (1.30 m warn / 0.70 m critical).
+ * - [STANDARD]: Balanced everyday walking range (2.00 m warn / 0.90 m critical, ~2–3 steps).
+ * - [OUTDOOR_EARLY]: Open walkways or brisk pace (2.80 m warn / 1.15 m critical).
+ */
+enum class ObstacleSensitivityTier(
+    val labelZh: String,
+    val shortTagZh: String,
+    val warnDistanceM: Float,
+    val criticalDistanceM: Float,
+    val maxDetectionRangeM: Float,
+) {
+    INDOOR_COMPACT("室内紧凑 1.3米", "紧凑1.3m", warnDistanceM = 1.30f, criticalDistanceM = 0.70f, maxDetectionRangeM = 3.60f),
+    STANDARD("标准距离 2.0米", "标准2.0m", warnDistanceM = 2.00f, criticalDistanceM = 0.90f, maxDetectionRangeM = 4.50f),
+    OUTDOOR_EARLY("开阔早报 2.8米", "早报2.8m", warnDistanceM = 2.80f, criticalDistanceM = 1.15f, maxDetectionRangeM = 5.40f),
+}
+
+/**
+ * Five clinical background-dimming & photophobia glare-control presets (`0.70..0.95` + soft display).
+ */
+enum class DimmingGlarePreset(
+    val labelZh: String,
+    val shortTagZh: String,
+    val dimAlpha: Float,
+    val antiGlareSoftDisplay: Boolean = false,
+) {
+    LIGHT_70("轻压暗 70%", "70%压暗", dimAlpha = 0.70f),
+    STANDARD_78("标准压暗 78%", "78%压暗", dimAlpha = 0.78f),
+    DEEP_88("深压暗 88%", "88%压暗", dimAlpha = 0.88f),
+    EXTREME_95("极暗隔离 95%", "95%极暗", dimAlpha = 0.95f),
+    ANTI_GLARE_SOFT("防眩柔光", "防眩柔光", dimAlpha = 0.80f, antiGlareSoftDisplay = true),
+}
+
+enum class HandMenuActionKind {
+    TOGGLE,
+    STEP_ITEM,
+    STEP_VALUE,
+    CONFIRM,
+}
+
+data class HandMenuAction(
+    val kind: HandMenuActionKind,
+    val delta: Int = 0,
+)
 
 enum class VoiceTriggerSource {
     WAKE_WORD,
@@ -234,7 +280,7 @@ data class VoiceUtteranceEvent(
 data class VoiceControlTelemetry(
     val enabled: Boolean = true,
     val state: VoiceListeningState = VoiceListeningState.WAKE_ARMED,
-    val wakeWordHintZh: String = "见晴",
+    val wakeWordHintZh: String = "系统语音",
     val lastTranscript: String? = null,
     val lastActionSummaryZh: String? = null,
 )

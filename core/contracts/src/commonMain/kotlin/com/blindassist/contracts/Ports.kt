@@ -30,6 +30,12 @@ interface ObstaclePerceptionEngine {
         frame: SensorFrame,
         semanticCache: List<TrackedObject> = emptyList(),
     ): List<Hazard>
+
+    fun evaluate(
+        frame: SensorFrame,
+        semanticCache: List<TrackedObject> = emptyList(),
+        sensitivity: ObstacleSensitivityTier,
+    ): List<Hazard> = evaluate(frame, semanticCache)
 }
 
 /**
@@ -157,6 +163,8 @@ interface NavigationPort {
 interface VoiceControlPort {
     val utterances: Flow<VoiceUtteranceEvent>
     val listeningState: StateFlow<VoiceListeningState>
+    /** True when the OS provides a native speech recognition service. */
+    val isSpeechRecognitionAvailable: Boolean get() = true
     fun startAlwaysOnWakeListening()
     /** True only if the OS accepted an explicit handoff. It then owns the microphone. */
     suspend fun requestSystemAssistant(): Boolean = false

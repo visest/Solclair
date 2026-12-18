@@ -4,7 +4,9 @@ import com.blindassist.contracts.AcousticProfile
 import com.blindassist.contracts.AssistUserTier
 import com.blindassist.contracts.BiopticFilterMode
 import com.blindassist.contracts.ClinicalColorProfile
+import com.blindassist.contracts.DimmingGlarePreset
 import com.blindassist.contracts.LowVisionSubType
+import com.blindassist.contracts.ObstacleSensitivityTier
 import com.blindassist.contracts.TargetSearchCategory
 import com.blindassist.contracts.VisionImpairmentSimMode
 import com.blindassist.contracts.VoiceTriggerSource
@@ -13,6 +15,8 @@ sealed interface VoiceCommandIntent {
     data class SwitchTier(val tier: AssistUserTier) : VoiceCommandIntent
     data class SwitchClinicalColor(val profile: ClinicalColorProfile?) : VoiceCommandIntent
     data class SwitchLowVisionSubType(val subType: LowVisionSubType) : VoiceCommandIntent
+    data class SetObstacleSensitivity(val tier: ObstacleSensitivityTier) : VoiceCommandIntent
+    data class AdjustDimmingGlare(val preset: DimmingGlarePreset? = null, val stepDelta: Int = 0) : VoiceCommandIntent
     data class SetBiopticFilter(val mode: BiopticFilterMode) : VoiceCommandIntent
     data class SetBiopticZoom(val zoomFactor: Int) : VoiceCommandIntent
     data class SearchSemanticTarget(
@@ -232,6 +236,26 @@ object VoiceCommandParser {
             if (category != null) {
                 return VoiceCommandIntent.SearchSemanticTarget(category, side) to "正在找${category.labelZh}"
             }
+        }
+
+        // 6. Obstacle Sensitivity & Background Dimming / Anti-Glare Presets
+        if (containsAny(cmd, "室内紧凑", "紧凑避障", "减少误报", "灵敏度低", "调低灵敏度", "近一点再报")) {
+            return VoiceCommandIntent.SetObstacleSensitivity(ObstacleSensitivityTier.INDOOR_COMPACT) to "避障室内紧凑1.3米"
+        }
+        if (containsAny(cmd, "标准灵敏度", "标准避障", "默认灵敏度", "正常灵敏度")) {
+            return VoiceCommandIntent.SetObstacleSensitivity(ObstacleSensitivityTier.STANDARD) to "避障标准距离2米"
+        }
+        if (containsAny(cmd, "开阔早报", "室外避障", "灵敏一点", "提高灵敏度", "调高灵敏度", "早点提醒")) {
+            return VoiceCommandIntent.SetObstacleSensitivity(ObstacleSensitivityTier.OUTDOOR_EARLY) to "避障开阔早报2.8米"
+        }
+        if (containsAny(cmd, "防眩柔光", "防眩模式", "柔光模式", "防刺眼")) {
+            return VoiceCommandIntent.AdjustDimmingGlare(preset = DimmingGlarePreset.ANTI_GLARE_SOFT) to "已开启防眩柔光"
+        }
+        if (containsAny(cmd, "再暗一点", "压暗一点", "更暗一点", "加深压暗", "提高对比度")) {
+            return VoiceCommandIntent.AdjustDimmingGlare(stepDelta = 1) to "已加深背景压暗"
+        }
+        if (containsAny(cmd, "亮一点", "压暗轻一点", "浅一点", "降低压暗")) {
+            return VoiceCommandIntent.AdjustDimmingGlare(stepDelta = -1) to "已减轻背景压暗"
         }
 
         // 7. 4-Tier Visual / Guidance Mode Switching
