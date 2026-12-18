@@ -4,6 +4,7 @@ import com.blindassist.contracts.CapturedImageFrame
 import com.blindassist.contracts.Roi
 import com.blindassist.contracts.Salient2DDetection
 import com.blindassist.contracts.VisualSignCategory
+import kotlin.math.roundToInt
 
 /** Local RGBA heuristics. Each invocation owns its scratch space, including concurrent crop scans. */
 object Salient2DSceneAnalyzer {
@@ -11,6 +12,12 @@ object Salient2DSceneAnalyzer {
     private const val GREEN = 2
     private const val AMBER = 3
     private const val BLUE = 4
+
+    private class FrameLumaStats(
+        val pPeak: Int,
+        val pFloor: Int,
+        val meanLuma: Int,
+    )
 
     private class Bounds(val left: Int, val top: Int, val right: Int, val bottom: Int) {
         val width = right - left
@@ -30,7 +37,7 @@ object Salient2DSceneAnalyzer {
     private fun color(r: Int, g: Int, b: Int): Int = when {
         g >= 135 && (r >= 175 && b <= 75 || r >= 185 && b <= 85 && r - b >= 110) -> AMBER
         r >= 152 && g >= 118 && b <= 58 && r >= g && r - b >= 100 && g - b >= 68 -> AMBER
-        r >= 145 && r - g >= 65 && r - b >= 65 -> RED
+        r >= 145 && r - g >= 65 && r - b >= 65 && (g < 85 || g - b < 45) -> RED
         r >= 118 && g <= 38 && b <= 42 && r - g >= 85 -> RED
         g >= 72 && g - r >= 22 && g - b >= 14 -> GREEN
         g >= 165 && g - r >= 48 && b <= g + 25 && (g - b >= 15 || b >= 110) -> GREEN
@@ -38,11 +45,105 @@ object Salient2DSceneAnalyzer {
         else -> 0
     }
 
+    private fun overexposedLampColor(r: Int, g: Int, b: Int): Int = when {
+        r >= 205 && g >= 165 && b <= 145 && r - b >= 85 && g - b >= 60 -> AMBER
+        r >= 210 && r - g >= 58 && r - b >= 65 -> RED
+        g >= 205 && g - r >= 34 && b <= g + 25 && (g - b >= 12 || b >= 110) -> GREEN
+        else -> 0
+    }
+
+    private fun sampleLumaStats(frame: CapturedImageFrame): FrameLumaStats {
+        val w = frame.width
+        val h = frame.height
+        val pixels = frame.rgbaBytes
+        val step = when {
+            w < 96 && h < 96 -> 1
+            w * h <= 250_000 -> 2
+            else -> 3
+        }
+        val peakHist = IntArray(256)
+        val floorHist = IntArray(256)
+        var lumaSum = 0L
+        var sampled = 0
+        var y = 0
+        while (y < h) {
+            var x = 0
+            val rowBase = y * w
+            while (x < w) {
+                val i = (rowBase + x) * 4
+                val r = pixels.u(i)
+                val g = pixels.u(i + 1)
+                val b = pixels.u(i + 2)
+                peakHist[maxOf(r, g, b)]++
+                floorHist[minOf(r, g, b)]++
+                lumaSum += luma(r, g, b)
+                sampled++
+                x += step
+            }
+            y += step
+        }
+        val safeSampled = sampled.coerceAtLeast(1)
+        val topTarget = maxOf(8, safeSampled / 2400).coerceAtMost(safeSampled)
+        var acc = 0
+        var pPeak = 0
+        for (v in 255 downTo 0) {
+            acc += peakHist[v]
+            if (acc >= topTarget) {
+                pPeak = v
+                break
+            }
+        }
+        val floorTarget = maxOf(4, safeSampled / 200).coerceAtMost(safeSampled)
+        acc = 0
+        var pFloor = 255
+        for (v in 0..255) {
+            acc += floorHist[v]
+            if (acc >= floorTarget) {
+                pFloor = v
+                break
+            }
+        }
+        return FrameLumaStats(pPeak, pFloor, (lumaSum / safeSampled).toInt())
+    }
+
+    private fun buildNormalizationLut(stats: FrameLumaStats): IntArray? {
+        if (stats.pPeak >= 195 && stats.pFloor <= 52) return null
+        if (stats.pFloor >= 55 && stats.meanLuma >= 125 && stats.pPeak - stats.pFloor >= 45) {
+            val blackLift = ((stats.pFloor - 18) * 0.85f).toInt().coerceIn(0, 130)
+            val denom = (255 - blackLift).coerceAtLeast(1)
+            return IntArray(256) { v ->
+                ((v - blackLift).coerceAtLeast(0) * 255 / denom).coerceIn(0, 255)
+            }
+        }
+        if (stats.pPeak in 28..194) {
+            val gain = (236f / stats.pPeak).coerceIn(1.0f, 3.35f)
+            return IntArray(256) { v -> (v * gain).roundToInt().coerceIn(0, 255) }
+        }
+        return null
+    }
+
+    private fun applyLut(frame: CapturedImageFrame, lut: IntArray): CapturedImageFrame {
+        val src = frame.rgbaBytes
+        val dst = ByteArray(src.size)
+        var i = 0
+        while (i < src.size) {
+            dst[i] = lut[src.u(i)].toByte()
+            dst[i + 1] = lut[src.u(i + 1)].toByte()
+            dst[i + 2] = lut[src.u(i + 2)].toByte()
+            dst[i + 3] = src[i + 3]
+            i += 4
+        }
+        return frame.copy(rgbaBytes = dst)
+    }
+
     fun detectAll(frame: CapturedImageFrame): List<Salient2DDetection> {
         val w = frame.width
         val h = frame.height
         if (w < 3 || h < 3) return emptyList()
-        val pixels = frame.rgbaBytes
+        val stats = sampleLumaStats(frame)
+        val lut = buildNormalizationLut(stats)
+        val workFrame = if (lut != null) applyLut(frame, lut) else frame
+        val pixels = workFrame.rgbaBytes
         // A one-pixel empty margin keeps the flood fill from wrapping into adjacent rows.
         val stride = w + 2
         val mask = ByteArray(stride * (h + 2))
@@ -95,7 +196,7 @@ object Salient2DSceneAnalyzer {
                     if (head == count && right - left >= 6 && right - left > (bottom - top) * 1.45f &&
                         (kind.toInt() == RED || kind.toInt() == AMBER)
                     ) {
-                        val next = lowerBand(frame, mask, kind, Bounds(left, top, right, bottom))
+                        val next = lowerBand(workFrame, mask, kind, Bounds(left, top, right, bottom))
                         if (next != null) {
                             mask[next] = 0
                             queue[count++] = next
@@ -105,12 +206,129 @@ object Salient2DSceneAnalyzer {
                 if (right - left < 3 || bottom - top < 3 || count < 6) continue
                 val box = Bounds(left, top, right, bottom)
                 if (count < box.area * 0.20f) continue
-                classify(frame, box, kind.toInt(), count)?.let { detections += it }
+                classify(workFrame, box, kind.toInt(), count)?.let { detections += it }
             }
         }
-        (crossing(frame) ?: crossingLadder(frame))?.let { detections += it }
+        (crossing(workFrame) ?: crossingLadder(workFrame))?.let { detections += it }
+        if (stats.meanLuma >= 135 && detections.none {
+                it.category == VisualSignCategory.TRAFFIC_LIGHT_RED ||
+                    it.category == VisualSignCategory.TRAFFIC_LIGHT_GREEN ||
+                    it.category == VisualSignCategory.TRAFFIC_LIGHT_YELLOW
+            }
+        ) {
+            detections += detectOverexposedTrafficSignals(workFrame)
+        }
         val filtered = rejectTwinVehicleTaillights(detections)
         return deduplicateNested(filtered.sortedByDescending { it.confidence })
+    }
+
+    private fun detectOverexposedTrafficSignals(frame: CapturedImageFrame): List<Salient2DDetection> {
+        val w = frame.width
+        val h = frame.height
+        val pixels = frame.rgbaBytes
+        val stride = w + 2
+        val mask = ByteArray(stride * (h + 2))
+        val scanH = if (h <= 64) h else minOf(h, (h * 0.56f).toInt())
+        var colored = 0
+        var i = 0
+        for (y in 1..scanH) {
+            var p = y * stride + 1
+            repeat(w) {
+                val r = pixels.u(i)
+                val g = pixels.u(i + 1)
+                val b = pixels.u(i + 2)
+                val kind = overexposedLampColor(r, g, b).let { if (it != 0) it else color(r, g, b) }
+                if (kind != 0 && kind != BLUE) {
+                    mask[p] = kind.toByte()
+                    colored++
+                }
+                i += 4
+                p++
+            }
+        }
+        if (colored < 6) return emptyList()
+        val found = mutableListOf<Salient2DDetection>()
+        val queue = IntArray(colored)
+        val offsets = intArrayOf(-1, 1, -stride, stride)
+        val minLampDim = maxOf(6, minOf(w, h) / 48)
+        val maxLampCenterY = if (h <= 64) 0.53f else 0.46f
+        for (seed in mask.indices) {
+            val kindByte = mask[seed]
+            val kind = kindByte.toInt()
+            if (kind == 0) continue
+            queue[0] = seed
+            mask[seed] = 0
+            var head = 0
+            var count = 1
+            var left = w
+            var right = 0
+            var top = h
+            var bottom = 0
+            while (head < count) {
+                val p = queue[head++]
+                val x = p % stride - 1
+                val y = p / stride - 1
+                left = minOf(left, x)
+                right = maxOf(right, x + 1)
+                top = minOf(top, y)
+                bottom = maxOf(bottom, y + 1)
+                for (offset in offsets) {
+                    val next = p + offset
+                    if (mask[next] == kindByte) {
+                        mask[next] = 0
+                        queue[count++] = next
+                    }
+                }
+            }
+            val box = Bounds(left, top, right, bottom)
+            if (box.width < minLampDim || box.height < minLampDim) continue
+            val ratio = box.width.toFloat() / box.height
+            val centerY = (box.top + box.bottom) * 0.5f / h
+            if (ratio !in 0.72f..1.42f || centerY !in 0.02f..maxLampCenterY) continue
+            if (count < box.area * 0.18f) continue
+
+            var hot = 0
+            var white = 0
+            var outerWhite = 0
+            val rimX = maxOf(1, box.width / 5)
+            val rimY = maxOf(1, box.height / 5)
+            for (y in box.top until box.bottom) {
+                var idx = (y * w + box.left) * 4
+                val inOuterY = y < box.top + rimY || y >= box.bottom - rimY
+                for (x in box.left until box.right) {
+                    val r = pixels.u(idx)
+                    val g = pixels.u(idx + 1)
+                    val b = pixels.u(idx + 2)
+                    idx += 4
+                    if (r >= 175 && g >= 175 && b >= 175 ||
+                        r >= 150 && g >= 156 && b >= 142 && maxOf(r, g, b) - minOf(r, g, b) <= 54
+                    ) {
+                        white++
+                        if (inOuterY || x < box.left + rimX || x >= box.right - rimX) outerWhite++
+                    }
+                    val pxKind = overexposedLampColor(r, g, b).let { if (it != 0) it else color(r, g, b) }
+                    if (pxKind == kind) {
+                        when (kind) {
+                            RED -> if (r >= 220 && r - g >= 62 && r - b >= 68) hot++
+                            GREEN -> if (g >= 215 && g - r >= 36 && b <= g + 25 && (g - b >= 12 || b >= 110)) hot++
+                            AMBER -> if (r >= 215 && g >= 175 && b <= 145 && r - b >= 90 && g - b >= 65) hot++
+                        }
+                    }
+                }
+            }
+            if (count + white < box.area * 0.44f || hot < count * 0.35f || outerWhite >= box.area * 0.24f) continue
+            if (isHollowCross(frame, box, kind, allowWhite = true)) continue
+            val surround = darkSurround(frame, box, darkLumaThreshold = 112)
+            if (!hasSignalHousingSignature(frame, box, kind, surround, darkLumaThreshold = 112)) continue
+            if (kind == AMBER && hasOuterAmberPlate(frame, box, relaxed = true)) continue
+            val signal = when (kind) {
+                RED -> VisualSignCategory.TRAFFIC_LIGHT_RED
+                GREEN -> VisualSignCategory.TRAFFIC_LIGHT_GREEN
+                else -> VisualSignCategory.TRAFFIC_LIGHT_YELLOW
+            }
+            found += Salient2DDetection(signal, box.roi(frame), 0.78f + 0.14f * surround, frame.stamp)
+        }
+        return found
     }
 
     /**
@@ -243,7 +461,9 @@ object Salient2DSceneAnalyzer {
                     white++
                     if (middle || x in innerLeft until innerRight) glyph++
                     if (inOuterY || x < box.left + rimX || x >= box.right - rimX) outerWhite++
-                } else if (luma(r, g, b) <= (if (kind == AMBER) 82 else 58)) {
+                } else if (kind == AMBER) {
+                    if (luma(r, g, b) <= 82 && maxOf(r, g, b) - minOf(r, g, b) <= 45) dark++
+                } else if (luma(r, g, b) <= 58) {
                     dark++
                 }
                 if (color(r, g, b) != kind) continue
@@ -295,6 +515,7 @@ object Salient2DSceneAnalyzer {
         }
 
         if (!lampShape || hot < count * 0.42f || outerWhite >= box.area * 0.18f) return null
+        if (isHollowCross(frame, box, kind, allowWhite = false)) return null
         if (!hasSignalHousingSignature(frame, box, kind, surround)) return null
         if (kind == AMBER && hasOuterAmberPlate(frame, box)) return null
         val signal = when (kind) {
@@ -303,6 +524,42 @@ object Salient2DSceneAnalyzer {
             else -> VisualSignCategory.TRAFFIC_LIGHT_YELLOW
         }
         return found(signal, 0.82f + 0.15f * surround)
+    }
+
+    private fun isHollowCross(
+        frame: CapturedImageFrame,
+        box: Bounds,
+        kind: Int,
+        allowWhite: Boolean,
+    ): Boolean {
+        val cw = box.width / 3
+        val ch = box.height / 3
+        if (cw < 2 || ch < 2) return false
+        val pixels = frame.rgbaBytes
+        val w = frame.width
+        fun cornerFilled(x0: Int, y0: Int, x1: Int, y1: Int): Int {
+            var filled = 0
+            for (y in y0 until y1) {
+                var i = (y * w + x0) * 4
+                repeat(x1 - x0) {
+                    val r = pixels.u(i)
+                    val g = pixels.u(i + 1)
+                    val b = pixels.u(i + 2)
+                    i += 4
+                    val matches = color(r, g, b) == kind ||
+                        (allowWhite && r >= 175 && g >= 175 && b >= 175) ||
+                        (allowWhite && overexposedLampColor(r, g, b) == kind)
+                    if (matches) filled++
+                }
+            }
+            return filled
+        }
+        val total = 4 * cw * ch
+        val sum = cornerFilled(box.left, box.top, box.left + cw, box.top + ch) +
+            cornerFilled(box.right - cw, box.top, box.right, box.top + ch) +
+            cornerFilled(box.left, box.bottom - ch, box.left + cw, box.bottom) +
+            cornerFilled(box.right - cw, box.bottom - ch, box.right, box.bottom)
+        return sum < total * 0.14f
     }
 
     /**
@@ -315,6 +572,7 @@ object Salient2DSceneAnalyzer {
         box: Bounds,
         kind: Int,
         surround: Float,
+        darkLumaThreshold: Int = 80,
     ): Boolean {
         val pixels = frame.rgbaBytes
         val w = frame.width
@@ -331,7 +589,7 @@ object Salient2DSceneAnalyzer {
             for (y in cy0 until cy1) {
                 var i = (y * w + cx0) * 4
                 repeat(cx1 - cx0) {
-                    if (luma(pixels.u(i), pixels.u(i + 1), pixels.u(i + 2)) < 80) dark++
+                    if (luma(pixels.u(i), pixels.u(i + 1), pixels.u(i + 2)) < darkLumaThreshold) dark++
                     i += 4
                 }
             }
@@ -346,10 +604,11 @@ object Salient2DSceneAnalyzer {
             else -> maxOf(aboveDark, belowDark)
         }
 
-        // Sample 1.0x..1.5x lamp-width outside left & right to detect wide dark shop doorways/windows
-        val sideSpan = maxOf(2, box.width / 2)
-        val leftOuter = rectDarkRatio(box.left - box.width - sideSpan, box.top, box.left - box.width, box.bottom)
-        val rightOuter = rectDarkRatio(box.right + box.width, box.top, box.right + box.width + sideSpan, box.bottom)
+        // Sample 0.6x..1.2x lamp-width outside left & right to detect wide dark shop doorways/windows
+        val innerPad = maxOf(2, (box.width * 0.60f).toInt())
+        val outerPad = maxOf(innerPad + 2, (box.width * 1.20f).toInt())
+        val leftOuter = rectDarkRatio(box.left - outerPad, box.top, box.left - innerPad, box.bottom)
+        val rightOuter = rectDarkRatio(box.right + innerPad, box.top, box.right + outerPad, box.bottom)
         val wideLateralDark = (leftOuter + rightOuter) * 0.5f
 
         // Reject glowing shop-doorway lanterns/bulbs inside wide dark interiors
@@ -365,7 +624,7 @@ object Salient2DSceneAnalyzer {
     }
 
     /** Count only the bezel outside the candidate, with extra height for a signal head. */
-    private fun darkSurround(frame: CapturedImageFrame, box: Bounds): Float {
+    private fun darkSurround(frame: CapturedImageFrame, box: Bounds, darkLumaThreshold: Int = 80): Float {
         val padX = maxOf(1, box.width / 5)
         val padY = maxOf(2, box.height / 3)
         val left = maxOf(0, box.left - padX)
@@ -382,7 +641,7 @@ object Salient2DSceneAnalyzer {
                     continue
                 }
                 val i = (y * frame.width + x) * 4
-                if (luma(pixels.u(i), pixels.u(i + 1), pixels.u(i + 2)) < 80) dark++
+                if (luma(pixels.u(i), pixels.u(i + 1), pixels.u(i + 2)) < darkLumaThreshold) dark++
                 x++
             }
         }
@@ -390,7 +649,7 @@ object Salient2DSceneAnalyzer {
         return dark.toFloat() / maxOf(area, 1)
     }
 
-    private fun hasOuterAmberPlate(frame: CapturedImageFrame, box: Bounds): Boolean {
+    private fun hasOuterAmberPlate(frame: CapturedImageFrame, box: Bounds, relaxed: Boolean = false): Boolean {
         val padX = maxOf(6, box.width)
         val padY = maxOf(6, box.height)
         val left = maxOf(0, box.left - padX)
@@ -407,7 +666,10 @@ object Salient2DSceneAnalyzer {
                     continue
                 }
                 val i = (y * frame.width + x) * 4
-                if (color(pixels.u(i), pixels.u(i + 1), pixels.u(i + 2)) == AMBER) amber++
+                val r = pixels.u(i)
+                val g = pixels.u(i + 1)
+                val b = pixels.u(i + 2)
+                if (color(r, g, b) == AMBER || (relaxed && overexposedLampColor(r, g, b) == AMBER)) amber++
                 x++
             }
         }
@@ -522,7 +784,7 @@ object Salient2DSceneAnalyzer {
                         ink += pending
                         pending = 0
                         yellowSeen = true
-                    } else if (yellowSeen && luma(r, g, b) <= 82) pending++
+                    } else if (yellowSeen && luma(r, g, b) <= 82 && maxOf(r, g, b) - minOf(r, g, b) <= 45) pending++
                     i += step * 4
                 }
                 if (ink >= box.area * 0.035f) return true

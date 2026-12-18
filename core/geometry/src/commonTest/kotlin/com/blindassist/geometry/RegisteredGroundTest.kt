@@ -68,4 +68,120 @@ class RegisteredGroundTest {
         assertTrue(corridor.isStopBeforeRedOrDrop)
         assertTrue(corridor.safeClearanceM > 3.2f)
     }
+
+    private fun pitchedHead(pitchDeg: Float, eyeY: Float = 1.48f): Pose {
+        val halfRad = pitchDeg * kotlin.math.PI / 360.0
+        val rot = Quat(kotlin.math.sin(halfRad).toFloat(), 0f, 0f, kotlin.math.cos(halfRad).toFloat())
+        return Pose(Vec3(0f, eyeY, 0f), rot)
+    }
+
+    private fun synthesizeStepDepthFrame(
+        stamp: Stamp,
+        head: Pose,
+        stepDistanceM: Float,
+        stepDeltaYM: Float,
+        includeUpperTread: Boolean = true,
+        noiseMmAtWall: Int = 0,
+    ): DepthFrame {
+        val w = 80
+        val h = 60
+        val hfov = 66f
+        val vfov = 52f
+        val tanH = kotlin.math.tan(hfov * kotlin.math.PI / 360.0).toFloat()
+        val tanV = kotlin.math.tan(vfov * kotlin.math.PI / 360.0).toFloat()
+        val pixels = ShortArray(w * h)
+        for (v in 0 until h) {
+            val ny = 1f - 2f * (v + 0.5f) / h
+            for (u in 0 until w) {
+                val nx = 2f * (u + 0.5f) / w - 1f
+                val dir = SpatialMath.rotate(head.rotation, Vec3(nx * tanH, ny * tanV, -1f))
+                var bestT = Float.POSITIVE_INFINITY
+
+                // 1. Lower floor (y = 0, z in [-stepDistanceM..0])
+                if (dir.y < -1e-4f) {
+                    val tFloor = -head.position.y / dir.y
+                    val zWorld = head.position.z + dir.z * tFloor
+                    if (tFloor > 0.25f && zWorld >= -stepDistanceM && zWorld <= 0f) {
+                        bestT = minOf(bestT, tFloor)
+                    }
+                }
+
+                // 2. Vertical step riser or tall wall at z = -stepDistanceM
+                if (dir.z < -1e-4f) {
+                    val tWall = (-stepDistanceM - head.position.z) / dir.z
+                    val yWorld = head.position.y + dir.y * tWall
+                    val maxRiserY = if (includeUpperTread) stepDeltaYM else 2.2f
+                    if (tWall > 0.25f && ((stepDeltaYM > 0f && yWorld in 0f..maxRiserY) || !includeUpperTread && yWorld in 0f..maxRiserY)) {
+                        bestT = minOf(bestT, tWall)
+                    }
+                }
+
+                // 3. Upper/lower tread (y = stepDeltaYM, z <= -stepDistanceM)
+                if (includeUpperTread && dir.y < -1e-4f) {
+                    val tTread = (stepDeltaYM - head.position.y) / dir.y
+                    val zWorld = head.position.z + dir.z * tTread
+                    if (tTread > 0.25f && zWorld <= -stepDistanceM) {
+                        bestT = minOf(bestT, tTread)
+                    }
+                }
+
+                if (bestT.isFinite() && bestT in 0.2f..5.8f) {
+                    var mm = (bestT * 1000f).toInt()
+                    if (!includeUpperTread && noiseMmAtWall != 0 && (u + v) % 2 == 0) {
+                        mm += noiseMmAtWall
+                    }
+                    pixels[v * w + u] = mm.coerceIn(200, 5800).toShort()
+                }
+            }
+        }
+        return DepthFrame(stamp, w, h, 0.2f, 5.8f, pixels, hfov, vfov)
+    }
+
+    @Test fun fromDepthDetectsUpwardStepsAndDownwardDropOffsUnderWalkingPitch() {
+        val pitchHead = pitchedHead(-18f)
+        val stepHeightsCm = listOf(10, 15, 20)
+        val distancesM = listOf(1.8f, 2.4f)
+        var seq = 10L
+        for (dist in distancesM) {
+            for (cm in stepHeightsCm) {
+                val frame = synthesizeStepDepthFrame(Stamp(seq, seq * 1_000_000L), pitchHead, dist, cm / 100f)
+                seq++
+                val reg = RegisteredGround.fromDepth(frame, pitchHead)
+                val (path, marks) = RegisteredGround.project(reg, emptyList(), emptyList())
+                assertEquals(1, marks.size, "Expected 1 step-up marker at dist=$dist cm=$cm, got $marks")
+                val mark = marks.single()
+                assertFalse(mark.isDropOff, "Expected upward step (isDropOff=false) at dist=$dist cm=$cm")
+                assertTrue(mark.labelZh.startsWith("上行台阶"), "Unexpected label: ${mark.labelZh}")
+                assertTrue(kotlin.math.abs(mark.heightDeltaCm - cm) <= 2, "Expected ~${cm}cm, got ${mark.heightDeltaCm}cm")
+                assertTrue(path.isVisible, "Expected walkable corridor before step at dist=$dist cm=$cm")
+                assertTrue(path.safeClearanceM <= dist + 0.05f, "Corridor must stop before step: ${path.safeClearanceM} vs $dist")
+            }
+
+            // Downward drop-off (-14 cm)
+            val dropFrame = synthesizeStepDepthFrame(Stamp(seq, seq * 1_000_000L), pitchHead, dist, -0.14f)
+            seq++
+            val dropReg = RegisteredGround.fromDepth(dropFrame, pitchHead)
+            val (dropPath, dropMarks) = RegisteredGround.project(dropReg, emptyList(), emptyList())
+            assertEquals(1, dropMarks.size, "Expected 1 drop-off marker at dist=$dist")
+            assertTrue(dropMarks.single().isDropOff)
+            assertTrue(kotlin.math.abs(dropMarks.single().heightDeltaCm - 14) <= 2)
+            assertTrue(dropPath.isVisible && dropPath.safeClearanceM <= dist + 0.05f)
+        }
+    }
+
+    @Test fun tallWallWithFloorOrWithoutFloorProducesZeroFalseStepMarkers() {
+        val pitchHead = pitchedHead(-18f)
+        val wallWithFloor = synthesizeStepDepthFrame(
+            stamp = Stamp(99L, 99_000_000L),
+            head = pitchHead,
+            stepDistanceM = 2.0f,
+            stepDeltaYM = 2.2f,
+            includeUpperTread = false,
+            noiseMmAtWall = 5,
+        )
+        val reg = RegisteredGround.fromDepth(wallWithFloor, pitchHead)
+        val (path, marks) = RegisteredGround.project(reg, emptyList(), emptyList())
+        assertTrue(marks.isEmpty(), "Tall vertical wall must produce 0 false step markers, got $marks")
+        assertTrue(path.safeClearanceM <= 2.05f)
+    }
 }

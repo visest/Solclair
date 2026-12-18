@@ -8,6 +8,7 @@ import com.blindassist.contracts.DrawCommand
 import com.blindassist.contracts.FeedbackEvent
 import com.blindassist.contracts.FeedbackOutputPort
 import com.blindassist.contracts.FeedbackPriority
+import com.blindassist.contracts.FrameRegistration
 import com.blindassist.contracts.Hazard
 import com.blindassist.contracts.ManeuverType
 import com.blindassist.contracts.NavigationConnectionState
@@ -17,6 +18,7 @@ import com.blindassist.contracts.ObstaclePerceptionEngine
 import com.blindassist.contracts.PlatformCapabilities
 import com.blindassist.contracts.Pose
 import com.blindassist.contracts.PrivacyPolicy
+import com.blindassist.contracts.Quat
 import com.blindassist.contracts.RiskLevel
 import com.blindassist.contracts.SceneRenderPort
 import com.blindassist.contracts.SemanticClass
@@ -94,12 +96,29 @@ class GuidanceIntegrationTest {
             epoch: Long = 0,
             image: CapturedImageFrame? = null,
             health: TrackingHealth = TrackingHealth.TRACKING,
+            pose: Pose = Pose.IDENTITY,
+            registration: FrameRegistration? = null,
         ) {
             val stamp = Stamp(ms, ms * 1_000_000, epoch)
-            assist.processFrame(scope, SensorFrame(stamp, Pose.IDENTITY, controllerMode = mode, capturedImage = image, health = health))
+            assist.processFrame(
+                scope,
+                SensorFrame(
+                    stamp,
+                    pose,
+                    controllerMode = mode,
+                    capturedImage = image,
+                    health = health,
+                    registration = registration,
+                ),
+            )
         }
 
-        fun scan(ms: Long, color: Int) {
+        fun scan(
+            ms: Long,
+            color: Int,
+            pose: Pose = Pose.IDENTITY,
+            registration: FrameRegistration? = null,
+        ) {
             val rgba = ByteArray(40 * 32 * 4)
             for (i in 0 until 40 * 32) {
                 val x = i % 40 - 20
@@ -111,7 +130,7 @@ class GuidanceIntegrationTest {
                 rgba[4 * i + 3] = -1
             }
             val image = CapturedImageFrame(Stamp(ms, ms * 1_000_000), 40, 32, rgba)
-            frame(ms, image = image)
+            frame(ms, image = image, pose = pose, registration = registration)
             scope.runCurrent()
             assertSame(image, state.latestCameraFrame)
         }
@@ -509,6 +528,39 @@ class GuidanceIntegrationTest {
             hazards = listOf(critical.copy(distanceM = 0.98f, ttcSec = 0.9f))
             frame(3200)
             assertEquals(784, beeps.last().pitchHz)
+        }
+    }
+
+    @Test
+    fun walkingWatchTracksTrafficLightTransitionsWithoutBlinkingAndClearsOnHeadTurn() = runTest {
+        with(Session(this)) {
+            val reg = FrameRegistration(camera = null)
+            val red = VisualSignCategory.TRAFFIC_LIGHT_RED
+            val green = VisualSignCategory.TRAFFIC_LIGHT_GREEN
+
+            scan(0, 0xff1000, Pose(Vec3(0f, 0f, 0f)), reg)
+            assertEquals(red, state.salient2DDetections.single().category)
+
+            scan(350, 0xff1000, Pose(Vec3(0f, 0f, -0.35f)), reg)
+            assertEquals(red, state.salient2DDetections.single().category)
+
+            scan(700, 0x00ff28, Pose(Vec3(0f, 0f, -0.70f)), reg)
+            assertEquals(green, state.salient2DDetections.single().category)
+
+            // Transient blank frame while walking forward stays within hold window without signMemory blinking out
+            scan(1050, 0, Pose(Vec3(0f, 0f, -1.05f)), reg)
+            assertEquals(green, state.salient2DDetections.single().category)
+
+            scan(1400, 0x00ff28, Pose(Vec3(0f, 0f, -1.40f)), reg)
+            assertEquals(green, state.salient2DDetections.single().category)
+            assertEquals(listOf(red, green).map { it.defaultAnnouncementZh }, voices.map { it.text })
+
+            // Turning 45 degrees clears signMemory immediately
+            val turnedPose = Pose(Vec3(0f, 0f, -1.40f), Quat(0f, 0.3827f, 0f, 0.9239f))
+            frame(1450, pose = turnedPose, registration = reg)
+            assertTrue(state.salient2DDetections.isEmpty())
+            scan(1750, 0, turnedPose, reg)
+            assertTrue(state.salient2DDetections.isEmpty())
         }
     }
 }

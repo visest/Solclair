@@ -28,8 +28,8 @@ targets:
       path: BlindAssistPad/Info.plist
       properties:
         CFBundleDisplayName: Solclair
-        CFBundleShortVersionString: "1.0.0"
-        CFBundleVersion: "1"
+        CFBundleShortVersionString: "1.2.0"
+        CFBundleVersion: "3"
         UILaunchScreen: {}
         UIRequiresFullScreen: true
         NSCameraUsageDescription: "用于采集实景空间画面，实现障碍物轮廓增强、局部电子放大以及手指指向识物与文字朗读。"

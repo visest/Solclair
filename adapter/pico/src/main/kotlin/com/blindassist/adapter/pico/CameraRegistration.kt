@@ -26,17 +26,32 @@ internal class PoseHistory {
     @Synchronized fun at(ns: Long, tolerance: Long = 100_000_000L): Pose? =
         history.minByOrNull { abs(it.timeNs - ns) }?.takeIf { abs(it.timeNs - ns) <= tolerance }?.pose
 
-    @Synchronized fun stationaryDuring(first: Long, reference: Long, last: Long): Pose? {
-        val anchor = at(reference, 35_000_000L) ?: return null
+    @Synchronized fun stationaryDuring(first: Long, reference: Long, last: Long): Pose? =
+        poseDuring(first, reference, last, 35_000_000L, 60_000_000L, 45_000_000L, .035f, .99990f)
+
+    @Synchronized fun walkingDuring(first: Long, reference: Long, last: Long): Pose? =
+        poseDuring(first, reference, last, 45_000_000L, 75_000_000L, 55_000_000L, .38f, .9920f)
+
+    private fun poseDuring(
+        first: Long,
+        reference: Long,
+        last: Long,
+        anchorToleranceNs: Long,
+        maxSampleGapNs: Long,
+        maxTailGapNs: Long,
+        maxPositionM: Float,
+        minCosHalfAngle: Float,
+    ): Pose? {
+        val anchor = at(reference, anchorToleranceNs) ?: return null
         var previous = first
         for (sample in history) {
             if (sample.timeNs < first - 35_000_000L || sample.timeNs > last) continue
-            if (sample.timeNs - previous > 60_000_000L ||
-                !ImageSpace.near(anchor, sample.pose, .035f, .99990f)
+            if (sample.timeNs - previous > maxSampleGapNs ||
+                !ImageSpace.near(anchor, sample.pose, maxPositionM, minCosHalfAngle)
             ) return null
             previous = sample.timeNs
         }
-        return anchor.takeIf { last - previous <= 45_000_000L }
+        return anchor.takeIf { last - previous <= maxTailGapNs }
     }
 }
 

@@ -103,4 +103,128 @@ class VisualFrameProcessorTest {
         assertEquals(listOf(255, 255, 0, 255), binDarkSign.pixel(32, 24))
         assertEquals(listOf(0, 0, 0, 255), binDarkSign.pixel(2, 2))
     }
+
+    private fun boxBlur1D(frame: CapturedImageFrame, radiusX: Int, radiusY: Int): CapturedImageFrame {
+        val w = frame.width
+        val h = frame.height
+        val src = frame.rgbaBytes
+        val temp = ByteArray(src.size)
+        if (radiusX > 0) {
+            for (y in 0 until h) {
+                for (x in 0 until w) {
+                    val x0 = maxOf(0, x - radiusX)
+                    val x1 = minOf(w - 1, x + radiusX)
+                    val count = x1 - x0 + 1
+                    for (c in 0..2) {
+                        var acc = 0
+                        for (sx in x0..x1) acc += src[(y * w + sx) * 4 + c].toInt() and 255
+                        temp[(y * w + x) * 4 + c] = (acc / count).toByte()
+                    }
+                    temp[(y * w + x) * 4 + 3] = -1
+                }
+            }
+        } else {
+            src.copyInto(temp)
+        }
+        if (radiusY <= 0) return frame.copy(rgbaBytes = temp)
+        val out = ByteArray(src.size)
+        for (y in 0 until h) {
+            val y0 = maxOf(0, y - radiusY)
+            val y1 = minOf(h - 1, y + radiusY)
+            val count = y1 - y0 + 1
+            for (x in 0 until w) {
+                for (c in 0..2) {
+                    var acc = 0
+                    for (sy in y0..y1) acc += temp[(sy * w + x) * 4 + c].toInt() and 255
+                    out[(y * w + x) * 4 + c] = (acc / count).toByte()
+                }
+                out[(y * w + x) * 4 + 3] = -1
+            }
+        }
+        return frame.copy(rgbaBytes = out)
+    }
+
+    @Test
+    fun rescuesSharpDoorplateOnCleanFlatWallWhileRejecting2DBlur() {
+        fun wallWithSharpSign(w: Int, h: Int): CapturedImageFrame {
+            // Sign occupies ~7% of frame on a smooth uniform painted wall
+            val signW = (w * 0.28f).toInt()
+            val signH = (h * 0.25f).toInt()
+            val sx0 = (w - signW) / 2
+            val sy0 = (h - signH) / 2
+            return gray(w, h) { x, y ->
+                if (x !in sx0 until sx0 + signW || y !in sy0 until sy0 + signH) {
+                    196
+                } else {
+                    val lx = x - sx0
+                    val ly = y - sy0
+                    val border = lx < 2 || lx >= signW - 2 || ly < 2 || ly >= signH - 2
+                    val stroke = (lx in 6 until signW - 6 && ly in 6 until signH - 6) &&
+                        ((lx % 10 < 3) && (ly % 12 < 5))
+                    if (border || stroke) 225 else 52
+                }
+            }
+        }
+
+        for ((w, h) in listOf(160 to 120, 320 to 240)) {
+            val sharpWallSign = wallWithSharpSign(w, h)
+            val report = VisualFrameProcessor.assessQuality(sharpWallSign)
+            assertTrue(report.sharpnessScore < 1.6f, "Expected low global sharpness < 1.6, was ${report.sharpnessScore}")
+            assertTrue(report.isUsable, "Sharp local sign on clean wall should be rescued: $report")
+            assertEquals(null, report.issueMessageZh)
+
+            val blurredWallSign = boxBlur1D(sharpWallSign, radiusX = 6, radiusY = 6)
+            val blurredReport = VisualFrameProcessor.assessQuality(blurredWallSign)
+            assertFalse(blurredReport.isUsable, "2D blurred sign on clean wall must still be rejected")
+            assertEquals("模糊，靠近", blurredReport.issueMessageZh)
+        }
+    }
+
+    @Test
+    fun rejects1DHorizontalAndVerticalMotionBlurWhileAcceptingSharpTexturedScene() {
+        val w = 240
+        val h = 180
+        // Textured urban sign & street scene with rich horizontal and vertical edges
+        val sharpStreet = gray(w, h) { x, y ->
+            when {
+                // High-contrast crosswalk & curb bands in lower region
+                y in 120..165 && (x / 16) % 2 == 0 -> 225
+                y in 120..165 -> 48
+                // Multi-line sharp signboard text block
+                x in 45..195 && y in 30..95 -> {
+                    val cell = ((x - 45) % 10 < 3) && ((y - 30) % 12 < 5)
+                    val border = x < 48 || x > 192 || y < 33 || y > 92
+                    if (border || cell) 235 else 35
+                }
+                // Building window grid
+                (x % 24 < 2) || (y % 24 < 2) -> 70
+                else -> 168
+            }
+        }
+
+        val sharpReport = VisualFrameProcessor.assessQuality(sharpStreet)
+        assertTrue(sharpReport.isUsable, "Sharp textured street scene must pass: $sharpReport")
+        assertEquals(null, sharpReport.issueMessageZh)
+
+        for (radius in listOf(12, 18)) {
+            val horizMotionBlur = boxBlur1D(sharpStreet, radiusX = radius, radiusY = 0)
+            val hReport = VisualFrameProcessor.assessQuality(horizMotionBlur)
+            assertFalse(hReport.isUsable, "Horizontal r=$radius motion blur leaked: $hReport")
+            assertEquals("模糊，靠近", hReport.issueMessageZh)
+
+            val vertMotionBlur = boxBlur1D(sharpStreet, radiusX = 0, radiusY = radius)
+            val vReport = VisualFrameProcessor.assessQuality(vertMotionBlur)
+            assertFalse(vReport.isUsable, "Vertical r=$radius motion blur leaked: $vReport")
+            assertEquals("模糊，靠近", vReport.issueMessageZh)
+        }
+
+        // 2D Gaussian/box blur & low-contrast fog remain rejected
+        val blurred2D = VisualFrameProcessor.assessQuality(boxBlur1D(sharpStreet, radiusX = 6, radiusY = 6))
+        assertFalse(blurred2D.isUsable)
+        assertEquals("模糊，靠近", blurred2D.issueMessageZh)
+
+        val fog = VisualFrameProcessor.assessQuality(gray(120, 90) { x, y -> 150 + ((x + y) % 3) })
+        assertFalse(fog.isUsable)
+        assertEquals("模糊，靠近", fog.issueMessageZh)
+    }
 }

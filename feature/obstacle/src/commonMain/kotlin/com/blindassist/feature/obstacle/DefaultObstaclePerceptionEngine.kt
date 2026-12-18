@@ -232,17 +232,25 @@ class DefaultObstaclePerceptionEngine(
                     )
                 }
 
-                // Suppress false WARN alarms on pedestrians walking ahead/away or passing safely outside personal corridor
+                val isHumanOrDynamic = box.isDynamic || effectiveSemantic == SemanticClass.HUMAN
+                val unconfirmedDynamicSeed = isHumanOrDynamic && motion.sampleCount == 1
+                val personalContactEnvelope = clearanceM <= 0.12f || (clearanceM <= 0.22f && abs(azimuth) <= 45f)
+
+                // Suppress false WARN/CRITICAL alarms on pedestrians walking safely away or on a parallel lane
                 val safePassingPedestrian = isMovingAgent &&
-                    clearanceM > activeCriticalM &&
-                    (approach.closingSpeedMps <= 0.08f || approach.cpaClearanceM > 0.65f)
+                    !personalContactEnvelope &&
+                    (
+                        (approach.closingSpeedMps <= 0.08f && (clearanceM > 0.32f || abs(azimuth) > 50f)) ||
+                            (approach.cpaClearanceM >= 0.16f && (clearanceM > 0.32f || abs(azimuth) > 48f))
+                        )
 
                 val isStairHazard = effectiveSemantic == SemanticClass.STAIRWAY && clearanceM <= activeWarnM
                 val rawRisk = when {
+                    safePassingPedestrian -> RiskLevel.LOW
                     clearanceM <= activeCriticalM -> RiskLevel.CRITICAL
+                    unconfirmedDynamicSeed -> RiskLevel.LOW
                     ttc != null && ttc <= criticalTtcSec && (!isMovingAgent || approach.cpaClearanceM <= 0.48f) -> RiskLevel.CRITICAL
                     isStairHazard -> RiskLevel.CRITICAL
-                    safePassingPedestrian -> RiskLevel.LOW
                     clearanceM <= activeWarnM -> RiskLevel.WARN
                     ttc != null && ttc <= warnTtcSec -> RiskLevel.WARN
                     else -> RiskLevel.LOW
@@ -250,8 +258,10 @@ class DefaultObstaclePerceptionEngine(
 
                 val effectiveRisk = applyFailSafeRiskHysteresis(
                     box = box,
+                    effectiveSemantic = effectiveSemantic,
                     motion = motion,
                     rawRisk = rawRisk,
+                    safePassingPedestrian = safePassingPedestrian,
                     clearanceM = clearanceM,
                     ttc = ttc,
                     nowNs = nowNs,
@@ -318,8 +328,10 @@ class DefaultObstaclePerceptionEngine(
 
     private fun applyFailSafeRiskHysteresis(
         box: MeshBoxSummary,
+        effectiveSemantic: SemanticClass,
         motion: TrackedMotion,
         rawRisk: RiskLevel,
+        safePassingPedestrian: Boolean,
         clearanceM: Float,
         ttc: Float?,
         nowNs: Long,
@@ -328,7 +340,8 @@ class DefaultObstaclePerceptionEngine(
     ): RiskLevel {
         val prevRisk = motion.latchedRisk
         val prevHold = motion.riskHoldUntilNs
-        val unconfirmedDynamicSeed = box.isDynamic && motion.sampleCount < 2
+        val isHumanOrDynamic = box.isDynamic || effectiveSemantic == SemanticClass.HUMAN
+        val unconfirmedDynamicSeed = isHumanOrDynamic && motion.sampleCount < 2
 
         val chosenRisk: RiskLevel
         var nextHold = prevHold
@@ -346,8 +359,10 @@ class DefaultObstaclePerceptionEngine(
             }
         } else {
             // Candidate downgrade (rawRisk < prevRisk):
-            // Allow first-velocity-frame disambiguation for newly seeded dynamic pedestrians (sampleCount == 2 with no prior confirmed hold)
-            if (box.isDynamic && motion.sampleCount == 2 && prevHold == 0L) {
+            // Immediate release when a pedestrian curves into a safe passing/receding lane, or on frame-2 velocity disambiguation.
+            if (safePassingPedestrian && rawRisk == RiskLevel.LOW) {
+                chosenRisk = RiskLevel.LOW
+            } else if (isHumanOrDynamic && motion.sampleCount == 2 && prevHold == 0L) {
                 chosenRisk = rawRisk
             } else {
                 val holdActive = nowNs < prevHold

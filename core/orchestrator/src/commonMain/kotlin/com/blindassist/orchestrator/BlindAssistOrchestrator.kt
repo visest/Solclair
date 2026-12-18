@@ -1456,7 +1456,7 @@ class BlindAssistOrchestrator(
             (state.latestCameraFrame != null || state.registration?.cameraAwaitingPose == true)
         ) abortSpeechCapture()
         val registered = frame.registration != null
-        val poseChanged = signPose?.let { !ImageSpace.near(it, frame.headPose, .11f, .9992f) } == true
+        val poseChanged = signPose?.let { !ImageSpace.near(it, frame.headPose, .85f, .985f) } == true
         if (frame.health == TrackingHealth.LOST || privacyPolicy == PrivacyPolicy.LOCAL_SECURE_ONLY) {
             resetSignWatch()
         } else if (image == null || poseChanged) {

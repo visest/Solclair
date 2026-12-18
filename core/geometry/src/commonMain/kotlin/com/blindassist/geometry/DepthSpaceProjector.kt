@@ -198,18 +198,34 @@ object DepthSpaceProjector {
             if (totalPts < minClusterPts) continue
 
             val sizeX = (cMaxX - cMinX).coerceIn(0.24f, 2.40f)
+            val measuredWidth = cMaxX - cMinX
+            val measuredHeight = cMaxY - cMinY
+            val isFloatingOverhang = cMinY >= 0.85f && cMaxY >= 1.05f && cMaxV < h - 2
             // If an obstacle reaches the bottom border of the depth FOV (cMaxV >= h - 2), its legs/base
             // continue below the camera frustum down to the floor (e.g., a pedestrian closer than 2.1 m).
             val groundedMinY = if (cMinY <= 0.55f || cMaxV >= h - 2) 0.02f else cMinY
-            val sizeY = (cMaxY - groundedMinY).coerceIn(0.30f, 1.95f)
+            val sizeY = if (isFloatingOverhang && measuredHeight >= 0.14f && measuredWidth >= 0.18f) {
+                measuredHeight.coerceIn(0.18f, 1.95f)
+            } else {
+                val groundedSizeY = (cMaxY - groundedMinY).coerceIn(0.30f, 1.95f)
+                if (groundedSizeY < 0.34f) continue
+                groundedSizeY
+            }
             val sizeZ = (cMaxZ - cMinZ).coerceIn(0.24f, 2.20f)
-            if (sizeY < 0.34f) continue
 
             // Reject long longitudinal wall/curb strips running along Z near corridor edges
             val centerX = (cMinX + cMaxX) * 0.5f
             if (abs(centerX - headX) > 1.85f && sizeZ > 1.35f) continue
 
-            val (semantic, label, isDynamic) = classifyClusterGeometry(sizeX, sizeY, sizeZ, cMaxY, cMaxX - cMinX, cMaxZ - cMinZ)
+            val (semantic, label, isDynamic) = classifyClusterGeometry(
+                sizeX = sizeX,
+                sizeY = sizeY,
+                sizeZ = sizeZ,
+                minY = groundedMinY,
+                topY = cMaxY,
+                measuredWidth = measuredWidth,
+                measuredDepth = cMaxZ - cMinZ,
+            )
             val roi = Roi(
                 left = (cMinU.toFloat() / w).coerceIn(0f, 1f),
                 top = (cMinV.toFloat() / h).coerceIn(0f, 1f),
@@ -251,6 +267,7 @@ object DepthSpaceProjector {
         sizeX: Float,
         sizeY: Float,
         sizeZ: Float,
+        minY: Float,
         topY: Float,
         measuredWidth: Float,
         measuredDepth: Float,
@@ -259,6 +276,9 @@ object DepthSpaceProjector {
         // post must not become a pedestrian simply because its width was padded to 24 cm.
         measuredWidth < .29f && measuredDepth < .34f && sizeY >= 1.05f ->
             Triple(SemanticClass.COLUMN, "立柱", false)
+        // Elevated ungrounded head/chest-level overhangs (tree branches, open cabinets, protruding signs)
+        minY >= 0.95f ->
+            Triple(SemanticClass.OBSTACLE_GENERIC, "悬空障碍", false)
         // Human silhouette (including pedestrians holding umbrellas or shopping bags up to ~1.18 m wide)
         topY >= 1.22f && sizeY >= 1.05f && sizeX in 0.22f..1.18f && sizeZ <= 0.98f && sizeY >= sizeX * 1.10f ->
             Triple(SemanticClass.HUMAN, null, true)
@@ -712,8 +732,17 @@ object DepthSpaceProjector {
 
         val minZ = max(0.38f, depthFrame.minRangeM)
         val maxZ = min(maxRangeM, depthFrame.maxRangeM)
+        val tanHalfH = tan(depthFrame.hfovDeg * PI / 360.0).toFloat()
         val tanHalfV = tan(depthFrame.vfovDeg * PI / 360.0).toFloat()
         val headY = headPose.position.y
+        val headRot = headPose.rotation
+
+        fun estimateWorldY(normU: Float, normV: Float, zM: Float): Float {
+            val nx = 2f * normU - 1f
+            val ny = 1f - 2f * normV
+            val camVec = Vec3(nx * zM * tanHalfH, ny * zM * tanHalfV, -zM)
+            return headY + SpatialMath.rotate(headRot, camVec).y
+        }
 
         val zMap = FloatArray(w * h)
         val invZ = FloatArray(w * h)
@@ -734,18 +763,34 @@ object DepthSpaceProjector {
         // 1. Detect vertical physical object/doorframe boundaries (horizontal depth jump u -> u+1)
         for (v in 2 until h - 2) {
             val row = v * w
+            val normV = (v + 0.5f) / h
             for (u in 1 until w - 2) {
                 val z0 = zMap[row + u]
                 val z1 = zMap[row + u + 1]
-                if (z0 <= 0f || z1 <= 0f) continue
-                val nearZ = min(z0, z1)
-                if (nearZ > maxZ) continue
-                val relJump = abs(z0 - z1) / nearZ
-                if (relJump < 0.115f || abs(z0 - z1) < 0.18f) continue
-                val lap0 = abs(invZ[row + u - 1] - 2f * invZ[row + u] + invZ[row + u + 1])
-                val lap1 = abs(invZ[row + u] - 2f * invZ[row + u + 1] + invZ[row + u + 2])
-                if (max(lap0, lap1) >= 0.042f) {
-                    vEdgeMask[row + u] = true
+                if (z0 > 0f && z1 > 0f) {
+                    val nearZ = min(z0, z1)
+                    if (nearZ > maxZ) continue
+                    val relJump = abs(z0 - z1) / nearZ
+                    if (relJump < 0.115f || abs(z0 - z1) < 0.18f) continue
+                    val lap0 = abs(invZ[row + u - 1] - 2f * invZ[row + u] + invZ[row + u + 1])
+                    val lap1 = abs(invZ[row + u] - 2f * invZ[row + u + 1] + invZ[row + u + 2])
+                    if (max(lap0, lap1) >= 0.042f) {
+                        vEdgeMask[row + u] = true
+                    }
+                } else if (z0 != z1) {
+                    // Elevated foreground boundary against 0 mm sky / out-of-range void:
+                    // require 2-pixel coherent foreground + 2-pixel coherent void to reject ToF holes.
+                    val isLeftFg = z0 in minZ..maxZ && z1 == 0f &&
+                        abs(zMap[row + u - 1] - z0) <= 0.16f && zMap[row + u + 2] == 0f
+                    val isRightFg = z1 in minZ..maxZ && z0 == 0f &&
+                        abs(zMap[row + u + 2] - z1) <= 0.16f && zMap[row + u - 1] == 0f
+                    if (isLeftFg || isRightFg) {
+                        val fgZ = if (isLeftFg) z0 else z1
+                        val estWorldY = estimateWorldY((u + 1f) / w, normV, fgZ)
+                        if (estWorldY >= 0.85f) {
+                            vEdgeMask[row + u] = true
+                        }
+                    }
                 }
             }
         }
@@ -756,23 +801,43 @@ object DepthSpaceProjector {
             val r1 = (v + 1) * w
             val rm1 = (v - 1) * w
             val rp2 = (v + 2) * w
+            val normV = (v + 1f) / h
             for (u in 2 until w - 2) {
                 val z0 = zMap[r0 + u]
                 val z1 = zMap[r1 + u]
-                if (z0 <= 0f || z1 <= 0f) continue
-                val nearZ = min(z0, z1)
-                if (nearZ > maxZ) continue
-                val relJump = abs(z0 - z1) / nearZ
-                if (relJump < 0.125f || abs(z0 - z1) < 0.19f) continue
-                val lap0 = abs(invZ[rm1 + u] - 2f * invZ[r0 + u] + invZ[r1 + u])
-                val lap1 = abs(invZ[r0 + u] - 2f * invZ[r1 + u] + invZ[rp2 + u])
-                if (max(lap0, lap1) >= 0.045f) {
-                    hEdgeMask[r0 + u] = true
+                if (z0 > 0f && z1 > 0f) {
+                    val nearZ = min(z0, z1)
+                    if (nearZ > maxZ) continue
+                    val relJump = abs(z0 - z1) / nearZ
+                    if (relJump < 0.125f || abs(z0 - z1) < 0.19f) continue
+                    val lap0 = abs(invZ[rm1 + u] - 2f * invZ[r0 + u] + invZ[r1 + u])
+                    val lap1 = abs(invZ[r0 + u] - 2f * invZ[r1 + u] + invZ[rp2 + u])
+                    if (max(lap0, lap1) >= 0.045f) {
+                        hEdgeMask[r0 + u] = true
+                    }
+                } else if (z0 != z1) {
+                    val isTopFg = z0 in minZ..maxZ && z1 == 0f &&
+                        abs(zMap[rm1 + u] - z0) <= 0.16f && zMap[rp2 + u] == 0f
+                    val isBotFg = z1 in minZ..maxZ && z0 == 0f &&
+                        abs(zMap[rp2 + u] - z1) <= 0.16f && zMap[rm1 + u] == 0f
+                    if (isTopFg || isBotFg) {
+                        val fgZ = if (isTopFg) z0 else z1
+                        val estWorldY = estimateWorldY((u + 0.5f) / w, normV, fgZ)
+                        if (estWorldY >= 0.85f) {
+                            hEdgeMask[r0 + u] = true
+                        }
+                    }
                 }
             }
         }
 
         val rawSegments = ArrayList<DepthEdgeSegment>(48)
+
+        fun foregroundNearDepth(a: Float, b: Float): Float = when {
+            a > 0f && b > 0f -> min(a, b)
+            a > 0f -> a
+            else -> b
+        }
 
         // Chain vertical runs along columns (min run >= 3 cells rejects single-pixel sensor speckle)
         for (u in 1 until w - 2) {
@@ -786,7 +851,7 @@ object DepthSpaceProjector {
                 var minNearZ = Float.POSITIVE_INFINITY
                 while (v < h - 2 && vEdgeMask[v * w + u]) {
                     val idx = v * w + u
-                    val nz = min(zMap[idx], zMap[idx + 1])
+                    val nz = foregroundNearDepth(zMap[idx], zMap[idx + 1])
                     if (nz > 0f && nz < minNearZ) minNearZ = nz
                     v++
                 }
@@ -795,8 +860,7 @@ object DepthSpaceProjector {
                     val normU = ((u + 1f) / w).coerceIn(0.02f, 0.98f)
                     val sV = (startV.toFloat() / h).coerceIn(0.06f, 0.94f)
                     val eV = ((endV + 1f) / h).coerceIn(sV + 0.02f, 0.96f)
-                    val midNy = 1f - (sV + eV)
-                    val estWorldY = headY + midNy * minNearZ * tanHalfV
+                    val estWorldY = estimateWorldY(normU, (sV + eV) * 0.5f, minNearZ)
                     val isOverhead = estWorldY >= 1.38f && minNearZ <= 2.2f
                     val risk = if (minNearZ <= 1.55f || isOverhead) RiskLevel.CRITICAL else RiskLevel.WARN
                     rawSegments += DepthEdgeSegment(
@@ -822,7 +886,7 @@ object DepthSpaceProjector {
                 val startU = u
                 var minNearZ = Float.POSITIVE_INFINITY
                 while (u < w - 2 && hEdgeMask[row + u]) {
-                    val nz = min(zMap[row + u], zMap[(v + 1) * w + u])
+                    val nz = foregroundNearDepth(zMap[row + u], zMap[(v + 1) * w + u])
                     if (nz > 0f && nz < minNearZ) minNearZ = nz
                     u++
                 }
@@ -831,8 +895,7 @@ object DepthSpaceProjector {
                     val normV = ((v + 1f) / h).coerceIn(0.06f, 0.94f)
                     val sU = (startU.toFloat() / w).coerceIn(0.02f, 0.96f)
                     val eU = ((endU + 1f) / w).coerceIn(sU + 0.02f, 0.98f)
-                    val ny = 1f - 2f * normV
-                    val estWorldY = headY + ny * minNearZ * tanHalfV
+                    val estWorldY = estimateWorldY((sU + eU) * 0.5f, normV, minNearZ)
                     val isDropOrOver = estWorldY <= 0.30f || estWorldY >= 1.40f
                     val risk = if (minNearZ <= 1.65f || (isDropOrOver && minNearZ <= 2.35f)) {
                         RiskLevel.CRITICAL

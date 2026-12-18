@@ -2,6 +2,7 @@ package com.blindassist.adapter.pico
 
 import com.blindassist.contracts.PointingSource
 import com.blindassist.contracts.Pose
+import com.blindassist.contracts.Quat
 import com.blindassist.contracts.Ray
 import com.blindassist.contracts.Vec3
 import org.junit.Assert.*
@@ -155,6 +156,37 @@ class PicoInputTest {
         assertNull(VstExposureGate.stablePose(stationary, 100_000_000L, 340_000_000L))
         stationary.clear()
         assertNull(VstExposureGate.stablePose(stationary, 100_000_000L, 140_000_000L))
+    }
+
+    @Test fun walkingSignGateAllowsSteadyForwardWalkingButRejectsSharpTurnOrMissingSamples() {
+        val walking = PoseHistory().apply {
+            for (i in 0L..14L) add(i * 10_000_000L, Pose(Vec3(0f, 0f, -i * 0.01f)))
+        }
+        assertNull(VstExposureGate.stablePose(walking, 100_000_000L, 140_000_000L))
+        assertEquals(Pose(Vec3(0f, 0f, -10L * 0.01f)), VstExposureGate.walkingSignPose(walking, 100_000_000L, 140_000_000L))
+        assertNull(VstExposureGate.walkingSignPose(walking, 100_000_000L, 200_000_000L))
+
+        val whipTurn = PoseHistory().apply {
+            for (i in 0L..14L) {
+                val pose = if (i == 12L) {
+                    Pose(Vec3(0f, 0f, -i * 0.01f), Quat(0f, 0.2588f, 0f, 0.9659f))
+                } else {
+                    Pose(Vec3(0f, 0f, -i * 0.01f))
+                }
+                add(i * 10_000_000L, pose)
+            }
+        }
+        assertNull(VstExposureGate.walkingSignPose(whipTurn, 100_000_000L, 140_000_000L))
+
+        val gapped = PoseHistory().apply {
+            for (i in listOf(0L, 1L, 2L, 10L, 11L, 12L, 13L, 14L)) {
+                add(i * 10_000_000L, Pose(Vec3(0f, 0f, -i * 0.01f)))
+            }
+        }
+        assertNull(VstExposureGate.walkingSignPose(gapped, 100_000_000L, 140_000_000L))
+
+        walking.clear()
+        assertNull(VstExposureGate.walkingSignPose(walking, 100_000_000L, 140_000_000L))
     }
 
     @Test fun vstRejectsBadCalibrationAndEmptyServiceFrames() {

@@ -546,7 +546,7 @@ class PicoSensingAdapter(
                 registration = FrameRegistration(
                     camera = projection, raycastPerformed = aim != null, surfaceHit = hit.takeIf { aim != null },
                     viewport = viewport, ground = ground, rangeHit = hit, surfaces = scene,
-                    cameraAwaitingPose = permitted && health != TrackingHealth.LOST && exposure == null &&
+                    cameraAwaitingPose = permitted && health != TrackingHealth.LOST && projection == null &&
                         (candidate != null || spatialCamera.awaitingPose(nowNs)),
                 ),
             ))

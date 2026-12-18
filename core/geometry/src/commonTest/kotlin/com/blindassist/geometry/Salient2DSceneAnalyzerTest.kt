@@ -289,4 +289,196 @@ class Salient2DSceneAnalyzerTest {
             assertTrue(detect().isEmpty(), detect().toString())
         }
     }
+
+    private fun CapturedImageFrame.scaled(factor: Float, additive: Float = 0f): CapturedImageFrame {
+        val out = ByteArray(rgbaBytes.size)
+        var i = 0
+        while (i < rgbaBytes.size) {
+            for (c in 0..2) {
+                val v = rgbaBytes[i + c].toInt() and 255
+                out[i + c] = (v * factor + additive).toInt().coerceIn(0, 255).toByte()
+            }
+            out[i + 3] = rgbaBytes[i + 3]
+            i += 4
+        }
+        return copy(rgbaBytes = out)
+    }
+
+    @Test
+    fun recoversAllEightCategoriesAt35PercentLowLightAndCapturesSmallDistantLamp() {
+        val dimScenes = listOf(
+            VisualSignCategory.TRAFFIC_LIGHT_RED to Scene().apply { lamp(0xf52922) },
+            VisualSignCategory.TRAFFIC_LIGHT_YELLOW to Scene().apply { lamp(0xffa513) },
+            VisualSignCategory.TRAFFIC_LIGHT_GREEN to Scene().apply { lamp(0x09ea45) },
+            VisualSignCategory.TRAFFIC_LIGHT_GREEN to Scene().apply { lamp(0x26c5ce) },
+            VisualSignCategory.ZEBRA_CROSSING to Scene().apply { zebra() },
+            VisualSignCategory.SIGN_ACCESSIBLE to Scene().apply {
+                rect(50, 36, 28, 28, 0x1253c6)
+                disk(62, 41, 3, 0xffffff)
+                rect(60, 45, 4, 9, 0xffffff)
+                rect(60, 52, 12, 3, 0xffffff)
+                rect(69, 55, 4, 5, 0xffffff)
+            },
+            VisualSignCategory.SIGN_EMERGENCY_EXIT to Scene().apply { exit() },
+            VisualSignCategory.SIGN_CAUTION_HAZARD to Scene().apply {
+                rect(30, 26, 42, 48, 0xf8ca12)
+                rect(38, 32, 26, 24, 0x121212)
+                rect(41, 35, 20, 18, 0xf8ca12)
+                rect(49, 38, 4, 8, 0x121212)
+                rect(49, 48, 4, 3, 0x121212)
+            },
+            VisualSignCategory.SIGN_NO_ENTRY to Scene().apply {
+                disk(50, 36, 15, 0xe51d19)
+                rect(39, 33, 23, 7, 0xffffff)
+            },
+        )
+        for ((expected, scene) in dimScenes) {
+            val dimFrame = scene.frame.scaled(0.35f)
+            val result = Salient2DSceneAnalyzer.detectAll(dimFrame)
+            assertEquals(listOf(expected), result.map { it.category }, "35% low-light failed for $expected: $result")
+        }
+
+        // Longitudinal ladder crosswalk at 35% brightness
+        val ladderScene = Scene(scale = 2, background = 0x5c6068).apply {
+            rect(20, 62, 120, 52, 0x3a3d42)
+            for (y in listOf(66, 78, 90, 102)) {
+                rect(28, y, 104, 6, 0xe2e4e6)
+            }
+        }
+        val dimLadder = Salient2DSceneAnalyzer.detectAll(ladderScene.frame.scaled(0.35f))
+        assertEquals(listOf(VisualSignCategory.ZEBRA_CROSSING), dimLadder.map { it.category })
+
+        // Small 10x10 distant traffic lamp on a 480x360 dim frame with isolated single hot pixels
+        val distantScene = Scene(scale = 3, background = 0x687080).apply {
+            rect(18, 12, 8, 16, 0x101215)
+            // 10x10 red lamp inside 480x360 frame (3 * 3 + 1 ~ 10px)
+            for (y in 42 until 52) {
+                for (x in 61 until 71) {
+                    val idx = (y * 480 + x) * 4
+                    frame.rgbaBytes[idx] = 0xf5.toByte()
+                    frame.rgbaBytes[idx + 1] = 0x26.toByte()
+                    frame.rgbaBytes[idx + 2] = 0x20.toByte()
+                }
+            }
+            // Isolated single hot pixel far away should not skew pPeak
+            val hotIdx = (10 * 480 + 400) * 4
+            frame.rgbaBytes[hotIdx] = 0xff.toByte()
+            frame.rgbaBytes[hotIdx + 1] = 0xff.toByte()
+            frame.rgbaBytes[hotIdx + 2] = 0xff.toByte()
+        }
+        val dimDistant = Salient2DSceneAnalyzer.detectAll(distantScene.frame.scaled(0.35f))
+        assertEquals(listOf(VisualSignCategory.TRAFFIC_LIGHT_RED), dimDistant.map { it.category })
+
+        // Pitch-black sensor noise frame (pPeak < 28) must NOT be amplified into false detections
+        val pitchBlack = Scene(background = 0x090909).apply {
+            rect(20, 20, 12, 12, 0x141414)
+        }
+        assertTrue(Salient2DSceneAnalyzer.detectAll(pitchBlack.frame).isEmpty())
+    }
+
+    @Test
+    fun recoversTrafficSignalsUnderVeilingGlareAndBacklit45PercentWashout() {
+        for ((color, category) in listOf(
+            0xf52922 to VisualSignCategory.TRAFFIC_LIGHT_RED,
+            0x09ea45 to VisualSignCategory.TRAFFIC_LIGHT_GREEN,
+            0x26c5ce to VisualSignCategory.TRAFFIC_LIGHT_GREEN,
+            0xffa513 to VisualSignCategory.TRAFFIC_LIGHT_YELLOW,
+        )) {
+            val scene = Scene(scale = 2).apply { lamp(color) }
+            val veilingGlare = scene.frame.scaled(0.65f, additive = 255f * 0.35f)
+            val glareResult = Salient2DSceneAnalyzer.detectAll(veilingGlare)
+            assertEquals(listOf(category), glareResult.map { it.category }, "Veiling glare failed for $category")
+
+            val overexposed = scene.frame.scaled(1.45f)
+            val overResult = Salient2DSceneAnalyzer.detectAll(overexposed)
+            assertEquals(listOf(category), overResult.map { it.category }, "+45% washout failed for $category")
+        }
+
+        // Multiplicative +45% backlit washout with lifted charcoal housing (0x3a3e42 -> luma 88) & clipped core
+        val liftedYellow = Scene(scale = 2, background = 0xd2cebd).apply {
+            rect(20, 14, 20, 35, 0x3a3e42)
+            disk(30, 30, 6, 0xffb840)
+            disk(30, 30, 3, 0xffffff)
+            rect(140, 100, 12, 12, 0x101010) // shadow pulling pFloor below 55
+        }
+        assertEquals(
+            listOf(VisualSignCategory.TRAFFIC_LIGHT_YELLOW),
+            Salient2DSceneAnalyzer.detectAll(liftedYellow.frame.scaled(1.45f)).map { it.category },
+        )
+
+        val clippedGreen = Scene(scale = 2, background = 0xd2cebd).apply {
+            rect(20, 14, 20, 35, 0x3a3e42)
+            disk(30, 30, 6, 0x26c5ce)
+            disk(30, 30, 4, 0xeeffee)
+            rect(140, 100, 12, 12, 0x101010)
+        }
+        assertEquals(
+            listOf(VisualSignCategory.TRAFFIC_LIGHT_GREEN),
+            Salient2DSceneAnalyzer.detectAll(clippedGreen.frame.scaled(1.45f)).map { it.category },
+        )
+    }
+
+    @Test
+    fun preservesZeroFalsePositivesAcrossAllEightHardUrbanDistractorsAt100And35Percent() {
+        // Distractor set A: dark storefront pharmacy green cross (both narrow box & wide facade),
+        // red hanging lanterns in dark doorway, twin brake taillights, wet-road reflections
+        val streetNight = Scene(scale = 2, background = 0x8f949c).apply {
+            rect(0, 56, 160, 64, 0x3b3e44)
+            // Pharmacy green LED cross inside narrow black square housing
+            rect(14, 14, 24, 24, 0x141618)
+            rect(24, 18, 4, 16, 0x00ff44)
+            rect(18, 24, 16, 4, 0x00ff44)
+            // Red hanging lanterns inside dark shop doorway
+            rect(42, 12, 60, 36, 0x151517)
+            disk(60, 26, 6, 0xf21e1a)
+            disk(84, 26, 6, 0xf21e1a)
+            // Dual symmetric car brake taillights
+            rect(104, 46, 48, 26, 0x181b20)
+            disk(112, 56, 5, 0xf2201d)
+            disk(144, 56, 5, 0xf2201d)
+            // Wet-road red & green reflections
+            rect(26, 84, 14, 22, 0x1a1c20)
+            disk(33, 94, 6, 0x0ef04a)
+            rect(70, 86, 14, 20, 0x1a1c20)
+            disk(77, 96, 6, 0xf0221c)
+        }
+
+        // Distractor set B: red/yellow commercial restaurant signboard, sunlit green tree canopy,
+        // pedestrians wearing red / yellow / green jackets, plain orange traffic cone
+        val urbanDay = Scene(scale = 2, background = 0xb8bec6).apply {
+            // Yellow restaurant signboard with saturated RED commercial text (no black caution ink)
+            rect(8, 12, 34, 28, 0xf8c614)
+            rect(14, 18, 22, 5, 0xd81c18)
+            rect(16, 27, 18, 6, 0xd81c18)
+            // Red restaurant banner
+            rect(48, 12, 30, 22, 0xdc1e1a)
+            rect(52, 16, 5, 5, 0xffffff)
+            // Sunlit green tree canopy
+            disk(105, 26, 15, 0x1fa63c)
+            rect(94, 20, 9, 7, 0x192418)
+            rect(108, 28, 8, 7, 0x182216)
+            rect(102, 22, 4, 4, 0xeef4fa)
+            // Pedestrian bright red jacket, green jacket, and yellow jacket with backpack straps
+            rect(12, 62, 18, 30, 0xe52222)
+            rect(36, 62, 18, 30, 0x12c848)
+            rect(62, 58, 32, 34, 0xf4c214)
+            rect(71, 58, 4, 34, 0x141416)
+            rect(81, 58, 4, 34, 0x141416)
+            // Plain orange traffic cone on road (with white reflective stripe, no black caution symbol)
+            rect(112, 72, 24, 34, 0xf57814)
+            rect(115, 84, 18, 6, 0xffffff)
+        }
+
+        for (distractorFrame in listOf(
+            streetNight.frame,
+            streetNight.frame.scaled(0.35f),
+            streetNight.frame.scaled(0.65f, additive = 255f * 0.35f),
+            urbanDay.frame,
+            urbanDay.frame.scaled(0.35f),
+            urbanDay.frame.scaled(1.45f),
+        )) {
+            val result = Salient2DSceneAnalyzer.detectAll(distractorFrame)
+            assertTrue(result.isEmpty(), "Expected 0 false positives, got: $result")
+        }
+    }
 }

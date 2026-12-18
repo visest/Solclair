@@ -13,8 +13,8 @@ android {
         applicationId = "com.visest.solclair"
         minSdk = 35
         targetSdk = 35
-        versionCode = 2
-        versionName = "V1.1.0"
+        versionCode = 3
+        versionName = "V1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters.add("arm64-v8a") }

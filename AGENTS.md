@@ -2,7 +2,7 @@
 
 ## Overview
 - **Project Name**: `Solclair` (MR Blind Guidance & Multi-Tier Low-Vision Assist System for PICO Spatial & iPadOS)
-- **PICO Application ID**: `com.visest.solclair` (`V1.0.0`)
+- **PICO Application ID**: `com.visest.solclair` (`V1.2.0`)
 - **PICO Container & SDK**: Full Space **`DefaultStage` (`pico.spatial.stage.style = 1` Mixed)**, PICO Spatial SDK BOM `6.3.4`, Android API 35, Kotlin `2.1.20` + SpatialUI Compose
 - **iPadOS Target**: `iosApp/` (`Solclair`, iPadOS 17.0+, SwiftUI + ARKit + Vision + CoreHaptics linking KMP static `BlindAssistShared.framework`)
 - **Design Baseline**: Multiplatform 4-layer architecture (`11` KMP `commonMain` shared modules + PICO Android adapters/app + iPadOS Swift adapters/app) with strict module decoupling and zero personal/secret leakage.

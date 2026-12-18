@@ -88,7 +88,7 @@ internal class SpatialMlCamera(
     @Synchronized private fun publish(token: Long, time: Long, frame: Exposure?) {
         if (generation != token || !permitted()) return
         lastFresh = time
-        unregisteredAt = time.takeIf { frame == null }
+        unregisteredAt = time.takeIf { frame?.projection == null }
         exposure = frame
     }
 
@@ -108,12 +108,19 @@ internal class SpatialMlCamera(
             val done = SystemClock.elapsedRealtimeNanos()
             currentCoroutineContext().ensureActive()
             if (packet != null && world == epoch()) {
-                val pose = VstExposureGate.stablePose(poses, time, done)
-                val frame = pose?.let {
+                val strictPose = VstExposureGate.stablePose(poses, time, done)
+                val frame = if (strictPose != null) {
                     Exposure(
                         CapturedImageFrame(Stamp(sequence, time, world), EDGE, EDGE, packet.rgba),
-                        VstExposureGate.projection(it, EDGE, packet.intrinsics),
+                        VstExposureGate.projection(strictPose, EDGE, packet.intrinsics),
                     )
+                } else {
+                    VstExposureGate.walkingSignPose(poses, time, done)?.let {
+                        Exposure(
+                            CapturedImageFrame(Stamp(sequence, time, world), EDGE, EDGE, packet.rgba),
+                            projection = null,
+                        )
+                    }
                 }
                 // A fast turn is a live camera with no usable projection, not a reason
                 // to switch sensors.

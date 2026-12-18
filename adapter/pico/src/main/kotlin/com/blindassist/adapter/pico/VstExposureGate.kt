@@ -26,6 +26,13 @@ internal class VstExposureGate {
             return poses.stationaryDuring(submitted - 90_000_000L, submitted, completed)
         }
 
+        /** A walking readback preserves full-frame 2D sign/signal detection without
+         * emitting an uncalibrated 3D spatial projection. */
+        fun walkingSignPose(poses: PoseHistory, submitted: Long, completed: Long): Pose? {
+            if (completed - submitted !in 0L..220_000_000L) return null
+            return poses.walkingDuring(submitted - 90_000_000L, submitted, completed)
+        }
+
         /** Intrinsics belong to the rectified eye image, in pixels. VST does not grant
          * a calibrated eye-to-Stage transform through these four results. */
         fun projection(head: Pose, size: Int, k: FloatArray): ImageProjection? {

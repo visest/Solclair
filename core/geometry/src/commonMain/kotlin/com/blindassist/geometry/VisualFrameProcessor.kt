@@ -57,24 +57,48 @@ object VisualFrameProcessor {
         val w = frame.width
         val h = frame.height
         val previousRow = FloatArray(w)
+        val useTiles = w >= 24 && h >= 24
+        val tileGradX = if (useTiles) DoubleArray(48) else null
+        val tileGradY = if (useTiles) DoubleArray(48) else null
+        val tileCrispX = if (useTiles) IntArray(48) else null
+        val tileCrispY = if (useTiles) IntArray(48) else null
+        val tilePixels = if (useTiles) IntArray(48) else null
         var sum = 0.0
         var glare = 0
-        var crispPairs = 0
-        var gradients = 0.0
+        var crispPairsX = 0
+        var crispPairsY = 0
+        var gradientsX = 0.0
+        var gradientsY = 0.0
         for (y in 0 until h) {
+            val ty = if (useTiles) (y * 6) / h else 0
             for (x in 0 until w) {
                 val luma = frame.rgbaBytes.luminance((y * w + x) * 4)
                 sum += luma
                 if (luma > 245f) glare++
+                val tileIdx = if (useTiles) {
+                    val idx = ty * 8 + (x * 8) / w
+                    tilePixels!![idx]++
+                    idx
+                } else {
+                    0
+                }
                 if (x > 0) {
                     val dx = abs(luma - previousRow[x - 1])
-                    gradients += dx
-                    if (dx >= 18f) crispPairs++
+                    gradientsX += dx
+                    if (dx >= 18f) crispPairsX++
+                    if (useTiles) {
+                        tileGradX!![tileIdx] += dx
+                        if (dx >= 18f) tileCrispX!![tileIdx]++
+                    }
                 }
                 if (y > 0) {
                     val dy = abs(luma - previousRow[x])
-                    gradients += dy
-                    if (dy >= 18f) crispPairs++
+                    gradientsY += dy
+                    if (dy >= 18f) crispPairsY++
+                    if (useTiles) {
+                        tileGradY!![tileIdx] += dy
+                        if (dy >= 18f) tileCrispY!![tileIdx]++
+                    }
                 }
                 previousRow[x] = luma
             }
@@ -82,9 +106,58 @@ object VisualFrameProcessor {
         val mean = (sum / (w * h)).toFloat()
         val ratio = glare.toFloat() / (w * h)
         val pairs = (w - 1) * h + (h - 1) * w
+        val gradients = gradientsX + gradientsY
+        val crispPairs = crispPairsX + crispPairsY
         val sharpness = (gradients / pairs.coerceAtLeast(1)).toFloat()
         val crispRatio = crispPairs.toFloat() / pairs.coerceAtLeast(1)
-        val isBlurry = sharpness < 4.5f && (sharpness < 1.6f || crispRatio < 0.008f)
+
+        var hasSharpLocalTile = false
+        if (useTiles) {
+            for (t in 0 until 48) {
+                val px = tilePixels!![t]
+                if (px <= 0) continue
+                val gx = tileGradX!![t]
+                val gy = tileGradY!![t]
+                val cx = tileCrispX!![t]
+                val cy = tileCrispY!![t]
+                val tileMeanDx = (gx / px).toFloat()
+                val tileMeanDy = (gy / px).toFloat()
+                val tileMean = ((gx + gy) / (2.0 * px)).toFloat()
+                val tileCrispRatio = (cx + cy) / (2f * px)
+                val minCrispPerAxis = max(2, px / 180)
+                if (tileMean >= 3.4f &&
+                    tileCrispRatio >= 0.022f &&
+                    min(tileMeanDx, tileMeanDy) >= 1.15f &&
+                    min(cx, cy) >= minCrispPerAxis
+                ) {
+                    hasSharpLocalTile = true
+                    break
+                }
+            }
+        }
+
+        val isDirectionalMotionBlur = if (w >= 64 && h >= 48 && !hasSharpLocalTile) {
+            val pairsX = ((w - 1) * h).coerceAtLeast(1)
+            val pairsY = (w * (h - 1)).coerceAtLeast(1)
+            val meanDx = (gradientsX / pairsX).toFloat()
+            val meanDy = (gradientsY / pairsY).toFloat()
+            val crispRx = crispPairsX.toFloat() / pairsX
+            val crispRy = crispPairsY.toFloat() / pairsY
+            val maxMean = max(meanDx, meanDy)
+            val minMean = min(meanDx, meanDy)
+            val maxCrisp = max(crispRx, crispRy)
+            val minCrisp = min(crispRx, crispRy)
+            maxMean >= 2.2f && minCrisp < 0.0035f && (
+                minMean < 1.05f ||
+                    minMean < maxMean * 0.22f ||
+                    (maxCrisp >= 0.012f && minCrisp <= maxCrisp * 0.08f)
+                )
+        } else {
+            false
+        }
+
+        val isBlurry = isDirectionalMotionBlur ||
+            (!hasSharpLocalTile && sharpness < 4.5f && (sharpness < 1.6f || crispRatio < 0.008f))
         val issue = when {
             ratio > 0.40f -> "反光，偏转"
             mean < 22f -> "过暗，补光"

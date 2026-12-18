@@ -182,4 +182,120 @@ class DefaultObstaclePerceptionEngineTest {
         )
         assertEquals(RiskLevel.LOW, compact.single().risk)
     }
+
+    @Test
+    fun parallelLateralPasserbyStaysLowAcrossEntirePassIncludingAbeamWithoutFrameOneSeedBlink() {
+        for (lateralX in listOf(-0.75f, -1.10f)) {
+            val engine = DefaultObstaclePerceptionEngine()
+            val userVel = Vec3(0f, 0f, -0.8f)
+            // Walk passerby from z_rel = -3.5 m all the way past abeam (z_rel = 0) to z_rel = +1.0 m
+            val dtSec = 0.20f
+            val passerbyVz = 1.0f // walking +Z relative to world (1.8 m/s relative closing until abeam)
+            var frameIdx = 0L
+            for (step in 0..12) {
+                val tSec = step * dtSec
+                val userZ = -0.8f * tSec
+                val pedZ = -3.50f + passerbyVz * tSec
+                val stamp = Stamp(++frameIdx, 1_000_000_000L + (tSec * 1_000_000_000L).toLong())
+                val hazards = engine.evaluate(
+                    SensorFrame(
+                        stamp = stamp,
+                        headPose = Pose(Vec3(0f, 1.6f, userZ)),
+                        velocityHint = userVel,
+                        meshSnapshot = MeshSnapshot(
+                            stamp = stamp,
+                            boxes = listOf(
+                                MeshBoxSummary(
+                                    id = "parallel_ped",
+                                    center = Vec3(lateralX, 0.85f, pedZ),
+                                    size = Vec3(0.50f, 1.70f, 0.45f),
+                                    semantic = SemanticClass.HUMAN,
+                                    isDynamic = true,
+                                ),
+                            ),
+                        ),
+                    ),
+                )
+                for (h in hazards) {
+                    assertEquals(
+                        RiskLevel.LOW,
+                        h.risk,
+                        "Parallel passerby at x=$lateralX step=$step zRel=${pedZ - userZ} triggered false ${h.risk}",
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun recedingWalkerHasZeroWarnFlashOnSeedFrameAndCurvesAwayClearQuicklyWhileThreatsPromoteCritical() {
+        val engine = DefaultObstaclePerceptionEngine()
+        val userVel = Vec3(0f, 0f, -0.8f)
+
+        // Frame 1: receding walker spawns inside WARN zone (z = -1.75 m), static chair in WARN zone (z = -1.75 m)
+        val t1 = Stamp(1L, 1_000_000_000L)
+        val h1 = engine.evaluate(
+            SensorFrame(
+                stamp = t1,
+                headPose = Pose(Vec3(0f, 1.6f, 0f)),
+                velocityHint = userVel,
+                meshSnapshot = MeshSnapshot(
+                    stamp = t1,
+                    boxes = listOf(
+                        MeshBoxSummary("ped_recede", Vec3(-0.15f, 0.85f, -1.75f), Vec3(0.50f, 1.70f, 0.45f), SemanticClass.HUMAN, isDynamic = true),
+                        MeshBoxSummary("static_chair", Vec3(0.55f, 0.45f, -1.75f), Vec3(0.50f, 0.90f, 0.50f), SemanticClass.CHAIR),
+                        MeshBoxSummary("ped_diag_cutin", Vec3(-1.40f, 0.85f, -2.50f), Vec3(0.50f, 1.70f, 0.45f), SemanticClass.HUMAN, isDynamic = true),
+                        MeshBoxSummary("ped_headon", Vec3(0.05f, 0.85f, -2.40f), Vec3(0.50f, 1.70f, 0.45f), SemanticClass.HUMAN, isDynamic = true),
+                    ),
+                ),
+            ),
+        ).associateBy { it.id }
+
+        // Receding human seed frame 1 must be LOW (no 1-frame WARN blink); static obstacle must be instant WARN!
+        assertEquals(RiskLevel.LOW, h1.getValue("ped_recede").risk)
+        assertEquals(RiskLevel.WARN, h1.getValue("static_chair").risk)
+
+        // Frames 2..4: advance receding, 45-deg cut-in, and head-on walkers
+        for (step in 1..3) {
+            val tSec = step * 0.20f
+            val userZ = -0.8f * tSec
+            val stamp = Stamp(1L + step, 1_000_000_000L + (tSec * 1_000_000_000L).toLong())
+            val h = engine.evaluate(
+                SensorFrame(
+                    stamp = stamp,
+                    headPose = Pose(Vec3(0f, 1.6f, userZ)),
+                    velocityHint = userVel,
+                    meshSnapshot = MeshSnapshot(
+                        stamp = stamp,
+                        boxes = listOf(
+                            MeshBoxSummary("ped_recede", Vec3(-0.15f, 0.85f, -1.75f - 1.10f * tSec), Vec3(0.50f, 1.70f, 0.45f), SemanticClass.HUMAN, isDynamic = true),
+                            MeshBoxSummary("ped_diag_cutin", Vec3(-1.40f + 0.90f * tSec, 0.85f, -2.50f + 0.90f * tSec), Vec3(0.50f, 1.70f, 0.45f), SemanticClass.HUMAN, isDynamic = true),
+                            MeshBoxSummary("ped_headon", Vec3(0.05f, 0.85f, -2.40f + 1.30f * tSec), Vec3(0.50f, 1.70f, 0.45f), SemanticClass.HUMAN, isDynamic = true),
+                        ),
+                    ),
+                ),
+            ).associateBy { it.id }
+
+            assertEquals(RiskLevel.LOW, h.getValue("ped_recede").risk, "Receding walker must stay LOW on step $step")
+            assertEquals(RiskLevel.CRITICAL, h.getValue("ped_diag_cutin").risk, "45-deg cut-in must be CRITICAL on step $step")
+            assertEquals(RiskLevel.CRITICAL, h.getValue("ped_headon").risk, "Head-on walker must be CRITICAL on step $step")
+        }
+
+        // Now head-on walker curves away onto safe receding/lateral lane -> must immediately release to LOW without stuck hold
+        val tCurve = Stamp(5L, 1_800_000_000L)
+        val hCurve = engine.evaluate(
+            SensorFrame(
+                stamp = tCurve,
+                headPose = Pose(Vec3(0f, 1.6f, -0.64f)),
+                velocityHint = userVel,
+                meshSnapshot = MeshSnapshot(
+                    stamp = tCurve,
+                    boxes = listOf(
+                        MeshBoxSummary("ped_headon", Vec3(0.85f, 0.85f, -1.90f), Vec3(0.50f, 1.70f, 0.45f), SemanticClass.HUMAN, isDynamic = true),
+                    ),
+                ),
+            ),
+        ).associateBy { it.id }
+        assertEquals(RiskLevel.LOW, hCurve.getValue("ped_headon").risk)
+    }
 }

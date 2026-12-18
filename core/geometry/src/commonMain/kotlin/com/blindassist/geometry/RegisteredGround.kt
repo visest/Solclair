@@ -49,25 +49,35 @@ object RegisteredGround {
         val w = depth.width
         val h = depth.height
         var previous = 0f
+        var riserSkipCount = 0
+        var riserBoundaryD = 0f
+        var pendingStepRowIndex: Int? = null
+        val maxRiserRows = maxOf(5, h / 8)
         val maxFloorRange = minOf(depth.maxRangeM, 5.8f)
+        val shiftCols = (w * 0.06f).roundToInt().coerceAtLeast(2)
+
+        fun sampleAt(rowY: Int, colX: Int): Vec3? {
+            if (rowY !in 0 until h || colX !in 1 until w - 1) return null
+            val i = rowY * w + colX
+            val a = pixels[i - 1].toInt() and 65535
+            val b = pixels[i].toInt() and 65535
+            val c = pixels[i + 1].toInt() and 65535
+            if (minOf(a, b, c) == 0 || maxOf(a, b, c) - minOf(a, b, c) > 180) return null
+            val z = (a + b + c - maxOf(a, b, c) - minOf(a, b, c)) * .001f
+            if (z !in depth.minRangeM..maxFloorRange) return null
+            val pt = ImageSpace.pointOnPlane(view, NormalizedPoint((colX + .5f) / w, (rowY + .5f) / h), z)
+            return pt.takeIf { it.y in -.62f..0.62f }
+        }
+
         for (y in h - 1 downTo h / 3) {
-            fun sample(x: Int): Vec3? {
-                if (x !in 1 until w - 1) return null
-                val i = y * w + x
-                val a = pixels[i - 1].toInt() and 65535
-                val b = pixels[i].toInt() and 65535
-                val c = pixels[i + 1].toInt() and 65535
-                if (minOf(a, b, c) == 0 || maxOf(a, b, c) - minOf(a, b, c) > 180) return null
-                val z = (a + b + c - maxOf(a, b, c) - minOf(a, b, c)) * .001f
-                if (z !in depth.minRangeM..maxFloorRange) return null
-                val pt = ImageSpace.pointOnPlane(view, NormalizedPoint((x + .5f) / w, (y + .5f) / h), z)
-                return pt.takeIf { it.y in -.45f..0.36f }
-            }
+            fun sample(x: Int): Vec3? = sampleAt(y, x)
             fun tryLane(centerCol: Int, halfSpanM: Float): Pair<GroundSlice, Float>? {
                 val middle = sample(centerCol) ?: return null
                 val d = SpatialMath.dot(SpatialMath.subtract(middle, head.position), forward)
                 if (d < .35f) return null
-                if (previous > 0f && d - previous !in 0.012f..0.60f) return null
+                val refD = if (riserSkipCount > 0) maxOf(previous, riserBoundaryD) else previous
+                val minForwardAdvance = if (riserSkipCount > 0) 0.004f else 0.012f
+                if (refD > 0f && d - refD !in minForwardAdvance..0.60f) return null
                 val offset = (halfSpanM * w * fx / d).roundToInt().coerceAtLeast(2)
                 val left = sample(centerCol - offset) ?: return null
                 val right = sample(centerCol + offset) ?: return null
@@ -75,17 +85,70 @@ object RegisteredGround {
                 return GroundSlice(left, middle, right) to d
             }
             var accepted = tryLane(w / 2, .34f)
+            var acceptedCol = w / 2
             if (accepted == null) {
                 // Allow a slight lateral shift when a bystander or bench clips one edge of the sidewalk.
-                val shiftCols = (w * 0.06f).roundToInt().coerceAtLeast(2)
-                accepted = tryLane(w / 2 + shiftCols, .29f) ?: tryLane(w / 2 - shiftCols, .29f)
+                accepted = tryLane(w / 2 + shiftCols, .29f)
+                if (accepted != null) {
+                    acceptedCol = w / 2 + shiftCols
+                } else {
+                    accepted = tryLane(w / 2 - shiftCols, .29f)
+                    if (accepted != null) acceptedCol = w / 2 - shiftCols
+                }
+            }
+            if (accepted != null && rows.isNotEmpty()) {
+                val lastY = rows.last().center.y
+                val dy = accepted.first.center.y - lastY
+                // Peek one row up if a slice jumps up (>= 0.8 cm) so vertical step-riser toe pixels are skipped
+                // instead of truncating a 9 cm step height or absorbing part of the riser into the lower floor.
+                if (dy >= 0.008f && y - 1 >= h / 3) {
+                    val nextPt = sampleAt(y - 1, acceptedCol) ?: sampleAt(y - 1, w / 2)
+                    if (nextPt != null) {
+                        val dNext = SpatialMath.dot(SpatialMath.subtract(nextPt, head.position), forward)
+                        val dCurr = accepted.second
+                        if (dNext in (dCurr - 0.04f)..(dCurr + 0.05f) && nextPt.y >= accepted.first.center.y + 0.012f) {
+                            accepted = null
+                        }
+                    }
+                }
             }
             if (accepted == null) {
-                if (rows.isNotEmpty()) break
+                if (rows.isNotEmpty()) {
+                    val lastY = rows.last().center.y
+                    val riserPt = sample(w / 2) ?: sample(w / 2 + shiftCols) ?: sample(w / 2 - shiftCols)
+                    if (riserPt != null) {
+                        val dRiser = SpatialMath.dot(SpatialMath.subtract(riserPt, head.position), forward)
+                        val maxRiserY = minOf(0.62f, lastY + 0.62f)
+                        if (dRiser in (previous - 0.06f)..(previous + 0.16f) &&
+                            riserPt.y in (lastY - 0.03f)..maxRiserY &&
+                            riserSkipCount < maxRiserRows
+                        ) {
+                            riserSkipCount += 1
+                            riserBoundaryD = maxOf(riserBoundaryD, dRiser)
+                            continue
+                        }
+                    }
+                    if (pendingStepRowIndex != null && pendingStepRowIndex == rows.lastIndex) {
+                        rows.removeAt(rows.lastIndex)
+                    }
+                    break
+                }
                 continue
+            }
+            val dy = if (rows.isNotEmpty()) accepted.first.center.y - rows.last().center.y else 0f
+            if (pendingStepRowIndex != null) {
+                if (abs(dy) <= 0.06f) {
+                    pendingStepRowIndex = null
+                } else {
+                    pendingStepRowIndex = rows.size
+                }
+            } else if (riserSkipCount > 0 && dy >= 0.075f) {
+                pendingStepRowIndex = rows.size
             }
             rows += accepted.first
             previous = accepted.second
+            riserSkipCount = 0
+            riserBoundaryD = 0f
         }
         return FrameRegistration(view, viewport = view, ground = rows)
     }

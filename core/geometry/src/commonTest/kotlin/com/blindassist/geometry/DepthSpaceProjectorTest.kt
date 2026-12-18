@@ -190,4 +190,75 @@ class DepthSpaceProjectorTest {
         assertTrue(edges.size >= 3, "Expected physical boundary segments around 1.45m obstacle, got ${edges.size}")
         assertTrue(edges.any { it.risk == com.blindassist.contracts.RiskLevel.CRITICAL })
     }
+
+    @Test
+    fun extractsHeadLevelOverhangingBarClustersAndSkyBoundaryEdgesWithoutSpeckleFalsePositives() {
+        val w = 80
+        val h = 60
+        val hfov = 66f
+        val vfov = 52f
+        val tanH = tan(hfov * PI / 360.0).toFloat()
+        val tanV = tan(vfov * PI / 360.0).toFloat()
+        val headPose = Pose(Vec3(0f, 1.50f, 0f))
+
+        // 1. Head-level floating bar (0.35 m tall x 0.80 m wide at y = 1.55 m) against 0 mm sky across 1.4 m..2.6 m
+        for (distM in listOf(1.4f, 1.8f, 2.2f, 2.6f)) {
+            val samples = ShortArray(w * h)
+            for (v in 0 until h) {
+                val ny = 1f - 2f * (v + 0.5f) / h
+                val y = headPose.position.y + ny * distM * tanV
+                if (y !in 1.375f..1.725f) continue
+                for (u in 0 until w) {
+                    val nx = 2f * (u + 0.5f) / w - 1f
+                    val x = nx * distM * tanH
+                    if (x in -0.40f..0.40f) {
+                        samples[v * w + u] = (distM * 1000f).toInt().toShort()
+                    }
+                }
+            }
+            val depthFrame = DepthFrame(Stamp(20L, 20_000_000L), w, h, 0.35f, 8.0f, samples, hfov, vfov)
+            val clusters = DepthSpaceProjector.extractObstaclesFromDepth(depthFrame, headPose)
+            assertEquals(1, clusters.size, "Expected 1 overhang cluster at dist=$distM, got $clusters")
+            assertEquals(SemanticClass.OBSTACLE_GENERIC, clusters.single().semantic)
+            assertEquals("悬空障碍", clusters.single().label)
+
+            val edges = DepthSpaceProjector.extractDepthDiscontinuitySegments(depthFrame, headPose)
+            assertTrue(
+                edges.any { it.isOverheadOrDrop },
+                "Expected at least one isOverheadOrDrop=true DepthEdgeSegment at dist=$distM, got $edges",
+            )
+        }
+
+        // 2. Flat wall + flat floor with 15% random 0 mm dropout holes must NOT create false overhang clusters
+        val flatSamples = ShortArray(w * h)
+        var rng = 0x13579BDFu
+        for (v in 0 until h) {
+            val ny = 1f - 2f * (v + 0.5f) / h
+            for (u in 0 until w) {
+                rng = rng * 1664525u + 1013904223u
+                val dropOut = (rng shr 16) % 100u < 15u
+                if (dropOut) continue
+                val zM = if (ny < -0.15f) {
+                    minOf(2.4f, headPose.position.y / (-ny * tanV))
+                } else {
+                    2.4f
+                }
+                if (zM in 0.35f..8.0f) {
+                    flatSamples[v * w + u] = (zM * 1000f).toInt().toShort()
+                }
+            }
+        }
+        val noisyFlatFrame = DepthFrame(Stamp(21L, 21_000_000L), w, h, 0.35f, 8.0f, flatSamples, hfov, vfov)
+        val flatClusters = DepthSpaceProjector.extractObstaclesFromDepth(noisyFlatFrame, headPose)
+        assertTrue(
+            flatClusters.none { it.label == "悬空障碍" },
+            "Random 15% 0 mm dropouts on wall/floor must not produce overhang clusters: $flatClusters",
+        )
+        val floorNoiseEdges = DepthSpaceProjector.extractDepthDiscontinuitySegments(noisyFlatFrame, headPose)
+            .filter { it.start.v > 0.62f && it.end.v > 0.62f }
+        assertTrue(
+            floorNoiseEdges.isEmpty(),
+            "Random 15% 0 mm dropouts on floor must not produce floor edge segments: $floorNoiseEdges",
+        )
+    }
 }
