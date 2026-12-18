@@ -238,6 +238,13 @@ sealed interface FeedbackEvent {
                 distanceM < 2.20f -> 587 // D5
                 else -> 440 // A4
             }
+
+            fun pitchTierLabelZh(pitchHz: Int): String = when {
+                pitchHz >= 980 -> "急促高音"
+                pitchHz >= 720 -> "高音档"
+                pitchHz >= 530 -> "中音档"
+                else -> "低音档"
+            }
         }
     }
 

@@ -69,5 +69,15 @@ class VoiceCommandParserTest {
             VoiceCommandParser.parse("帮我读一下上面的文字", VoiceTriggerSource.SCREEN_PTT, commandWindowActive = false),
         )
         assertEquals(VoiceCommandIntent.ReadTextOcr, ocr.intent)
+
+        val openMenu = assertIs<VoiceParseOutcome.Matched>(
+            VoiceCommandParser.parse("打开菜单", VoiceTriggerSource.CONTROLLER_PTT, commandWindowActive = false),
+        )
+        assertEquals(VoiceCommandIntent.SetControlMenuOpen(true), openMenu.intent)
+
+        val closeMenu = assertIs<VoiceParseOutcome.Matched>(
+            VoiceCommandParser.parse("见晴关闭控制", VoiceTriggerSource.WAKE_WORD, commandWindowActive = false),
+        )
+        assertEquals(VoiceCommandIntent.SetControlMenuOpen(false), closeMenu.intent)
     }
 }

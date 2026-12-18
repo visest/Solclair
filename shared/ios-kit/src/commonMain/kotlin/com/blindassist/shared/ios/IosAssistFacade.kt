@@ -377,6 +377,10 @@ class IosAssistFacade internal constructor(
 
     fun speakImmediateSceneBrief() = dispatch { assist.speakImmediateSceneBrief() }
 
+    fun announceUiControlFeedback(text: String, hapticConfirm: Boolean = false) = dispatch {
+        assist.announceUiControlFeedback(text, hapticConfirm)
+    }
+
     fun triggerVoicePushToTalk(source: VoiceTriggerSource = VoiceTriggerSource.SCREEN_PTT) = dispatch {
         assist.triggerVoicePushToTalk(source)
     }

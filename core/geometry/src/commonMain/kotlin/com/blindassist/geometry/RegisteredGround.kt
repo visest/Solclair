@@ -49,6 +49,7 @@ object RegisteredGround {
         val w = depth.width
         val h = depth.height
         var previous = 0f
+        val maxFloorRange = minOf(depth.maxRangeM, 5.8f)
         for (y in h - 1 downTo h / 3) {
             fun sample(x: Int): Vec3? {
                 if (x !in 1 until w - 1) return null
@@ -58,24 +59,33 @@ object RegisteredGround {
                 val c = pixels[i + 1].toInt() and 65535
                 if (minOf(a, b, c) == 0 || maxOf(a, b, c) - minOf(a, b, c) > 180) return null
                 val z = (a + b + c - maxOf(a, b, c) - minOf(a, b, c)) * .001f
-                if (z !in depth.minRangeM..depth.maxRangeM || z > 5f) return null
+                if (z !in depth.minRangeM..maxFloorRange) return null
                 val pt = ImageSpace.pointOnPlane(view, NormalizedPoint((x + .5f) / w, (y + .5f) / h), z)
                 return pt.takeIf { it.y in -.45f..0.36f }
             }
-            val middle = sample(w / 2)
-            if (middle == null) {
+            fun tryLane(centerCol: Int, halfSpanM: Float): Pair<GroundSlice, Float>? {
+                val middle = sample(centerCol) ?: return null
+                val d = SpatialMath.dot(SpatialMath.subtract(middle, head.position), forward)
+                if (d < .35f) return null
+                if (previous > 0f && d - previous !in 0.012f..0.60f) return null
+                val offset = (halfSpanM * w * fx / d).roundToInt().coerceAtLeast(2)
+                val left = sample(centerCol - offset) ?: return null
+                val right = sample(centerCol + offset) ?: return null
+                if (SpatialMath.distance(left, middle) > .62f || SpatialMath.distance(right, middle) > .62f) return null
+                return GroundSlice(left, middle, right) to d
+            }
+            var accepted = tryLane(w / 2, .34f)
+            if (accepted == null) {
+                // Allow a slight lateral shift when a bystander or bench clips one edge of the sidewalk.
+                val shiftCols = (w * 0.06f).roundToInt().coerceAtLeast(2)
+                accepted = tryLane(w / 2 + shiftCols, .29f) ?: tryLane(w / 2 - shiftCols, .29f)
+            }
+            if (accepted == null) {
                 if (rows.isNotEmpty()) break
                 continue
             }
-            val d = SpatialMath.dot(SpatialMath.subtract(middle, head.position), forward)
-            if (d < .35f) continue
-            if (previous > 0f && d - previous !in 0.012f..0.55f) break
-            val offset = (.34f * w * fx / d).roundToInt().coerceAtLeast(2)
-            val left = sample(w / 2 - offset) ?: break
-            val right = sample(w / 2 + offset) ?: break
-            if (SpatialMath.distance(left, middle) > .6f || SpatialMath.distance(right, middle) > .6f) break
-            rows += GroundSlice(left, middle, right)
-            previous = d
+            rows += accepted.first
+            previous = accepted.second
         }
         return FrameRegistration(view, viewport = view, ground = rows)
     }
@@ -89,9 +99,15 @@ object RegisteredGround {
         val view = registration.viewport ?: return empty to emptyList()
         val origin = view.pose.position
         val forward = SpatialMath.forwardHorizontal(view.pose.rotation)
+        val rightAxis = Vec3(-forward.z, 0f, forward.x)
         fun distance(p: Vec3) = SpatialMath.dot(forward, SpatialMath.subtract(p, origin))
-        val limit = hazards.filter { abs(it.azimuthDeg) <= 25f || it.risk == RiskLevel.CRITICAL }
-            .minOfOrNull { it.distanceM - .20f } ?: Float.MAX_VALUE
+        val limit = hazards.filter { h ->
+            val rel = SpatialMath.subtract(h.worldPosition, origin)
+            val lateralGap = abs(SpatialMath.dot(rightAxis, rel)) - h.size.x * .5f
+            lateralGap < .34f || abs(h.azimuthDeg) <= 9f || (h.risk == RiskLevel.CRITICAL && h.distanceM <= 1.25f)
+        }.minOfOrNull { it.distanceM - .20f } ?: Float.MAX_VALUE
+        val crosswalkStopV = signs.firstOrNull { it.category == VisualSignCategory.ZEBRA_CROSSING }
+            ?.roi?.bottom?.takeIf { it in .35f..0.92f }
         val steps = mutableListOf<ElevationHazardMarker>()
         val left = mutableListOf<NormalizedPoint>()
         val right = mutableListOf<NormalizedPoint>()
@@ -117,16 +133,18 @@ object RegisteredGround {
                     break
                 }
             }
-            last = row
-            extent = d
             val a = ImageSpace.project(view, row.left) ?: continue
             val b = ImageSpace.project(view, row.right) ?: continue
             if (a.v > 1.5f || b.v > 1.5f) continue
+            if (crosswalkStopV != null && minOf(a.v, b.v) < crosswalkStopV - .01f && left.size >= 2) break
+            last = row
+            extent = d
             left += a
             right += b
         }
-        if (left.size < 2 || signs.any { it.category == VisualSignCategory.TRAFFIC_LIGHT_RED }) return empty to steps
-        return WalkableGroundOverlay(left + right.asReversed(), extent, steps.isNotEmpty()) to steps
+        if (left.size < 2) return empty to steps
+        val hasRedSignal = signs.any { it.category == VisualSignCategory.TRAFFIC_LIGHT_RED }
+        return WalkableGroundOverlay(left + right.asReversed(), extent, steps.isNotEmpty() || hasRedSignal) to steps
     }
 
     fun range(frame: SensorFrame, enabled: Boolean, a: Vec3?, b: Vec3?): RangefinderReading {

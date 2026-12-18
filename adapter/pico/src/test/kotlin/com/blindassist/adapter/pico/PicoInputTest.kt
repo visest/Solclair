@@ -38,6 +38,18 @@ class PicoInputTest {
         assertNull(move(0f, true))
     }
 
+    @Test fun thumbstickMenuStepperArmsOnNeutralAndStepsOncePerHorizontalPush() {
+        val stepper = ThumbstickMenuStepper()
+        assertNull(stepper.update(0.88f, 0f, 0f, 0f)) // held while opening -> ignored
+        assertNull(stepper.update(0f, 0f, 0f, 0f)) // neutral arms stepper
+        assertEquals(1, stepper.update(0.82f, 0.1f, 0f, 0f))
+        assertNull(stepper.update(0.92f, 0.1f, 0f, 0f)) // held -> no repeat
+        assertNull(stepper.update(0.1f, 0f, 0f, 0f)) // release re-arms
+        assertEquals(-1, stepper.update(0f, 0f, -0.75f, -0.2f))
+        assertNull(stepper.update(0f, 0f, 0f, 0f))
+        assertNull(stepper.update(-0.8f, 0f, 0.8f, 0f)) // opposing sticks ignored
+    }
+
     @Test fun identifiersKeepLettersLeadingZerosAndDecimalPointInSpeech() {
         assertEquals("右侧，B 二 零 七", spokenIdentifier("右侧，B207"))
         assertEquals("A 横杠 零 零 七 点 五 零", spokenIdentifier("A-007.50"))

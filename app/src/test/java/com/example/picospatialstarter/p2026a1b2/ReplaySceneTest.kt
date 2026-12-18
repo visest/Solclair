@@ -3,8 +3,12 @@ package com.example.picospatialstarter.p2026a1b2
 import com.blindassist.adapter.ai.RenderedVideoScene
 import com.blindassist.contracts.*
 import com.blindassist.feature.obstacle.DefaultObstaclePerceptionEngine
+import com.example.picospatialstarter.p2026a1b2.content.buildDockControlDescriptors
 import com.example.picospatialstarter.p2026a1b2.content.isPicoEmulator
 import com.example.picospatialstarter.p2026a1b2.content.replayForPreset
+import com.example.picospatialstarter.p2026a1b2.content.resolveLaunchPreset
+import com.example.picospatialstarter.p2026a1b2.content.wrapMenuFocusIndex
+import com.blindassist.orchestrator.AssistUiState
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -71,5 +75,25 @@ class ReplaySceneTest {
             assertTrue("The signal pole must stay outside the pedestrian box", requireNotNull(person.imageRoi).right < .5f)
         }
         assertFalse(data.hasRemaining())
+    }
+
+    @Test fun centralizedPresetsAndMenuFocusDescriptorsMatchAllTiers() {
+        val menuPreset = resolveLaunchPreset("low_vision_menu", isEmulator = true)
+        assertTrue(menuPreset.dockRevealed)
+        assertTrue(menuPreset.controllerMenuFocused)
+        assertEquals(AssistUserTier.LOW_VISION, menuPreset.userTier)
+        assertNotNull(resolveLaunchPreset("rangefinder_span", isEmulator = true).demoRangeSpan)
+
+        val lowVisionItems = buildDockControlDescriptors(
+            state = AssistUiState(userTier = AssistUserTier.LOW_VISION),
+            drawerExpanded = false, biopticOpen = false, videoAutoPoint = false,
+            onSelectTier = {}, onRangeAction = {}, onToggleAmapQuick = {}, onCycleImpairmentSim = {},
+            onToggleDrawer = {}, onToggleOrCycleBioptic = {}, onCycleClinicalColor = {}, onCycleSubType = {},
+            onCycleTargetSearch = {}, onToggleLightWings = {}, onSpeakBrief = {}, onTogglePointingOcr = {},
+            onTriggerVoicePtt = {},
+        )
+        assertEquals(9, lowVisionItems.size) // 4 tiers + 4 tools + 1 voice PTT
+        assertEquals(8, wrapMenuFocusIndex(0, -1, lowVisionItems.size))
+        assertEquals(0, wrapMenuFocusIndex(8, 1, lowVisionItems.size))
     }
 }

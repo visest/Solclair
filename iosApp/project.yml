@@ -70,3 +70,4 @@ targets:
       - sdk: CoreLocation.framework
       - sdk: MapKit.framework
       - sdk: Speech.framework
+      - sdk: AppIntents.framework

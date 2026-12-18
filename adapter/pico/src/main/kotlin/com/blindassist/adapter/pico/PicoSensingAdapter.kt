@@ -136,19 +136,57 @@ class PicoSensingAdapter(
     @Volatile
     private var prevControllerPttPressed: Boolean = false
 
+    @Volatile
+    private var prevControllerMenuPressed: Boolean = false
+
+    @Volatile
+    private var prevMenuTriggerPressed: Boolean = false
+
+    @Volatile
+    private var controllerMenuOpen: Boolean = false
+
     /**
-     * Rising-edge callback invoked whenever the user presses Left X/Y or Right A/B on a PICO controller
+     * Rising-edge callback invoked whenever the user presses Left X or Right A on a PICO controller
      * for hands-free Push-To-Talk voice control across all input modes.
      */
     @Volatile
     var onControllerVoicePttPressed: (() -> Unit)? = null
 
+    /**
+     * Rising-edge callback invoked whenever the user presses Left Y or Right B on a PICO controller
+     * to open or dismiss the accessible control dock.
+     */
+    @Volatile
+    var onControllerMenuTogglePressed: (() -> Unit)? = null
+
+    /**
+     * Rising-edge callback invoked when the user pulls either controller Trigger while [controllerMenuOpen] is active.
+     */
+    @Volatile
+    var onControllerMenuConfirmPressed: (() -> Unit)? = null
+
     @Volatile
     private var worldEpoch: Long = 1L
 
     private val thumbstickRate = ThumbstickSpeechRate()
+    private val thumbstickMenu = ThumbstickMenuStepper()
     private val rateSteps = MutableSharedFlow<Int>(extraBufferCapacity = 4)
     val speechRateSteps: Flow<Int> = rateSteps
+    private val menuSteps = MutableSharedFlow<Int>(extraBufferCapacity = 4)
+    val menuFocusSteps: Flow<Int> = menuSteps
+
+    fun setControllerMenuOpen(open: Boolean) {
+        if (controllerMenuOpen != open) {
+            controllerMenuOpen = open
+            thumbstickMenu.reset()
+            thumbstickRate.reset()
+            val act = latestControllerAction
+            prevMenuTriggerPressed = act?.let {
+                it.left.triggerPressed || it.left.triggerValue > .72f ||
+                    it.right.triggerPressed || it.right.triggerValue > .72f
+            } == true
+        }
+    }
 
     @Volatile
     private var panelOwnsPinch = false
@@ -164,21 +202,39 @@ class PicoSensingAdapter(
     private val controllerActionListener =
         ControllerTrackingProvider.ControllerActionListener { actionData ->
             latestControllerAction = actionData
-            val pttNow = actionData.left.xButtonPressed ||
-                actionData.left.yButtonPressed ||
-                actionData.right.aButtonPressed ||
-                actionData.right.bButtonPressed
+            val left = actionData.left
+            val right = actionData.right
+            val pttNow = left.xButtonPressed || right.aButtonPressed
             if (pttNow && !prevControllerPttPressed) {
                 onControllerVoicePttPressed?.invoke()
             }
             prevControllerPttPressed = pttNow
-            val left = actionData.left
-            val right = actionData.right
-            thumbstickRate.update(
-                left.thumbstickPressed, left.thumbstickValue.x, left.thumbstickValue.y,
-                right.thumbstickPressed, right.thumbstickValue.x, right.thumbstickValue.y,
-                occupied = pttNow || left.triggerPressed || right.triggerPressed || left.gripPressed || right.gripPressed,
-            )?.let { rateSteps.tryEmit(it) }
+
+            val menuToggleNow = left.yButtonPressed || right.bButtonPressed
+            if (menuToggleNow && !prevControllerMenuPressed) {
+                onControllerMenuTogglePressed?.invoke()
+            }
+            prevControllerMenuPressed = menuToggleNow
+
+            val triggerNow = left.triggerPressed || left.triggerValue > .72f ||
+                right.triggerPressed || right.triggerValue > .72f
+            if (controllerMenuOpen) {
+                if (triggerNow && !prevMenuTriggerPressed) {
+                    onControllerMenuConfirmPressed?.invoke()
+                }
+                prevMenuTriggerPressed = triggerNow
+                thumbstickMenu.update(
+                    left.thumbstickValue.x, left.thumbstickValue.y,
+                    right.thumbstickValue.x, right.thumbstickValue.y,
+                )?.let { menuSteps.tryEmit(it) }
+            } else {
+                prevMenuTriggerPressed = triggerNow
+                thumbstickRate.update(
+                    left.thumbstickPressed, left.thumbstickValue.x, left.thumbstickValue.y,
+                    right.thumbstickPressed, right.thumbstickValue.x, right.thumbstickValue.y,
+                    occupied = pttNow || menuToggleNow || left.triggerPressed || right.triggerPressed || left.gripPressed || right.gripPressed,
+                )?.let { rateSteps.tryEmit(it) }
+            }
         }
 
     private val _capabilities = MutableStateFlow(
@@ -336,7 +392,10 @@ class PicoSensingAdapter(
             controllerProvider = null
             latestControllerAction = null
             prevControllerPttPressed = false
+            prevControllerMenuPressed = false
+            prevMenuTriggerPressed = false
             thumbstickRate.reset()
+            thumbstickMenu.reset()
         }
         runCatching { handProvider?.stop() }
         handProvider = null
@@ -490,7 +549,7 @@ class PicoSensingAdapter(
         return AimInput(
             ray = Ray(Vec3(position.x, position.y, position.z), SpatialMath.rotate(Quat(q.x, q.y, q.z, q.w), Vec3.FORWARD)),
             right = right, source = PointingSource.CONTROLLER,
-            primary = action?.let { it.triggerPressed || it.triggerValue > .72f } == true,
+            primary = !controllerMenuOpen && action?.let { it.triggerPressed || it.triggerValue > .72f } == true,
             secondary = action?.let { it.gripPressed || it.gripValue > .72f } == true,
         )
     }

@@ -666,24 +666,22 @@ half4 main(float2 p) {
     float x = abs(2.0*p.x-edges.x-edges.y)/max(2.0,edges.y-edges.x);
     float t = (p.y-v0)/max(v2-v0,1.0);
     if (x >= 1.0 || t <= 0.0 || t >= 1.0) return half4(0.0);
-    float end = min(v2,uBottom);
-    float endFade = 1.0-smoothstep(end-0.22*(v2-v0),end,p.y);
-    float falloff = smoothstep(0.0,0.14,t)*(1.0-smoothstep(0.41,0.92,t))*endFade;
-    float pool = pow(max(1.0-x*x,0.0),2.0);
-    float arc = x-(0.75-0.11*t);
-    float rail = exp(-arc*arc*85.0)*0.48 + exp(-arc*arc*1760.0)*0.52;
-    float z = t/(0.45+0.55*t);
-    float crest = z - 0.39 - 0.086*x*x;
-    float wave = exp(-600.0*crest*crest)*pool;
-    float intensity = (0.27*pool + 0.19*rail + 0.16*wave)*falloff;
+    float farFade = mix(smoothstep(0.0,0.13,t), smoothstep(0.0,0.03,t), uStop);
+    float nearBoost = 0.72 + 0.34*t;
+    float falloff = farFade * nearBoost;
+    float pool = pow(max(1.0-x*x,0.0),1.45);
+    float arc = x-0.90;
+    float rail = exp(-arc*arc*70.0)*0.44 + exp(-arc*arc*1400.0)*0.62;
+    float intensity = (0.24*pool + 0.24*rail)*falloff;
     float scale = max(uRootSize.x/uSharpSize.x,uRootSize.y/uSharpSize.y);
     float2 tex = (p-0.5*uRootSize)/scale+0.5*uSharpSize;
     float3 pavement = float3(sharpScene.eval(tex).rgb);
     float luma = dot(pavement,float3(0.2126,0.7152,0.0722));
-    float3 color = mix(float3(0.14,0.97,0.80),float3(0.49,0.85,1.0),uStop);
-    color = mix(color,float3(0.62,1.0,0.98),0.55*rail+0.18*wave);
+    // Teal stays reserved exclusively for the walkable corridor; stop bar is drawn at the far boundary.
+    float3 color = float3(0.14,0.97,0.80);
+    color = mix(color,float3(0.64,1.0,0.96),0.58*rail);
     color = mix(color,float3(0.0,0.25,0.24),uInvert);
-    float alpha = intensity * mix(1.0,1.35,uContrast) * mix(1.0,0.53+0.67*luma,uHasScene);
+    float alpha = intensity * mix(0.88,1.22,uContrast) * mix(1.0,0.58+0.56*luma,uHasScene);
     return half4(half3(color*alpha),half(alpha));
 }
 """
@@ -868,35 +866,59 @@ internal fun DrawScope.drawGroundLight(
     if (polygon.size < 4 || polygon.size % 2 != 0) return
     val last = polygon.lastIndex
     val apex = last / 2
-    val left = polygon[0]
-    val right = polygon[last]
+    val rawLeft = polygon[0]
+    val rawRight = polygon[last]
     val farL = polygon[apex]
     val farR = polygon[apex+1]
-    val midL = if (apex > 1) polygon[apex/2] else (left + farL) * 0.5f
-    val midR = if (apex > 1) polygon[last-apex/2] else (right + farR) * 0.5f
-    // Only the sighted controls reserve a bottom strip. The measured ground may
-    // occupy just the lower tenth of a cropped view when the wearer looks up.
     val bottom = if (enhanced) size.height else size.height - 82.dp.toPx()
-    val region = Rect(polygon.minOf { it.x }, polygon.minOf { it.y },
-        polygon.maxOf { it.x }, min(bottom, polygon.maxOf { it.y }))
+    val farY = (farL.y + farR.y) * 0.5f
+    fun extrapolateToBottom(farPt: Offset, nearPt: Offset): Offset {
+        val dy = nearPt.y - farPt.y
+        if (dy <= 2f) return Offset(nearPt.x, bottom)
+        val t = (bottom - farPt.y) / dy
+        val x = (farPt.x + (nearPt.x - farPt.x) * t).coerceIn(-0.18f * size.width, 1.18f * size.width)
+        return Offset(x, bottom)
+    }
+    val rawNearY = (rawLeft.y + rawRight.y) * 0.5f
+    // Extend from the measured near slice down to the wearer's feet at the panel base.
+    val left = if (rawNearY in (farY + 8f)..bottom) extrapolateToBottom(farL, rawLeft) else Offset(rawLeft.x, min(rawLeft.y, bottom))
+    val right = if (rawNearY in (farY + 8f)..bottom) extrapolateToBottom(farR, rawRight) else Offset(rawRight.x, min(rawRight.y, bottom))
+    val nearY = (left.y + right.y) * 0.5f
+    // Skip drawing a corridor stub shorter than 18% of screen height.
+    if (nearY - farY < 0.18f * size.height) return
+    val midL = (left + farL) * 0.5f
+    val midR = (right + farR) * 0.5f
+    val allX = listOf(left.x, right.x, midL.x, midR.x, farL.x, farR.x)
+    val region = Rect(
+        allX.min().coerceAtLeast(0f),
+        min(farL.y, farR.y).coerceAtLeast(0f),
+        allX.max().coerceAtMost(size.width),
+        min(bottom, max(left.y, right.y)),
+    )
     if (region.isEmpty) return
     val shader = pipeline.groundShader
     val brush = pipeline.groundBrush
     if (shader == null || brush == null) {
-        val color = if (stop) Color(0x556ACBFA) else Color(0x5547EAB6)
-        drawLine(Brush.verticalGradient(listOf(Color.Transparent, color, Color.Transparent),
+        val color = Color(0x5524F7CC)
+        drawLine(Brush.verticalGradient(listOf(Color.Transparent, color, color),
             region.top, region.bottom), (farL+farR)*0.5f, (left+right)*0.5f, 4.dp.toPx())
-        return
+    } else {
+        shader.bindScene(pipeline, backdrop, size)
+        shader.setFloatUniform("uNear", left.x, left.y, right.x, right.y)
+        shader.setFloatUniform("uMid", midL.x, midL.y, midR.x, midR.y)
+        shader.setFloatUniform("uFar", farL.x, farL.y, farR.x, farR.y)
+        shader.setFloatUniform("uStop", if (stop) 1f else 0f)
+        shader.setFloatUniform("uBottom", bottom)
+        shader.setFloatUniform("uContrast", if (enhanced) 1f else 0f)
+        shader.setFloatUniform("uInvert", if (inverted) 1f else 0f)
+        drawRect(brush = brush, topLeft = region.topLeft, size = region.size)
     }
-    shader.bindScene(pipeline, backdrop, size)
-    shader.setFloatUniform("uNear", left.x, left.y, right.x, right.y)
-    shader.setFloatUniform("uMid", midL.x, midL.y, midR.x, midR.y)
-    shader.setFloatUniform("uFar", farL.x, farL.y, farR.x, farR.y)
-    shader.setFloatUniform("uStop", if (stop) 1f else 0f)
-    shader.setFloatUniform("uBottom", bottom)
-    shader.setFloatUniform("uContrast", if (enhanced) 1f else 0f)
-    shader.setFloatUniform("uInvert", if (inverted) 1f else 0f)
-    drawRect(brush = brush, topLeft = region.topLeft, size = region.size)
+    if (stop) {
+        val pad = Offset(6.dp.toPx(), 0f)
+        val stopCol = if (inverted) Color(0xFF005B88) else Color(0xFF7DD8FF)
+        drawLine(stopCol.copy(alpha = 0.30f), farL - pad, farR + pad, strokeWidth = 7.5.dp.toPx())
+        drawLine(stopCol, farL - pad, farR + pad, strokeWidth = 3.2.dp.toPx())
+    }
 }
 
 /**

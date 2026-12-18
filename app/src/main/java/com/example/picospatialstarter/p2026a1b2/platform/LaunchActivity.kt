@@ -31,6 +31,16 @@ class LaunchActivity : SpatialLaunchActivity() {
 
     private fun normalizeSystemVoiceIntent(intent: Intent?) {
         if (intent == null) return
+        val menuAction = intent.getStringExtra("blind_assist_menu")?.trim()?.lowercase()
+        if (!menuAction.isNullOrEmpty()) {
+            when (menuAction) {
+                "toggle" -> VoiceHardwareBridge.emitMenuToggle()
+                "left", "prev" -> VoiceHardwareBridge.emitMenuMove(-1)
+                "right", "next" -> VoiceHardwareBridge.emitMenuMove(1)
+                "confirm", "select" -> VoiceHardwareBridge.emitMenuConfirm()
+            }
+            intent.removeExtra("blind_assist_menu")
+        }
         val action = intent.action.orEmpty()
         val assistant = action == Intent.ACTION_VOICE_COMMAND || action == Intent.ACTION_ASSIST
         val query = if (assistant) {
@@ -46,22 +56,7 @@ class LaunchActivity : SpatialLaunchActivity() {
 
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-            when (event.keyCode) {
-                KeyEvent.KEYCODE_VOICE_ASSIST,
-                KeyEvent.KEYCODE_HEADSETHOOK,
-                KeyEvent.KEYCODE_MEDIA_RECORD,
-                KeyEvent.KEYCODE_SEARCH,
-                KeyEvent.KEYCODE_BUTTON_X,
-                KeyEvent.KEYCODE_BUTTON_Y,
-                KeyEvent.KEYCODE_BUTTON_A,
-                KeyEvent.KEYCODE_BUTTON_B,
-                -> {
-                    VoiceHardwareBridge.emitHardwarePtt()
-                    return true
-                }
-            }
-        }
+        if (VoiceHardwareBridge.handleKeyEvent(event)) return true
         return super.dispatchKeyEvent(event)
     }
 }

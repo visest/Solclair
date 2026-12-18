@@ -35,6 +35,7 @@ sealed interface VoiceCommandIntent {
     data class SetVoiceMuted(val muted: Boolean) : VoiceCommandIntent
     data class SetAcousticProfile(val profile: AcousticProfile) : VoiceCommandIntent
     data class SetInspectorOpen(val open: Boolean) : VoiceCommandIntent
+    data class SetControlMenuOpen(val open: Boolean) : VoiceCommandIntent
     data object NextDemoScene : VoiceCommandIntent
 }
 
@@ -336,7 +337,13 @@ object VoiceCommandParser {
             return VoiceCommandIntent.SetAcousticProfile(AcousticProfile.STANDARD) to "标准声呐引导"
         }
 
-        // 13. Inspector Drawer & Demo Scene Switching
+        // 13. Control Menu, Inspector Drawer & Demo Scene Switching
+        if (containsAny(cmd, "关闭菜单", "收起菜单", "隐藏菜单", "关闭控制", "收起控制", "隐藏控制", "关闭底栏", "收起底栏")) {
+            return VoiceCommandIntent.SetControlMenuOpen(false) to "控制已收起"
+        }
+        if (containsAny(cmd, "打开菜单", "呼出菜单", "显示菜单", "展开菜单", "打开控制", "呼出控制", "显示控制", "展开控制", "打开底栏", "呼出底栏")) {
+            return VoiceCommandIntent.SetControlMenuOpen(true) to "控制已打开"
+        }
         if (containsAny(cmd, "关闭检视", "收起检视", "关闭调试", "收起面板")) {
             return VoiceCommandIntent.SetInspectorOpen(false) to "检视窗已收起"
         }

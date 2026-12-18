@@ -64,6 +64,8 @@ private struct Ios26GlassEffectContainer<Content: View>: View {
 private struct Ios26LiquidGlassModifier: ViewModifier {
     let cornerRadius: CGFloat
     let style: Ios26LiquidGlassStyle
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     private var tint: Color {
         switch style {
@@ -77,47 +79,123 @@ private struct Ios26LiquidGlassModifier: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            switch style {
-            case .regular:
-                content.glassEffect(.regular, in: shape)
-            case .regularInteractive:
-                content.glassEffect(.regular.interactive(), in: shape)
-            case .deepContrastSmoke, .tintMint:
-                content.glassEffect(.regular.tint(tint), in: shape)
-            case .voice:
-                content.glassEffect(.regular.interactive(), in: Circle())
-            case .tintCoral:
-                content.glassEffect(.regular.tint(tint).interactive(), in: Circle())
-            }
+        if reduceTransparency {
+            solidAccessibleSurface(content)
         } else {
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                switch style {
+                case .regular:
+                    content.glassEffect(.regular, in: shape)
+                case .regularInteractive:
+                    content.glassEffect(.regular.interactive(), in: shape)
+                case .deepContrastSmoke, .tintMint:
+                    content.glassEffect(.regular.tint(tint), in: shape)
+                case .voice:
+                    content.glassEffect(.regular.interactive(), in: Circle())
+                case .tintCoral:
+                    content.glassEffect(.regular.tint(tint).interactive(), in: Circle())
+                }
+            } else {
+                fallback(content)
+            }
+            #else
             fallback(content)
+            #endif
         }
-        #else
-        fallback(content)
-        #endif
     }
 
     private var shape: RoundedRectangle {
         RoundedRectangle(cornerRadius: cornerRadius, style: cornerRadius >= 100 ? .circular : .continuous)
     }
 
+    private func solidAccessibleSurface(_ content: Content) -> some View {
+        let highContrast = colorSchemeContrast == .increased
+        let fill: Color = (style == .tintCoral)
+            ? Color(red: 0.72, green: 0.14, blue: 0.24)
+            : Color(red: 0.06, green: 0.08, blue: 0.12)
+        return content
+            .background(fill, in: shape)
+            .overlay {
+                shape.strokeBorder(
+                    Color.white.opacity(highContrast ? 0.92 : 0.62),
+                    lineWidth: highContrast ? 2.0 : 1.2
+                )
+                .allowsHitTesting(false)
+            }
+    }
+
     private func fallback(_ content: Content) -> some View {
-        content
+        let highContrast = colorSchemeContrast == .increased
+        return content
             .background(tint, in: shape)
             .background(.ultraThinMaterial, in: shape)
             .overlay {
                 shape.strokeBorder(
                     LinearGradient(
-                        colors: [.white.opacity(0.74), .white.opacity(0.07), .cyan.opacity(0.06), .white.opacity(0.52)],
+                        colors: [.white.opacity(highContrast ? 0.95 : 0.74), .white.opacity(0.07), .cyan.opacity(0.06), .white.opacity(highContrast ? 0.80 : 0.52)],
                         startPoint: .topLeading, endPoint: .bottomTrailing
                     ),
-                    lineWidth: 0.6
+                    lineWidth: highContrast ? 1.5 : 0.6
                 )
                 .allowsHitTesting(false)
             }
             .shadow(color: .black.opacity(0.12), radius: 9, y: 4)
+    }
+}
+
+private struct PadRotorObstacleEntry: Identifiable {
+    let id: String
+    let rect: CGRect
+    let spokenSummary: String
+}
+
+/// Captures genuine two-finger single-tap gestures on iPad without swallowing single-finger ARKit taps.
+private struct TwoFingerSingleTapCatcher: UIViewRepresentable {
+    let isEnabled: Bool
+    let onTwoFingerTap: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onTwoFingerTap: onTwoFingerTap)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = PassthroughTouchView()
+        view.backgroundColor = .clear
+        let recognizer = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
+        recognizer.numberOfTouchesRequired = 2
+        recognizer.numberOfTapsRequired = 1
+        recognizer.cancelsTouchesInView = false
+        view.addGestureRecognizer(recognizer)
+        context.coordinator.recognizer = recognizer
+        recognizer.isEnabled = isEnabled
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.onTwoFingerTap = onTwoFingerTap
+        context.coordinator.recognizer?.isEnabled = isEnabled
+    }
+
+    final class PassthroughTouchView: UIView {
+        override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+            super.point(inside: point, with: event)
+        }
+    }
+
+    final class Coordinator: NSObject {
+        var onTwoFingerTap: () -> Void
+        weak var recognizer: UITapGestureRecognizer?
+
+        init(onTwoFingerTap: @escaping () -> Void) {
+            self.onTwoFingerTap = onTwoFingerTap
+        }
+
+        @objc func handleTap(_ sender: UITapGestureRecognizer) {
+            if sender.state == .ended {
+                onTwoFingerTap()
+            }
+        }
     }
 }
 
@@ -133,6 +211,10 @@ private extension View {
 struct PadAssistMainView: View {
     @StateObject private var vm = PadAssistViewModel()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.legibilityWeight) private var legibilityWeight
     @Environment(\.colorScheme) private var colorScheme
     @Namespace private var tierSelection
     @State private var tapOcrMode: Bool = true
@@ -146,15 +228,25 @@ struct PadAssistMainView: View {
         currentTier == .lowVision || currentTier == .severeDark
     }
 
+    private var isSevereDarkMode: Bool {
+        currentTier == .severeDark || vm.uiState?.viewerMode == .severeDarkIsolation
+    }
+
+    private var effectiveBrightPhase: Bool {
+        reduceMotion ? true : vm.slowPulseBrightPhase
+    }
+
     private var barGlassStyle: Ios26LiquidGlassStyle {
-        isFoamBlockMode ? .regular : .regularInteractive
+        isFoamBlockMode ? .deepContrastSmoke : .regularInteractive
     }
 
     private var backgroundDarkenAlpha: Double {
-        if currentTier == .severeDark || vm.uiState?.viewerMode == .severeDarkIsolation {
-            return min(max(Double(vm.uiState?.enhancementConfig.backgroundDimAlpha ?? 0.90), 0.88), 0.92)
+        let boost = colorSchemeContrast == .increased ? 0.01 : 0.0
+        if isSevereDarkMode {
+            let base = max(0.95, Double(vm.uiState?.enhancementConfig.backgroundDimAlpha ?? 0.95))
+            return min(max(base + boost, 0.94), 0.96)
         } else if currentTier == .lowVision {
-            return 0.75
+            return min(0.84, 0.75 + (colorSchemeContrast == .increased ? 0.05 : 0.0))
         } else if vm.uiState?.targetSearchCategory != nil {
             return 0.76
         } else {
@@ -166,7 +258,55 @@ struct PadAssistMainView: View {
         !isFoamBlockMode && vm.drawerExpanded
     }
 
+    private var showBottomDock: Bool {
+        !isFoamBlockMode || vm.foamDockRevealed || vm.isVoiceOverRunning
+    }
+
+    private var rotorEntries: [PadRotorObstacleEntry] {
+        var entries: [PadRotorObstacleEntry] = []
+        let hazards = (vm.uiState?.hazards ?? [])
+            .filter { $0.risk != .unknown && ($0.risk != .low || $0.semantic == .human) }
+            .sorted { a, b in
+                if (a.risk == .critical) != (b.risk == .critical) { return a.risk == .critical }
+                return a.distanceM < b.distanceM
+            }
+            .prefix(6)
+        for h in hazards {
+            let dir = SpatialMath.shared.describeTerseDirectionZh(azimuthDeg: h.azimuthDeg)
+            let name = h.semantic == .human ? "行人" : (h.label ?? h.semantic.displayNameZh)
+            let riskTag = h.risk == .critical ? "，紧急" : (h.risk == .warn ? "，注意" : "")
+            let r = h.imageRoi.map {
+                CGRect(x: CGFloat($0.left), y: CGFloat($0.top), width: CGFloat($0.right - $0.left), height: CGFloat($0.bottom - $0.top))
+            } ?? CGRect(x: 0.45, y: 0.45, width: 0.1, height: 0.1)
+            entries.append(
+                PadRotorObstacleEntry(
+                    id: "rotor_hz_\(h.id)",
+                    rect: r,
+                    spokenSummary: String(format: "%@ %@ %.1f 米%@", dir, name, h.distanceM, riskTag)
+                )
+            )
+        }
+        for s in (vm.uiState?.salient2DDetections ?? []).prefix(3) {
+            let dist = s.estimatedDistanceM.map { String(format: " %.1f 米", $0.floatValue) } ?? ""
+            let r = CGRect(
+                x: CGFloat(s.roi.left),
+                y: CGFloat(s.roi.top),
+                width: CGFloat(max(0.05, s.roi.right - s.roi.left)),
+                height: CGFloat(max(0.05, s.roi.bottom - s.roi.top))
+            )
+            entries.append(
+                PadRotorObstacleEntry(
+                    id: "rotor_sign_\(s.category.name)",
+                    rect: r,
+                    spokenSummary: "\(s.category.displayNameZh)\(dist)"
+                )
+            )
+        }
+        return entries
+    }
+
     var body: some View {
+        let currentRotorEntries = rotorEntries
         ZStack {
             // 1. Full-Bleed Spatial Stage
             fullBleedSpatialStage
@@ -175,8 +315,46 @@ struct PadAssistMainView: View {
                 .onTapGesture(count: 2) {
                     vm.triggerVoicePushToTalk(source: .screenPtt)
                 }
+                .overlay {
+                    if isFoamBlockMode && !vm.isVoiceOverRunning {
+                        TwoFingerSingleTapCatcher(isEnabled: true) {
+                            vm.toggleFoamDock()
+                        }
+                        .ignoresSafeArea()
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("见晴空间实景视图")
+                .accessibilityHint(vm.isVoiceOverRunning ? "双指连点两下说话；使用转子切换障碍物或操作" : "双指轻点打开或收起控制栏")
+                .accessibilityAction(named: "播报前方路况") { vm.speakImmediateSceneBrief() }
+                .accessibilityAction(named: "切换弱视模式") { vm.setUserTier(.lowVision) }
+                .accessibilityAction(named: "切换压黑模式") { vm.setUserTier(.severeDark) }
+                .accessibilityAction(named: "切换全盲模式") { vm.setUserTier(.totallyBlind) }
+                .accessibilityAction(named: "切换健全模式") { vm.setUserTier(.sighted) }
+                .accessibilityAction(named: "切换双焦点放大镜") { vm.toggleOrCycleBioptic() }
+                .accessibilityAction(named: "切换步行导航") { vm.toggleSimulatedAmapRoute() }
 
-            // 2. iOS 26 `GlassEffectContainer` HUD Layer (Sibling Floating Islands, Zero Nested Glass Cards)
+            if vm.isVoiceOverRunning {
+                GeometryReader { geo in
+                    ForEach(currentRotorEntries) { item in
+                        Color.clear
+                            .frame(
+                                width: max(32, item.rect.width * geo.size.width),
+                                height: max(32, item.rect.height * geo.size.height)
+                            )
+                            .position(
+                                x: item.rect.midX * geo.size.width,
+                                y: item.rect.midY * geo.size.height
+                            )
+                            .accessibilityElement()
+                            .accessibilityLabel(item.spokenSummary)
+                            .id(item.id)
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+
+            // 2. iOS 26 `GlassEffectContainer` HUD Layer
             VStack(spacing: 0) {
                 ios26TopBar
                     .padding(.horizontal, 20)
@@ -210,21 +388,33 @@ struct PadAssistMainView: View {
 
                 Spacer()
 
-                ios26BottomToolbar
-                    .padding(.horizontal, 18)
-                    .padding(.bottom, 14)
+                if showBottomDock {
+                    ios26BottomToolbar
+                        .padding(.horizontal, 18)
+                        .padding(.bottom, 14)
+                        .transition(.opacity)
+                }
             }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
 
             if vm.fullScreenLightVisor {
                 FullScreenLightVisorOverlay(
                     grid: vm.uiState?.lightPerceptionGrid,
-                    brightPhase: vm.slowPulseBrightPhase,
+                    brightPhase: effectiveBrightPhase,
                     announcement: vm.uiState?.lastRecognition?.summaryText ?? vm.uiState?.lastAnnouncement ?? "",
                     onExit: { vm.toggleFullScreenLightVisor() }
                 )
             }
         }
+        .accessibilityRotor("障碍物", entries: currentRotorEntries, entryID: \.id, entryLabel: \.spokenSummary)
+        .accessibilityAction(.magicTap) {
+            vm.triggerVoicePushToTalk(source: .screenPtt)
+        }
+        .accessibilityAction(.escape) {
+            _ = vm.handleAccessibilityEscape()
+        }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: showTesterDrawer)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: showBottomDock)
         .sheet(isPresented: $vm.showCloudSettings) {
             CloudAndAmapSettingsSheet(vm: vm)
         }
@@ -300,6 +490,7 @@ struct PadAssistMainView: View {
                     Image(uiImage: camImg)
                         .resizable()
                         .scaledToFill()
+                        .saturation(isSevereDarkMode ? 0.25 : 1.0)
                         .frame(width: geo.size.width, height: geo.size.height)
                         .clipped()
                 }
@@ -327,11 +518,14 @@ struct PadAssistMainView: View {
                     pointing: lost ? nil : vm.uiState?.pointingTarget?.roi,
                     walkway: lost ? nil : vm.uiState?.walkableOverlay,
                     elevations: lost ? [] : vm.uiState?.elevationMarkers ?? [],
+                    rangefinder: currentTier == .sighted ? vm.uiState?.rangefinder : nil,
                     dim: backgroundDarkenAlpha,
                     crystalline: isFoamBlockMode,
                     profile: profile,
                     inspector: showTesterDrawer,
-                    lens: isFoamBlockMode && (vm.biopticLensOpen || vm.uiState?.pointingTarget != nil)
+                    lens: isFoamBlockMode && (vm.biopticLensOpen || vm.uiState?.pointingTarget != nil),
+                    highContrast: colorSchemeContrast == .increased,
+                    differentiateWithoutColor: differentiateWithoutColor
                 )
             }
             .allowsHitTesting(false)
@@ -366,22 +560,36 @@ struct PadAssistMainView: View {
         let leftCue: String = {
             if voiceListening { return "正在聆听指令" }
             if trackingLost { return "追踪丢失" }
+            if let engineNotice = vm.uiState?.speechEngineNotice, primary?.risk != .critical,
+               vm.uiState?.elevationMarkers.isEmpty != false { return engineNotice }
             if let notice = vm.uiState?.speechRateNotice, primary?.risk != .critical,
                vm.uiState?.elevationMarkers.isEmpty != false { return notice }
             switch currentTier {
             case .sighted:
-                if let rf = vm.uiState?.rangefinder, let span = rf.measuredSpanM?.floatValue {
+                if let rf = vm.uiState?.rangefinder, rf.enabled, let span = rf.measuredSpanM?.floatValue {
                     return String(format: "净宽 %.2f m", span)
                 }
                 if let rf = vm.uiState?.rangefinder, rf.enabled, let s = rf.slantDistanceM?.floatValue {
                     return String(format: "中心距 %.1f m", s)
                 }
-                return "空间感知"
+                if let nav, navActive {
+                    return "\(nav.maneuver.arrowSymbol) \(nav.distanceToManeuverM) m \(nav.maneuver.labelZh)"
+                }
+                if let sim = vm.uiState?.visionImpairmentSim, sim != .off {
+                    return sim.labelZh
+                }
+                return ""
             case .totallyBlind:
                 let pitch = primary.map {
                     Int(FeedbackEventSpatialBeep.companion.defaultPitchForDistance(distanceM: $0.distanceM, risk: $0.risk))
-                } ?? 440
-                return "\(pitch) Hz"
+                } ?? Int(vm.uiState?.lastSpatialBeepPitchHz ?? 440)
+                let tierZh = FeedbackEventSpatialBeep.companion.pitchTierLabelZh(pitchHz: Int32(pitch))
+                if let h = primary {
+                    let dir = SpatialMath.shared.describeTerseDirectionZh(azimuthDeg: h.azimuthDeg)
+                    let kind = h.semantic == .human ? "行人" : (h.label ?? h.semantic.displayNameZh)
+                    return String(format: "%@ %@ %.1f m · %@", dir, kind, h.distanceM, tierZh)
+                }
+                return "前方畅通 · 声呐待机"
             default:
                 if let cat = vm.uiState?.targetSearchCategory { return "寻物 · \(cat.labelZh)" }
                 if let h = primary {
@@ -393,9 +601,21 @@ struct PadAssistMainView: View {
         }()
 
         let rightCue: String? = {
-            if voiceListening { return nil }
+            if voiceListening || leftCue.isEmpty { return nil }
             if trackingLost { return "暂停感知" }
-            if currentTier == .totallyBlind { return vm.uiState?.lastAnnouncement }
+            if currentTier == .totallyBlind {
+                let text = vm.uiState?.lastAnnouncement ?? ""
+                return (text.isEmpty || text == "系统就绪") ? nil : String(text.prefix(12))
+            }
+            if currentTier == .sighted {
+                if let nav, navActive, !leftCue.contains(nav.maneuver.labelZh) {
+                    return "\(nav.maneuver.arrowSymbol) \(nav.distanceToManeuverM) m \(nav.maneuver.labelZh)"
+                }
+                if let sim = vm.uiState?.visionImpairmentSim, sim != .off, leftCue != sim.labelZh {
+                    return sim.labelZh
+                }
+                return nil
+            }
             if isFoamBlockMode && topSign?.category == .trafficLightRed { return "红灯" }
             if let nav, navActive { return "\(nav.maneuver.arrowSymbol) \(nav.distanceToManeuverM)m \(nav.maneuver.labelZh)" }
             if isFoamBlockMode, let elev = vm.uiState?.elevationMarkers.first { return "高差 \(elev.heightText)" }
@@ -406,34 +626,62 @@ struct PadAssistMainView: View {
             return nil
         }()
 
+        let dotFill: Color = {
+            if voiceListening || primary?.risk == .critical || (!currentTier.isSighted && topSign?.category == .trafficLightRed) {
+                return .pink
+            }
+            if isFoamBlockMode || trackingLost { return .yellow }
+            return .mint
+        }()
+
         return Button {
             vm.triggerVoicePushToTalk(source: .screenPtt)
         } label: {
-            HStack(spacing: 8) {
+            if leftCue.isEmpty {
                 Circle()
-                    .fill(voiceListening || topSign?.category == .trafficLightRed ? Color.pink : (isFoamBlockMode || trackingLost ? Color.yellow : Color.mint))
-                    .frame(width: 5.5, height: 5.5)
-                Text(leftCue)
-                    .font(.subheadline.weight(isFoamBlockMode ? .bold : .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                if let rightCue, !rightCue.isEmpty {
-                    Rectangle().fill(Color.white.opacity(0.22)).frame(width: 0.75, height: 11)
-                    Text(rightCue)
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(isFoamBlockMode ? Color(red: 1.0, green: 0.94, blue: 0.68) : .white.opacity(0.9))
+                    .fill(dotFill)
+                    .frame(width: 6, height: 6)
+                    .frame(width: 28, height: 28)
+                    .ios26LiquidGlass(cornerRadius: 100, style: .regularInteractive)
+                    .environment(\.colorScheme, .dark)
+                    .contentShape(Circle())
+            } else {
+                HStack(spacing: 8) {
+                    ZStack {
+                        if currentTier == .totallyBlind {
+                            Circle()
+                                .stroke(dotFill.opacity(vm.blindBeatActive ? 0.80 : 0.28), lineWidth: vm.blindBeatActive ? 2.0 : 1.1)
+                                .frame(width: vm.blindBeatActive ? 16 : 12, height: vm.blindBeatActive ? 16 : 12)
+                                .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: vm.blindBeatActive)
+                        }
+                        Circle()
+                            .fill(dotFill)
+                            .frame(width: isFoamBlockMode ? 8 : 5.5, height: isFoamBlockMode ? 8 : 5.5)
+                    }
+                    Text(leftCue)
+                        .font((isFoamBlockMode ? Font.headline : Font.subheadline).weight(isFoamBlockMode || legibilityWeight == .bold ? .bold : .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
                         .lineLimit(1)
+                    if let rightCue, !rightCue.isEmpty {
+                        Rectangle().fill(Color.white.opacity(0.22)).frame(width: 0.75, height: 12)
+                        Text(rightCue)
+                            .font((isFoamBlockMode ? Font.subheadline : Font.footnote).weight(.semibold))
+                            .foregroundStyle(isFoamBlockMode ? Color(red: 1.0, green: 0.94, blue: 0.68) : .white.opacity(0.9))
+                            .lineLimit(1)
+                    }
                 }
+                .padding(.horizontal, isFoamBlockMode ? 18 : 14)
+                .padding(.vertical, isFoamBlockMode ? 9 : 6)
+                .ios26LiquidGlass(cornerRadius: 100, style: isFoamBlockMode ? .deepContrastSmoke : .regularInteractive)
+                .environment(\.colorScheme, .dark)
+                .frame(minHeight: isFoamBlockMode ? 50 : 44)
+                .contentShape(Capsule())
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 6)
-            .ios26LiquidGlass(cornerRadius: 100, style: isFoamBlockMode ? .deepContrastSmoke : .regularInteractive)
-            .environment(\.colorScheme, .dark)
-            .frame(minHeight: 44)
-            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(leftCue.isEmpty ? "语音指令" : "\(leftCue)\(rightCue.map { "，\($0)" } ?? "")")
+        .accessibilityInputLabels(["语音", "说话", "语音指令"])
         .accessibilityHint("按下说出语音指令")
     }
 
@@ -446,96 +694,147 @@ struct PadAssistMainView: View {
         let pttActive = (voiceState == .pttActive || voiceState == .commandWindow)
         let profile = vm.uiState?.enhancementConfig.clinicalProfile ?? .yellowOnBlack
 
-        let tiers: [(AssistUserTier, String)] = [
-            (.sighted, "健全"),
-            (.lowVision, "弱视"),
-            (.severeDark, "压黑"),
-            (.totallyBlind, "全盲")
+        let tiers: [(AssistUserTier, String, [String])] = [
+            (.sighted, "健全", ["健全", "健全模式", "正常视野"]),
+            (.lowVision, "弱视", ["弱视", "弱视模式", "视觉增强"]),
+            (.severeDark, "压黑", ["压黑", "压黑模式", "重度压黑"]),
+            (.totallyBlind, "全盲", ["全盲", "全盲模式", "导盲模式"])
         ]
 
         let darkBar = isFoamBlockMode || colorScheme == .dark
-        let modes = HStack(spacing: 0) {
+        let modes = HStack(spacing: isFoamBlockMode ? 2 : 0) {
             ForEach(tiers, id: \.1) { item in
                 let selected = currentTier == item.0
                 Button {
                     vm.setUserTier(item.0)
                 } label: {
                     Text(item.1)
-                        .font(.body.weight(selected ? .semibold : .medium))
+                        .font((isFoamBlockMode ? Font.title3 : Font.body).weight(selected || isFoamBlockMode ? .bold : .medium))
                         .lineLimit(1)
-                        .foregroundStyle(selected && !darkBar ? Color(red: 0, green: 0.29, blue: 0.66) : Color.primary)
-                        .frame(minWidth: 52, minHeight: 44)
+                        .foregroundStyle(
+                            isFoamBlockMode
+                                ? (selected ? Color.black : Color.white)
+                                : (selected && !darkBar ? Color(red: 0, green: 0.29, blue: 0.66) : Color.primary)
+                        )
+                        .frame(minWidth: isFoamBlockMode ? 68 : 52, minHeight: isFoamBlockMode ? 56 : 44)
                         .background {
                             if selected {
-                                Capsule().fill(Color.white.opacity(darkBar ? 0.22 : 0.56))
+                                Capsule().fill(isFoamBlockMode ? Color(red: 1.0, green: 0.92, blue: 0.41) : Color.white.opacity(darkBar ? 0.22 : 0.56))
                                     .matchedGeometryEffect(id: "tier", in: tierSelection)
                             }
                         }
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("\(item.1)模式")
+                .accessibilityInputLabels(item.2)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
-        .padding(4)
+        .padding(isFoamBlockMode ? 5 : 4)
         .ios26LiquidGlass(cornerRadius: 100, style: barGlassStyle)
         .animation(reduceMotion ? nil : .spring(duration: 0.30, bounce: 0.08), value: currentTier)
 
-        let tools = HStack(spacing: 0) {
+        let tools = HStack(spacing: isFoamBlockMode ? 4 : 0) {
             if currentTier == .sighted {
-                unifiedToolItem(systemName: "ruler", caption: "测距", selected: vm.uiState?.rangefinder.enabled == true) {
+                unifiedToolItem(
+                    systemName: "ruler", caption: "测距", showVisibleCaption: true,
+                    inputLabels: ["测距", "激光测距"],
+                    selected: vm.uiState?.rangefinder.enabled == true
+                ) {
                     vm.toggleRangefinder()
                 }
-                unifiedToolItem(systemName: "location.north", caption: "导航", selected: navActive) {
+                unifiedToolItem(
+                    systemName: "location.north", caption: "导航", showVisibleCaption: true,
+                    inputLabels: ["导航", "步行导航"],
+                    selected: navActive
+                ) {
                     vm.toggleSimulatedAmapRoute()
                 }
-                unifiedToolItem(systemName: "circle.hexagongrid", caption: vm.uiState?.visionImpairmentSim == .off ? "仿真" : "视障", selected: vm.uiState?.visionImpairmentSim != .off) {
+                unifiedToolItem(
+                    systemName: "circle.hexagongrid", caption: "模拟", showVisibleCaption: true,
+                    inputLabels: ["模拟", "仿真", "视障模拟"],
+                    selected: vm.uiState?.visionImpairmentSim != .off
+                ) {
                     vm.cycleVisionImpairmentSim()
                 }
-                unifiedToolItem(systemName: "sidebar.right", caption: showTesterDrawer ? "收起" : "检视", selected: showTesterDrawer) {
+                unifiedToolItem(
+                    systemName: "sidebar.right", caption: "检视", showVisibleCaption: true,
+                    inputLabels: ["检视", "空间检视", "面板"],
+                    selected: showTesterDrawer
+                ) {
                     vm.toggleDrawer()
                 }
             } else if isFoamBlockMode {
                 let magText = vm.biopticLensOpen ? "\(vm.uiState?.enhancementConfig.biopticZoomFactor ?? 2)×镜" : "放大"
-                unifiedToolItem(systemName: "magnifyingglass", caption: magText, selected: vm.biopticLensOpen, warmTint: true) {
+                unifiedToolItem(
+                    systemName: "magnifyingglass", caption: magText, enlarged: true,
+                    inputLabels: ["放大", "放大镜", "双焦点"],
+                    selected: vm.biopticLensOpen, warmTint: true
+                ) {
                     vm.toggleOrCycleBioptic()
                 }
-                unifiedToolItem(systemName: "circle.lefthalf.filled", caption: profile.shortTagZh, selected: profile != .yellowOnBlack, warmTint: true) {
+                unifiedToolItem(
+                    systemName: "circle.lefthalf.filled", caption: profile.shortTagZh, enlarged: true,
+                    inputLabels: ["配色", "切换配色", "对比度"],
+                    selected: profile != .yellowOnBlack, warmTint: true
+                ) {
                     vm.cycleClinicalColor()
                 }
-                unifiedToolItem(systemName: "eye", caption: vm.uiState?.enhancementConfig.lowVisionSubType.shortTagZh ?? "轮廓", selected: vm.uiState?.enhancementConfig.lowVisionSubType != .contrastGlare, warmTint: true) {
+                unifiedToolItem(
+                    systemName: "eye", caption: vm.uiState?.enhancementConfig.lowVisionSubType.shortTagZh ?? "轮廓", enlarged: true,
+                    inputLabels: ["轮廓", "低视力类型", "视野模式"],
+                    selected: vm.uiState?.enhancementConfig.lowVisionSubType != .contrastGlare, warmTint: true
+                ) {
                     vm.cycleLowVisionSubType()
                 }
-                unifiedToolItem(systemName: "sparkles", caption: vm.uiState?.targetSearchCategory?.labelZh ?? "寻物", selected: vm.uiState?.targetSearchCategory != nil, warmTint: true) {
+                unifiedToolItem(
+                    systemName: "sparkles", caption: vm.uiState?.targetSearchCategory?.labelZh ?? "寻物", enlarged: true,
+                    inputLabels: ["寻物", "找东西", "搜索"],
+                    selected: vm.uiState?.targetSearchCategory != nil, warmTint: true
+                ) {
                     vm.cycleTargetSearch()
                 }
             } else {
-                unifiedToolItem(systemName: "speaker.wave.2.fill", caption: "播报", selected: true) {
+                unifiedToolItem(
+                    systemName: "speaker.wave.2.fill", caption: "播报",
+                    inputLabels: ["播报", "播报路况"],
+                    selected: true
+                ) {
                     vm.speakImmediateSceneBrief()
                 }
-                unifiedToolItem(systemName: "doc.text.viewfinder", caption: vm.videoAutoPointAtSign ? "读字开" : "读字", selected: vm.videoAutoPointAtSign) {
+                unifiedToolItem(
+                    systemName: "doc.text.viewfinder", caption: vm.videoAutoPointAtSign ? "读字开" : "读字",
+                    inputLabels: ["读字", "文字识别", "指向识读"],
+                    selected: vm.videoAutoPointAtSign
+                ) {
                     vm.toggleVideoAutoPoint()
                 }
-                unifiedToolItem(systemName: "location.north.fill", caption: "导航", selected: navActive) {
+                unifiedToolItem(
+                    systemName: "location.north.fill", caption: "导航",
+                    inputLabels: ["导航", "步行导航"],
+                    selected: navActive
+                ) {
                     vm.toggleSimulatedAmapRoute()
                 }
             }
         }
-        .padding(4)
+        .padding(isFoamBlockMode ? 5 : 4)
         .ios26LiquidGlass(cornerRadius: 100, style: barGlassStyle)
 
         let voice = Button {
             vm.triggerVoicePushToTalk(source: .screenPtt)
         } label: {
             Image(systemName: pttActive ? "waveform" : "mic.fill")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(pttActive ? Color.white : Color.primary)
-                .frame(width: 52, height: 52)
+                .font((isFoamBlockMode ? Font.title2 : Font.title3).weight(.bold))
+                .foregroundStyle(pttActive ? Color.white : (isFoamBlockMode ? Color(red: 1.0, green: 0.92, blue: 0.41) : Color.primary))
+                .frame(width: isFoamBlockMode ? 64 : 52, height: isFoamBlockMode ? 64 : 52)
                 .contentShape(Circle())
-                .ios26LiquidGlass(cornerRadius: 100, style: pttActive ? .tintCoral : .voice)
+                .ios26LiquidGlass(cornerRadius: 100, style: pttActive ? .tintCoral : (isFoamBlockMode ? .deepContrastSmoke : .voice))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(pttActive ? "正在聆听指令" : "语音指令")
+        .accessibilityInputLabels(["语音", "说话", "麦克风", "语音指令"])
 
         return Ios26GlassEffectContainer(spacing: 6) {
             ViewThatFits(in: .horizontal) {
@@ -560,27 +859,44 @@ struct PadAssistMainView: View {
     private func unifiedToolItem(
         systemName: String,
         caption: String,
+        showVisibleCaption: Bool = false,
+        enlarged: Bool = false,
+        inputLabels: [String] = [],
         selected: Bool,
         warmTint: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 19, weight: .medium))
-                .foregroundStyle(.primary)
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
-                .overlay(alignment: .bottom) {
-                    if selected {
-                        Circle()
-                            .fill(warmTint ? Color.yellow : (colorScheme == .dark ? .mint : .teal))
-                            .frame(width: 4, height: 4)
-                            .padding(.bottom, 3)
-                    }
+            if showVisibleCaption {
+                VStack(spacing: 1) {
+                    Image(systemName: systemName)
+                        .font(.system(size: 15.5, weight: selected ? .semibold : .medium))
+                    Text(caption)
+                        .font(.system(size: 10, weight: selected ? .bold : .semibold))
+                        .lineLimit(1)
                 }
+                .foregroundStyle(.primary)
+                .frame(width: 52, height: 44)
+                .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            } else {
+                Image(systemName: systemName)
+                    .font(.system(size: enlarged ? 24 : 19, weight: enlarged ? .bold : .medium))
+                    .foregroundStyle(enlarged && selected ? Color(red: 1.0, green: 0.92, blue: 0.41) : .primary)
+                    .frame(width: enlarged ? 60 : 44, height: enlarged ? 56 : 44)
+                    .contentShape(Circle())
+                    .overlay(alignment: .bottom) {
+                        if selected {
+                            Capsule()
+                                .fill(warmTint ? Color.yellow : (colorScheme == .dark ? .mint : .teal))
+                                .frame(width: enlarged ? 16 : 4, height: enlarged ? 4.5 : 4)
+                                .padding(.bottom, enlarged ? 4 : 3)
+                        }
+                    }
+            }
         }
         .buttonStyle(.plain)
         .accessibilityLabel(caption)
+        .accessibilityInputLabels(inputLabels.isEmpty ? [caption] : inputLabels)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -719,7 +1035,7 @@ struct PadAssistMainView: View {
             LightMatrixGridView(
                 grid: vm.uiState?.lightPerceptionGrid,
                 enabled: vm.uiState?.enhancementConfig.enableLightPerceptionBlocks == true,
-                brightPhase: vm.slowPulseBrightPhase
+                brightPhase: effectiveBrightPhase
             )
             .frame(height: 90)
         }
@@ -840,15 +1156,20 @@ struct PadAssistMainView: View {
                     sheetInlineChip(label: "快一点") { vm.adjustSpeechRate(1) }
                 }
                 HStack(spacing: 6) {
+                    sheetInlineChip(label: vm.startupVoiceHintEnabled ? "启动提示:开" : "启动提示:关", selected: vm.startupVoiceHintEnabled) {
+                        vm.toggleStartupVoiceHint()
+                    }
+                    let isCloud = vm.uiState?.recognitionMode == .hybridCloud
+                    sheetInlineChip(label: isCloud ? "AI:云增强" : "AI:离线Vision") {
+                        vm.toggleRecognitionMode()
+                    }
+                }
+                HStack(spacing: 6) {
                     sheetInlineChip(label: vm.uiState?.acousticProfile.displayNameZh ?? "安静防扰") {
                         vm.cycleAcousticProfile()
                     }
                     sheetInlineChip(label: vm.uiState?.voiceMuted == true ? "已静音" : "声音开", selected: vm.uiState?.voiceMuted != true) {
                         vm.toggleVoiceMute()
-                    }
-                    let isCloud = vm.uiState?.recognitionMode == .hybridCloud
-                    sheetInlineChip(label: isCloud ? "AI:云增强" : "AI:离线Vision") {
-                        vm.toggleRecognitionMode()
                     }
                 }
 
@@ -972,6 +1293,10 @@ private struct PadMark {
     }
 }
 
+private extension AssistUserTier {
+    var isSighted: Bool { self == .sighted }
+}
+
 private struct PadSpatialPresentation: View {
     let viewport: PadViewport
     let commands: [DrawCommand]
@@ -980,11 +1305,14 @@ private struct PadSpatialPresentation: View {
     let pointing: Roi?
     let walkway: WalkableGroundOverlay?
     let elevations: [ElevationHazardMarker]
+    let rangefinder: RangefinderReading?
     let dim: Double
     let crystalline: Bool
     let profile: ClinicalColorProfile
     let inspector: Bool
     let lens: Bool
+    let highContrast: Bool
+    let differentiateWithoutColor: Bool
 
     private var veil: Color {
         if crystalline && profile == .blackOnWhite { return Color(white: 0.95) }
@@ -1068,7 +1396,8 @@ private struct PadSpatialPresentation: View {
                 if dim > 0.01 {
                     context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(veil.opacity(dim)))
                 }
-                drawFloor(in: &context)
+                drawFloor(in: &context, size: size)
+                drawFootprints(in: &context)
                 // Punch through this canvas only. The ARKit camera and video remain sharp.
                 var cutout = context
                 cutout.blendMode = .destinationOut
@@ -1084,14 +1413,16 @@ private struct PadSpatialPresentation: View {
                         var glow = context
                         glow.addFilter(.blur(radius: 5))
                         glow.stroke(shape, with: .color(mark.accent.opacity(0.68)), lineWidth: 5)
-                        context.stroke(shape, with: .color(mark.accent), lineWidth: crystalline ? 2.4 : 1.5)
+                        context.stroke(shape, with: .color(mark.accent), lineWidth: (crystalline ? 2.4 : 1.5) + (highContrast ? 0.8 : 0))
                     }
                 }
+                drawRangefinderReticle(in: &context, size: size)
+                drawEdgeChevrons(in: &context, size: size)
             }
             ForEach(Array(labels.enumerated()), id: \.offset) { _, item in
                 HStack(spacing: 6) {
                     Circle().fill(item.accent).frame(width: 5, height: 5)
-                    Text(item.title)
+                    Text(differentiateWithoutColor && item.critical ? "! \(item.title)" : item.title)
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
                         .lineLimit(1)
@@ -1101,6 +1432,7 @@ private struct PadSpatialPresentation: View {
                 .ios26LiquidGlass(cornerRadius: 100, style: crystalline ? .deepContrastSmoke : .regular)
                 .environment(\.colorScheme, .dark)
                 .position(x: item.frame.midX, y: item.frame.midY)
+                .accessibilityHidden(true)
             }
         }
         .clipped()
@@ -1259,25 +1591,123 @@ private struct PadSpatialPresentation: View {
         }
     }
 
-    private func drawFloor(in ctx: inout GraphicsContext) {
-        if let walkway, walkway.polygon.count == 6 {
+    private func drawFootprints(in ctx: inout GraphicsContext) {
+        for cmd in commands {
+            guard let fp = cmd as? DrawCommandGroundFootprint else { continue }
+            let boxPts = viewport.corners(fp.center, Vec3(x: fp.radiusM * 2, y: 0.08, z: fp.radiusM * 2), nil)
+            guard boxPts.count == 8 else { continue }
+            let bounds = padPath(boxPts).boundingRect
+            guard bounds.maxY < viewport.size.height + 24, bounds.width > 12 else { continue }
+            let k = CGFloat(min(1.0, max(0.0, fp.emphasis)))
+            let rx = max(18, bounds.width * 0.5) * (1.0 + 0.18 * k)
+            let ry = max(rx * 0.24, min(rx * 0.42, bounds.height * 0.5))
+            let center = CGPoint(x: bounds.midX, y: bounds.midY)
+            let ringColor: Color = fp.critical
+                ? Color(red: 1.0, green: 0.36, blue: 0.42)
+                : (crystalline ? Color(red: 1.0, green: 0.95, blue: 0.72) : .white)
+            let ovalRect = CGRect(x: center.x - rx, y: center.y - ry, width: rx * 2, height: ry * 2)
+            let ovalPath = Path(ellipseIn: ovalRect)
+            var glow = ctx
+            glow.addFilter(.blur(radius: 6 + 6 * k))
+            glow.fill(ovalPath, with: .color(ringColor.opacity(0.28 + 0.26 * k)))
+            ctx.stroke(ovalPath, with: .color(ringColor.opacity(0.72 + 0.28 * k)), lineWidth: 1.8 + 1.4 * k)
+        }
+    }
+
+    private func drawRangefinderReticle(in ctx: inout GraphicsContext, size: CGSize) {
+        guard let rf = rangefinder, rf.enabled else { return }
+        let pt = viewport.point(BlindAssistShared.NormalizedPoint(u: rf.aimU, v: rf.aimV))
+        let cx = min(size.width - 40, max(40, pt.x))
+        let cy = min(size.height - 80, max(60, pt.y))
+        let r: CGFloat = 12
+        let circle = Path(ellipseIn: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2))
+        ctx.stroke(circle, with: .color(.black.opacity(0.45)), lineWidth: 3.2)
+        ctx.stroke(circle, with: .color(.white), lineWidth: 1.4)
+        for (dx, dy) in [(CGFloat(1), CGFloat(0)), (-1, 0), (0, 1), (0, -1)] {
+            let line = padPath([
+                CGPoint(x: cx + dx * 6, y: cy + dy * 6),
+                CGPoint(x: cx + dx * 17, y: cy + dy * 17)
+            ], closed: false)
+            ctx.stroke(line, with: .color(.white), lineWidth: 1.3)
+        }
+        ctx.fill(Path(ellipseIn: CGRect(x: cx - 2.4, y: cy - 2.4, width: 4.8, height: 4.8)), with: .color(.mint))
+    }
+
+    private func drawEdgeChevrons(in ctx: inout GraphicsContext, size: CGSize) {
+        var hasLeft = false
+        var hasRight = false
+        for h in hazards where h.risk == .critical || h.risk == .warn {
+            if hasLeft && hasRight { break }
+            guard let roi = h.imageRoi else { continue }
+            let r = viewport.rect(roi)
+            let leftClip = r.minX <= 6 && r.maxX <= size.width * 0.14
+            let rightClip = r.maxX >= size.width - 6 && r.minX >= size.width * 0.86
+            guard leftClip || rightClip else { continue }
+            if (leftClip && hasLeft) || (rightClip && hasRight) { continue }
+            let cy = min(size.height - 130, max(100, r.midY))
+            let tipX: CGFloat = leftClip ? 18 : size.width - 18
+            let baseX: CGFloat = leftClip ? tipX + 14 : tipX - 14
+            let tri = padPath([
+                CGPoint(x: tipX, y: cy),
+                CGPoint(x: baseX, y: cy - 10),
+                CGPoint(x: baseX, y: cy + 10)
+            ])
+            let col: Color = h.risk == .critical ? .pink : Color(red: 1.0, green: 0.95, blue: 0.72)
+            ctx.fill(tri, with: .color(col))
+            if leftClip { hasLeft = true } else { hasRight = true }
+        }
+    }
+
+    private func drawFloor(in ctx: inout GraphicsContext, size: CGSize) {
+        if let walkway, walkway.polygon.count >= 4, walkway.polygon.count % 2 == 0 {
             let p = walkway.polygon.map(viewport.point)
-            let stop = walkway.isStopBeforeRedOrDrop || elevations.contains(where: { $0.isDropOff }) ||
-                detections.contains(where: { $0.category == .trafficLightRed })
-            let color = stop ? Color.cyan : Color.mint
-            let base = CGPoint(x: (p[0].x + p[5].x)/2, y: (p[0].y + p[5].y)/2)
-            let far = CGPoint(x: (p[2].x + p[3].x)/2, y: (p[2].y + p[3].y)/2)
-            let wash = GraphicsContext.Shading.linearGradient(
-                Gradient(colors: [.clear, color.opacity(crystalline ? 0.34 : 0.19), .clear]),
-                startPoint: far, endPoint: base
-            )
-            var floor = ctx
-            floor.addFilter(.blur(radius: 12))
-            floor.fill(padPath(p), with: wash)
-            var rims = ctx
-            rims.addFilter(.blur(radius: 2.5))
-            for flank in [Array(p[0...2]), Array(p[3...5])] {
-                rims.stroke(padPath(flank, closed: false), with: wash, lineWidth: 4)
+            let apex = (p.count - 1) / 2
+            let farL = p[apex]
+            let farR = p[apex + 1]
+            let rawLeft = p[0]
+            let rawRight = p[p.count - 1]
+            let bottom = crystalline ? size.height : size.height - 86
+            let farY = (farL.y + farR.y) * 0.5
+            func extrapolate(_ farPt: CGPoint, _ nearPt: CGPoint) -> CGPoint {
+                let dy = nearPt.y - farPt.y
+                guard dy > 2 else { return CGPoint(x: nearPt.x, y: bottom) }
+                let t = (bottom - farPt.y) / dy
+                let x = min(size.width * 1.18, max(-size.width * 0.18, farPt.x + (nearPt.x - farPt.x) * t))
+                return CGPoint(x: x, y: bottom)
+            }
+            let rawNearY = (rawLeft.y + rawRight.y) * 0.5
+            let nearL = (rawNearY > farY + 8 && rawNearY <= bottom) ? extrapolate(farL, rawLeft) : CGPoint(x: rawLeft.x, y: min(rawLeft.y, bottom))
+            let nearR = (rawNearY > farY + 8 && rawNearY <= bottom) ? extrapolate(farR, rawRight) : CGPoint(x: rawRight.x, y: min(rawRight.y, bottom))
+            let nearY = (nearL.y + nearR.y) * 0.5
+            if nearY - farY >= 0.18 * size.height {
+                let stop = walkway.isStopBeforeRedOrDrop || elevations.contains(where: { $0.isDropOff }) ||
+                    detections.contains(where: { $0.category == .trafficLightRed })
+                // Teal is strictly reserved for the walkable safe corridor.
+                let teal = Color(red: 0.14, green: 0.97, blue: 0.80)
+                let base = CGPoint(x: (nearL.x + nearR.x) * 0.5, y: nearY)
+                let far = CGPoint(x: (farL.x + farR.x) * 0.5, y: farY)
+                let quad = [nearL, farL, farR, nearR]
+                let wash = GraphicsContext.Shading.linearGradient(
+                    Gradient(colors: [teal.opacity(stop ? 0.18 : 0.06), teal.opacity(crystalline ? 0.28 : 0.18)]),
+                    startPoint: far, endPoint: base
+                )
+                var floor = ctx
+                floor.addFilter(.blur(radius: 10))
+                floor.fill(padPath(quad), with: wash)
+                var rims = ctx
+                rims.addFilter(.blur(radius: 2.0))
+                for flank in [[nearL, farL], [farR, nearR]] {
+                    rims.stroke(padPath(flank, closed: false), with: .color(teal.opacity(crystalline ? 0.62 : 0.42)), lineWidth: 3)
+                }
+                if stop {
+                    let stopLine = padPath([
+                        CGPoint(x: farL.x - 6, y: farL.y),
+                        CGPoint(x: farR.x + 6, y: farR.y)
+                    ], closed: false)
+                    let stopCol = Color(red: 0.49, green: 0.85, blue: 1.0)
+                    ctx.stroke(stopLine, with: .color(stopCol.opacity(0.32)), lineWidth: 7.5)
+                    ctx.stroke(stopLine, with: .color(stopCol), lineWidth: 3.2)
+                }
             }
         }
         for marker in elevations.prefix(2) {
@@ -1305,6 +1735,7 @@ private struct PadSpatialPresentation: View {
         let frame: CGRect
         let title: String
         let accent: Color
+        let critical: Bool
     }
 
     private func placeLabels(_ marks: [PadMark]) -> [LabelPlacement] {
@@ -1317,7 +1748,19 @@ private struct PadSpatialPresentation: View {
             reserved.append(CGRect(x: size.width / 2 - 318, y: 50, width: 636, height: 222))
         }
         var labels = [LabelPlacement]()
-        func place(_ text: String, _ color: Color, _ bounds: CGRect) {
+        if let rf = rangefinder, rf.enabled, rf.measuredSpanM == nil, let slant = rf.slantDistanceM?.floatValue {
+            let pt = viewport.point(BlindAssistShared.NormalizedPoint(u: rf.aimU, v: rf.aimV))
+            let cx = min(size.width - 40, max(40, pt.x))
+            let cy = min(size.height - 80, max(60, pt.y))
+            let rText = String(format: "%.1f m", slant)
+            let font = UIFont.preferredFont(forTextStyle: .subheadline)
+            let w = ceil((rText as NSString).size(withAttributes: [.font: font]).width) + 34
+            let h = max(28, font.lineHeight + 7)
+            let rRect = CGRect(x: min(safe.maxX - w, cx + 20), y: cy - h * 0.5, width: w, height: h)
+            labels.append(LabelPlacement(frame: rRect, title: rText, accent: .mint, critical: false))
+            reserved.append(rRect.insetBy(dx: -4, dy: -4))
+        }
+        func place(_ text: String, _ color: Color, _ bounds: CGRect, critical: Bool = false) {
             let anchor = bounds.intersection(safe)
             guard !anchor.isNull else { return }
             let font = UIFont.preferredFont(forTextStyle: .subheadline)
@@ -1334,13 +1777,13 @@ private struct PadSpatialPresentation: View {
             for origin in options {
                 let r = CGRect(origin: origin, size: CGSize(width: width, height: height))
                 if safe.contains(r) && !reserved.contains(where: { $0.intersects(r) }) {
-                    labels.append(LabelPlacement(frame: r, title: text, accent: color))
+                    labels.append(LabelPlacement(frame: r, title: text, accent: color, critical: critical))
                     reserved.append(r.insetBy(dx: -4, dy: -4))
                     break
                 }
             }
         }
-        for m in marks { place(m.label, m.accent, m.bounds) }
+        for m in marks { place(m.label, m.accent, m.bounds, critical: m.critical) }
         for marker in elevations.prefix(2) {
             let p = viewport.point(marker.leftPoint), q = viewport.point(marker.rightPoint)
             let line = padPath([p, q], closed: false).boundingRect.insetBy(dx: 0, dy: -5)

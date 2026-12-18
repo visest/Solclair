@@ -4,12 +4,14 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
@@ -132,11 +134,11 @@ object SolclairPalette {
 
 // Keep the geometry of all three islands in step with the overlay's exclusion zones.
 internal object AccessibleOrnament {
-    val height = 60.dp
-    val modeWidth = 62.dp
-    val toolWidth = 52.dp
-    val cueHeight = 46.dp
-    val lensTop = 90.dp
+    val height = 68.dp
+    val modeWidth = 72.dp
+    val toolWidth = 62.dp
+    val cueHeight = 48.dp
+    val lensTop = 92.dp
     val ink = Color(0xFF071322)
     val sun = Color(0xFFFFEA69)
 }
@@ -343,19 +345,49 @@ fun IconOnlyGlassToolButton(
     badgeText: String? = null,
     activeDotColor: Color = SolclairPalette.mintBadgeDot,
     label: String = icon.labelZh,
+    caption: String? = null,
+    controllerFocused: Boolean = false,
     accessibleProfile: ClinicalColorProfile? = null,
 ) {
     val accessible = accessibleProfile != null
     val interaction = remember { MutableInteractionSource() }
     val lightDock = LocalOpticalGlassBackdrop.current.lightDock
     val description = if (badgeText == null) label else "$label，$badgeText"
+    val focusRingColor = when {
+        accessibleProfile?.isLightBackdrop == true -> AccessibleOrnament.ink
+        accessibleProfile != null -> accessibleProfile.controlAccent
+        else -> SolclairPalette.mintBadgeDot
+    }
+    val glyphTint = when {
+        accessibleProfile?.isLightBackdrop == true -> AccessibleOrnament.ink
+        accessibleProfile != null && (selected || controllerFocused) -> accessibleProfile.controlAccent
+        accessible -> Color.White
+        lightDock -> SolclairPalette.selectedInk
+        selected || controllerFocused -> Color.White
+        else -> SolclairPalette.toolInk
+    }
     Box(
         modifier = Modifier
             .size(
-                width = if (accessible) AccessibleOrnament.toolWidth else 38.dp,
-                height = if (accessible) AccessibleOrnament.height - 4.dp else 40.dp,
+                width = when {
+                    accessible -> AccessibleOrnament.toolWidth
+                    caption != null -> 48.dp
+                    else -> 38.dp
+                },
+                height = if (accessible) AccessibleOrnament.height - 6.dp else 40.dp,
             )
-            .clip(RoundedCornerShape(if (accessible) 26.dp else 18.dp))
+            .clip(RoundedCornerShape(if (accessible) 28.dp else 18.dp))
+            .then(
+                if (controllerFocused) {
+                    Modifier
+                        .background(focusRingColor.copy(alpha = if (accessible) 0.22f else 0.16f))
+                        .border(
+                            width = if (accessible) 3.dp else 2.dp,
+                            color = focusRingColor,
+                            shape = RoundedCornerShape(if (accessible) 28.dp else 18.dp),
+                        )
+                } else Modifier,
+            )
             .semantics {
                 contentDescription = description
                 this.selected = selected
@@ -369,24 +401,42 @@ fun IconOnlyGlassToolButton(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        VectorDropletGlyph(
-            icon = icon,
-            tint = when {
-                accessibleProfile?.isLightBackdrop == true -> AccessibleOrnament.ink
-                accessibleProfile != null && selected -> accessibleProfile.controlAccent
-                accessible -> Color.White
-                lightDock -> SolclairPalette.selectedInk
-                selected -> Color.White
-                else -> SolclairPalette.toolInk
-            },
-            modifier = Modifier.size(if (accessible) 30.dp else 21.dp),
-            strong = accessible,
-        )
-        if (selected) {
+        if (caption != null && !accessible) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                VectorDropletGlyph(
+                    icon = icon,
+                    tint = glyphTint,
+                    modifier = Modifier.size(16.5.dp),
+                    strong = selected || controllerFocused,
+                )
+                Text(
+                    text = caption,
+                    style = PicoTheme.typography.labelSmall.copy(
+                        fontSize = 9.5.sp,
+                        lineHeight = 11.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                    ).let { if (lightDock) it else it.withLiquidGlassShadow() },
+                    color = glyphTint,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        } else {
+            VectorDropletGlyph(
+                icon = icon,
+                tint = glyphTint,
+                modifier = Modifier.size(if (accessible) 32.dp else 21.dp),
+                strong = accessible || controllerFocused,
+            )
+        }
+        if (selected && (caption == null || accessible)) {
             val marker = accessibleProfile?.controlAccent ?: if (lightDock) Color(0xFF007866) else activeDotColor
             Box(
-                Modifier.align(Alignment.BottomCenter).padding(bottom = if (accessible) 4.dp else 3.dp)
-                    .size(if (accessible) 15.dp else 3.5.dp, if (accessible) 4.dp else 3.5.dp)
+                Modifier.align(Alignment.BottomCenter).padding(bottom = if (accessible) 5.dp else 3.dp)
+                    .size(if (accessible) 18.dp else 3.5.dp, if (accessible) 4.5.dp else 3.5.dp)
                     .background(marker, CircleShape),
             )
         }
@@ -408,6 +458,150 @@ internal data class Projected3DCuboid(
         corners.minOf { it.x }, corners.minOf { it.y },
         corners.maxOf { it.x }, corners.maxOf { it.y },
     )
+}
+
+/**
+ * Projects the eight world-space corners of [hazard] directly through [view] (`rangeView`) so
+ * sighted cuboids align with the true camera perspective and street vanishing point.
+ */
+private fun projectTrue3DCuboid(
+    view: ImageProjection,
+    roi: Roi,
+    hazard: Hazard,
+    srcAspect: Float,
+    dstAspect: Float,
+    unclippedBase: Float = roi.bottom,
+): Projected3DCuboid? {
+    val sx = hazard.size.x.coerceAtLeast(0.12f)
+    val sy = hazard.size.y.coerceAtLeast(0.12f)
+    val sz = hazard.size.z.coerceIn(0.12f, 2.2f)
+    val half = Vec3(sx * 0.5f, sy * 0.5f, sz * 0.5f)
+    val c = hazard.worldPosition
+    val eyeWorld = view.pose.position
+    val frontZ = if (eyeWorld.z >= c.z) half.z else -half.z
+    val rawPts = ArrayList<Offset>(8)
+    for (i in 0 until 8) {
+        val wx = c.x + if (i % 4 == 0 || i % 4 == 3) -half.x else half.x
+        val wy = c.y + if (i % 4 < 2) half.y else -half.y
+        val wz = c.z + if (i < 4) frontZ else -frontZ
+        val pt = ImageSpace.panelPoint(view, Vec3(wx, wy, wz), srcAspect, dstAspect) ?: return null
+        rawPts += Offset(pt.u, pt.v)
+    }
+    val minX = rawPts.minOf { it.x }
+    val maxX = rawPts.maxOf { it.x }
+    val minY = rawPts.minOf { it.y }
+    val maxY = rawPts.maxOf { it.y }
+    val spanX = maxX - minX
+    val spanY = maxY - minY
+    if (spanX < 0.004f || spanY < 0.006f) return null
+    val targetBottom = max(roi.top + 0.01f, unclippedBase)
+    // Register minor IMU pitch/crop drift to the observed footprint while preserving perspective convergence.
+    val corners = rawPts.map { p ->
+        Offset(
+            x = roi.left + (p.x - minX) * (roi.right - roi.left) / spanX,
+            y = roi.top + (p.y - minY) * (targetBottom - roi.top) / spanY,
+        )
+    }
+    val eyeRel = Vec3(
+        eyeWorld.x - c.x,
+        c.y - eyeWorld.y,
+        -max(0.35f, hazard.distanceM + half.z),
+    )
+    return Projected3DCuboid(
+        half = half,
+        eye = eyeRel,
+        right = Vec3(1f, 0f, 0f),
+        down = Vec3(0f, 1f, 0f),
+        principal = Offset(view.cx, view.cy),
+        focal = Offset(view.fx, view.fy),
+        endInsets = Offset.Zero,
+        corners = corners,
+    )
+}
+
+private data class EdgeClippedTargetCue(
+    val isLeft: Boolean,
+    val panelV: Float,
+    val text: String,
+    val dotColor: Color,
+    val arrowColor: Color,
+)
+
+private fun buildEdgeClippedCues(
+    hazards: List<Hazard>,
+    detections: List<Salient2DDetection>,
+    srcAspect: Float,
+    dstAspect: Float,
+    isFoamMode: Boolean,
+    clinicalProfile: ClinicalColorProfile,
+): List<EdgeClippedTargetCue> {
+    val cues = ArrayList<EdgeClippedTargetCue>(2)
+    var hasLeft = false
+    var hasRight = false
+    val arrowWarn = if (isFoamMode && clinicalProfile != ClinicalColorProfile.YELLOW_ON_BLACK) {
+        clinicalProfile.warnRgba.toComposeColor()
+    } else SolclairPalette.shellRimIvory
+    val arrowCrit = if (isFoamMode && clinicalProfile != ClinicalColorProfile.YELLOW_ON_BLACK) {
+        clinicalProfile.criticalPrimaryRgba.toComposeColor()
+    } else SolclairPalette.shellRimCoral
+
+    val sortedHazards = hazards
+        .filter {
+            it.risk == RiskLevel.CRITICAL || it.risk == RiskLevel.WARN ||
+                (it.semantic == SemanticClass.HUMAN && it.distanceM <= 4.0f)
+        }
+        .sortedWith(compareByDescending<Hazard> { it.risk == RiskLevel.CRITICAL }.thenBy { it.distanceM })
+
+    for (hz in sortedHazards) {
+        if (hasLeft && hasRight) break
+        val raw = hz.imageRoi
+        val mapped = raw?.let { mapRoiForCenterCrop(it, srcAspect, dstAspect) }
+        val clippedLeft = when {
+            mapped != null -> mapped.left <= 0.008f && mapped.right <= 0.16f
+            else -> hz.azimuthDeg <= -25f && hz.distanceM <= 3.2f
+        }
+        val clippedRight = when {
+            mapped != null -> mapped.right >= 0.992f && mapped.left >= 0.84f
+            else -> hz.azimuthDeg >= 25f && hz.distanceM <= 3.2f
+        }
+        if (!clippedLeft && !clippedRight) continue
+        if (clippedLeft && hasLeft || clippedRight && hasRight) continue
+        val sideZh = if (clippedLeft) "左侧" else "右侧"
+        val title = simplifyObjectTitleZh(hz.semantic, hz.label)
+        val distStr = "${(hz.distanceM * 10f).roundToInt() / 10f} m"
+        val crit = hz.risk == RiskLevel.CRITICAL || hz.distanceM <= 1.85f
+        val v = mapped?.let { ((it.top + it.bottom) * 0.5f).coerceIn(0.24f, 0.78f) } ?: 0.52f
+        cues += EdgeClippedTargetCue(
+            isLeft = clippedLeft,
+            panelV = v,
+            text = "$sideZh $title $distStr",
+            dotColor = if (crit) SolclairPalette.coralBadgeDot else SolclairPalette.mintBadgeDot,
+            arrowColor = if (crit) arrowCrit else arrowWarn,
+        )
+        if (clippedLeft) hasLeft = true else hasRight = true
+    }
+
+    for (det in detections.filter { it.category.isTrafficSignal }) {
+        if (hasLeft && hasRight) break
+        val mapped = mapRoiForCenterCrop(det.roi, srcAspect, dstAspect)
+        val clippedLeft = mapped.left <= 0.008f && mapped.right <= 0.14f
+        val clippedRight = mapped.right >= 0.992f && mapped.left >= 0.86f
+        if (!clippedLeft && !clippedRight) continue
+        if (clippedLeft && hasLeft || clippedRight && hasRight) continue
+        val sideZh = if (clippedLeft) "左侧" else "右侧"
+        val dist = det.estimatedDistanceM?.takeIf { it.isFinite() && it > 0.3f }
+            ?.let { " ${(it * 10f).roundToInt() / 10f} m" }.orEmpty()
+        val crit = det.category == VisualSignCategory.TRAFFIC_LIGHT_RED
+        cues += EdgeClippedTargetCue(
+            isLeft = clippedLeft,
+            panelV = ((mapped.top + mapped.bottom) * 0.5f).coerceIn(0.22f, 0.74f),
+            text = "$sideZh ${shortSignTitleZh(det.category)}$dist",
+            dotColor = if (crit) SolclairPalette.coralBadgeDot else SolclairPalette.mintBadgeDot,
+            arrowColor = if (crit) arrowCrit else arrowWarn,
+        )
+        if (clippedLeft) hasLeft = true else hasRight = true
+    }
+    return cues
 }
 
 /** Project all eight corners with one pinhole camera. The two scale factors register the
@@ -641,6 +835,7 @@ fun SolclairSpatialSceneOverlay(
             hazards,
             detections,
             pointingTarget,
+            rangeView,
             dstAspect,
             sourceFrameAspect,
             isFoamBlockMode,
@@ -651,11 +846,30 @@ fun SolclairSpatialSceneOverlay(
                 hazards = hazards,
                 detections = detections,
                 pointingTarget = pointingTarget,
+                rangeView = rangeView,
                 srcAspect = sourceFrameAspect,
                 dstAspect = dstAspect,
                 isFoamBlockMode = isFoamBlockMode,
                 clinicalProfile = clinicalProfile,
                 searchFilter = targetSearchCategory,
+            )
+        }
+
+        val edgeCues = remember(
+            hazards,
+            detections,
+            sourceFrameAspect,
+            dstAspect,
+            isFoamBlockMode,
+            clinicalProfile,
+        ) {
+            buildEdgeClippedCues(
+                hazards = hazards,
+                detections = detections,
+                srcAspect = sourceFrameAspect,
+                dstAspect = dstAspect,
+                isFoamMode = isFoamBlockMode,
+                clinicalProfile = clinicalProfile,
             )
         }
 
@@ -868,30 +1082,77 @@ fun SolclairSpatialSceneOverlay(
                 }
             }
 
-            // 4. Two-Point Passage Width Endpoints when pinned
-            if (userTier == AssistUserTier.SIGHTED && rangefinder.enabled && rangeView != null) {
-                fun projectPin(point: Vec3?) = point?.let {
-                    ImageSpace.visiblePin(rangeView, it, sourceFrameAspect, dstAspect)
-                }
-                val ptA = projectPin(rangefinder.anchorA) ?: return@Canvas
-                val ax = ptA.u * w
-                val ay = ptA.v * h
-                drawCircle(color = SolclairPalette.mintBadgeDot.copy(alpha = 0.28f), radius = 7.dp.toPx(), center = Offset(ax, ay))
-                drawCircle(color = Color.White, radius = 2.6.dp.toPx(), center = Offset(ax, ay))
-                val ptB = projectPin(rangefinder.anchorB)
-                if (ptB != null) {
-                    val bx = ptB.u * w
-                    val by = ptB.v * h
+            // 4. Sighted Rangefinder Aim Reticle & Two-Point Passage Width Endpoints
+            if (userTier == AssistUserTier.SIGHTED && rangefinder.enabled) {
+                val aimPt = mapUvForCenterCrop(rangefinder.aimU, rangefinder.aimV, sourceFrameAspect, dstAspect)
+                val rcx = (aimPt.u * w).coerceIn(safeSideInsetPx + 24f, safeRightLimitPx - 24f)
+                val rcy = (aimPt.v * h).coerceIn(safeTopInsetPx + 24f, safeBottomLimitPx - 24f)
+                val ringR = 11.5.dp.toPx()
+                val tickInner = 5.5.dp.toPx()
+                val tickOuter = 16.5.dp.toPx()
+                drawCircle(color = Color(0x66000000), radius = ringR, center = Offset(rcx, rcy), style = Stroke(3.2.dp.toPx()))
+                drawCircle(color = Color.White, radius = ringR, center = Offset(rcx, rcy), style = Stroke(1.35.dp.toPx()))
+                for ((dx, dy) in listOf(1f to 0f, -1f to 0f, 0f to 1f, 0f to -1f)) {
                     drawLine(
-                        color = Color(0x70FFFFFF),
-                        start = Offset(ax, ay),
-                        end = Offset(bx, by),
-                        strokeWidth = 1.1.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f)),
+                        color = Color(0x66000000),
+                        start = Offset(rcx + dx * tickInner, rcy + dy * tickInner),
+                        end = Offset(rcx + dx * tickOuter, rcy + dy * tickOuter),
+                        strokeWidth = 2.6.dp.toPx(),
+                        cap = StrokeCap.Round,
                     )
-                    drawCircle(color = SolclairPalette.mintBadgeDot.copy(alpha = 0.28f), radius = 7.dp.toPx(), center = Offset(bx, by))
-                    drawCircle(color = Color.White, radius = 2.6.dp.toPx(), center = Offset(bx, by))
+                    drawLine(
+                        color = Color.White,
+                        start = Offset(rcx + dx * tickInner, rcy + dy * tickInner),
+                        end = Offset(rcx + dx * tickOuter, rcy + dy * tickOuter),
+                        strokeWidth = 1.25.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
                 }
+                drawCircle(color = SolclairPalette.mintBadgeDot, radius = 2.2.dp.toPx(), center = Offset(rcx, rcy))
+
+                if (rangeView != null && rangefinder.anchorA != null) {
+                    fun projectPin(point: Vec3?) = point?.let {
+                        ImageSpace.visiblePin(rangeView, it, sourceFrameAspect, dstAspect)
+                    }
+                    val ptA = projectPin(rangefinder.anchorA)
+                    if (ptA != null) {
+                        val ax = ptA.u * w
+                        val ay = ptA.v * h
+                        drawCircle(color = SolclairPalette.mintBadgeDot.copy(alpha = 0.28f), radius = 7.dp.toPx(), center = Offset(ax, ay))
+                        drawCircle(color = Color.White, radius = 2.6.dp.toPx(), center = Offset(ax, ay))
+                        val ptB = projectPin(rangefinder.anchorB)
+                        if (ptB != null) {
+                            val bx = ptB.u * w
+                            val by = ptB.v * h
+                            drawLine(
+                                color = Color(0x70FFFFFF),
+                                start = Offset(ax, ay),
+                                end = Offset(bx, by),
+                                strokeWidth = 1.1.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f)),
+                            )
+                            drawCircle(color = SolclairPalette.mintBadgeDot.copy(alpha = 0.28f), radius = 7.dp.toPx(), center = Offset(bx, by))
+                            drawCircle(color = Color.White, radius = 2.6.dp.toPx(), center = Offset(bx, by))
+                        }
+                    }
+                }
+            }
+
+            // 5. Edge-clipped target direction chevrons pinned inside the safe area
+            for (cue in edgeCues) {
+                val arrowW = 14.dp.toPx()
+                val arrowH = 20.dp.toPx()
+                val cy = (cue.panelV * h).coerceIn(safeTopInsetPx + 42f, safeBottomLimitPx - 42f)
+                val tipX = if (cue.isLeft) safeSideInsetPx else safeRightLimitPx
+                val baseX = if (cue.isLeft) tipX + arrowW else tipX - arrowW
+                val tri = Path().apply {
+                    moveTo(tipX, cy)
+                    lineTo(baseX, cy - arrowH * 0.5f)
+                    lineTo(baseX, cy + arrowH * 0.5f)
+                    close()
+                }
+                drawPath(tri, Color(0x88000000), style = Stroke(3.dp.toPx(), join = StrokeJoin.Round))
+                drawPath(tri, cue.arrowColor)
             }
         }
 
@@ -970,6 +1231,37 @@ fun SolclairSpatialSceneOverlay(
             }
             return null
         }
+        if (userTier == AssistUserTier.SIGHTED && rangefinder.enabled &&
+            rangefinder.slantDistanceM != null && rangefinder.measuredSpanM == null
+        ) {
+            val aimPt = mapUvForCenterCrop(rangefinder.aimU, rangefinder.aimV, sourceFrameAspect, dstAspect)
+            val rcx = (aimPt.u * widthPx).coerceIn(safeSideInsetPx + 24f, safeRightLimitPx - 24f)
+            val rcy = (aimPt.v * heightPx).coerceIn(safeTopInsetPx + 24f, safeBottomLimitPx - 24f)
+            val rText = "${(rangefinder.slantDistanceM!! * 10f).roundToInt() / 10f} m"
+            val measured = measure.measure(rText, style = labelStyle, maxLines = 1).size
+            val lw = measured.width + with(density) { 26.dp.toPx() }
+            val lh = max(measured.height + with(density) { 6.dp.toPx() }, with(density) { 24.dp.toPx() })
+            val offsetPx = with(density) { 20.dp.toPx() }
+            val rx = (rcx + offsetPx).takeIf { it + lw <= safe.right } ?: (rcx - offsetPx - lw)
+            val reticleBadge = Rect(Offset(rx.coerceIn(safe.left, safe.right - lw), (rcy - lh * 0.5f).coerceIn(safe.top, safe.bottom - lh)), Size(lw, lh))
+            occupied += reticleBadge
+            SpatialMeasureLabel(reticleBadge, rText, SolclairPalette.mintBadgeDot, labelStyle, null)
+        }
+
+        for (cue in edgeCues) {
+            val cy = (cue.panelV * heightPx).coerceIn(safeTopInsetPx + 42f, safeBottomLimitPx - 42f)
+            val measured = measure.measure(cue.text, style = labelStyle, maxLines = 1).size
+            val lw = measured.width + with(density) { (if (isFoamBlockMode) 44.dp else 32.dp).toPx() }
+            val lh = max(measured.height + with(density) { 6.dp.toPx() }, with(density) { (if (isFoamBlockMode) 38.dp else 24.dp).toPx() })
+            val inset = with(density) { 20.dp.toPx() }
+            val lx = if (cue.isLeft) safe.left + inset else safe.right - inset - lw
+            val edgeRect = Rect(Offset(lx.coerceIn(safe.left, safe.right - lw), (cy - lh * 0.5f).coerceIn(safe.top, safe.bottom - lh)), Size(lw, lh))
+            if (occupied.none { it.overlaps(edgeRect) }) {
+                occupied += edgeRect
+                SpatialMeasureLabel(edgeRect, cue.text, cue.dotColor, labelStyle, clinicalProfile.takeIf { isFoamBlockMode })
+            }
+        }
+
         for ((index, item) in targetItems.withIndex()) {
             val bounds = targetBounds[index]
             val candidate = place(item.badgeText, bounds, item.cuboid3D == null) ?: continue
@@ -1589,6 +1881,7 @@ private fun buildTargetVisualItems(
     hazards: List<Hazard>,
     detections: List<Salient2DDetection>,
     pointingTarget: PointingTarget?,
+    rangeView: ImageProjection?,
     srcAspect: Float,
     dstAspect: Float,
     isFoamBlockMode: Boolean,
@@ -1634,6 +1927,8 @@ private fun buildTargetVisualItems(
         val isHuman = hz.semantic == SemanticClass.HUMAN || hz.label?.contains("行人") == true
         val visible = mapRoiForCenterCrop(raw, srcAspect, dstAspect)
         if (visible.right - visible.left < 0.006f || visible.bottom - visible.top < 0.008f) continue
+        // Heavily edge-sliced slivers are represented by an edge direction arrow + badge instead of a half box.
+        if ((visible.left <= 0.008f && visible.right <= 0.16f) || (visible.right >= 0.992f && visible.left >= 0.84f)) continue
         // The depth clusterer excludes the lowest 25 cm to reject the ground plane.
         // Restore that proportion only on grounded pedestrian clusters, never on image signs.
         val feet = if (isHuman && hz.contourPolygon.size == 18 && raw.bottom < 0.98f) {
@@ -1665,7 +1960,12 @@ private fun buildTargetVisualItems(
             // Keep the bevel off-screen if the depth cluster itself reached the edge.
             max(mappedRoi.bottom, projected + if (raw.bottom >= .98f) .11f else feet)
         } else mappedRoi.bottom
-        val cuboid3D = project3DPerspectiveCuboid(mappedRoi, hz, silhouette.takeIf { measuredBody }, lowerEdge)
+        val cuboid3D = if (!isFoamBlockMode && rangeView != null) {
+            projectTrue3DCuboid(rangeView, mappedRoi, hz, srcAspect, dstAspect, lowerEdge)
+                ?: project3DPerspectiveCuboid(mappedRoi, hz, silhouette.takeIf { measuredBody }, lowerEdge)
+        } else {
+            project3DPerspectiveCuboid(mappedRoi, hz, silhouette.takeIf { measuredBody }, lowerEdge)
+        }
 
         out += SpatialTargetVisualItem(
             id = "hz_${hz.id}",

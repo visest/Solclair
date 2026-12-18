@@ -99,6 +99,10 @@ internal class HazardAudioPolicy(private val arbiter: FeedbackArbiter) {
     private var lastCriticalId: String? = null
     private var unavailable: TrackingHealth? = null
     private var lastAnyCriticalVoiceNs: Long = Long.MIN_VALUE
+    var lastEmittedBeepNs: Long = 0L
+        private set
+    var lastEmittedPitchHz: Int = 440
+        private set
 
     fun reset() {
         hazardAudioRecords.clear()
@@ -106,6 +110,8 @@ internal class HazardAudioPolicy(private val arbiter: FeedbackArbiter) {
         lastCrowdWarnVoiceNs = Long.MIN_VALUE
         lastCriticalId = null
         lastAnyCriticalVoiceNs = Long.MIN_VALUE
+        lastEmittedBeepNs = 0L
+        lastEmittedPitchHz = 440
     }
 
     private fun trackPresence(hazards: List<Hazard>, now: Long) {
@@ -203,6 +209,8 @@ internal class HazardAudioPolicy(private val arbiter: FeedbackArbiter) {
         val key = "${hazard.risk}_${hazard.id}_$now"
         val priority = if (critical) FeedbackPriority.CRITICAL else FeedbackPriority.HIGH
         if (beep) {
+            lastEmittedBeepNs = now
+            lastEmittedPitchHz = toneTier.pitchHz
             arbiter.submit(
                 FeedbackEvent.SpatialBeep(
                     id = "beep_$key",

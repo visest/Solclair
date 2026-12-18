@@ -37,6 +37,7 @@
             android:value="1" />
         <activity
             android:exported="true"
+            android:launchMode="singleTop"
             android:name=".platform.LaunchActivity"
             android:theme="@style/Theme.PicoSpatialStarterTheme">
             <intent-filter>

@@ -53,4 +53,19 @@ class RegisteredGroundTest {
         assertEquals(2f, RegisteredGround.range(frame, true, null, null).slantDistanceM)
         assertFalse(RegisteredGround.range(frame.copy(registration = registration.copy(rangeHit = null)), true, null, null).hasValidEcho)
     }
+
+    @Test fun redSignalMarksMeasuredCorridorAsStopLineAndOffAxisBystanderDoesNotTruncateIt() {
+        val stamp = Stamp(2, 2L)
+        val rows = RegisteredGround.sample(head, listOf(surface(0f, 4.8f, 0f)))
+        val registration = FrameRegistration(null, viewport = view, ground = rows)
+        val offAxisHuman = Hazard(
+            "left_ped", stamp, Vec3(-0.78f, 0.85f, -2.6f), Vec3(0.55f, 1.7f, 0.45f),
+            2.7f, -16.7f, null, SemanticClass.HUMAN, "行人", 0.95f, RiskLevel.WARN,
+        )
+        val red = listOf(Salient2DDetection(VisualSignCategory.TRAFFIC_LIGHT_RED, Roi(0.7f, 0.1f, 0.8f, 0.2f), 0.95f, stamp))
+        val (corridor, _) = RegisteredGround.project(registration, listOf(offAxisHuman), red)
+        assertTrue(corridor.isVisible)
+        assertTrue(corridor.isStopBeforeRedOrDrop)
+        assertTrue(corridor.safeClearanceM > 3.2f)
+    }
 }

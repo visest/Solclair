@@ -85,6 +85,21 @@ final class IOSAudioHapticAdapter: NSObject, IosPlatformFeedbackListener, IosPer
     func speak(event: FeedbackEventVoiceAnnouncement, interruptCurrent: Bool) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            if UIAccessibility.isVoiceOverRunning {
+                if self.speechSynthesizer.isSpeaking {
+                    self.speechSynthesizer.stopSpeaking(at: .immediate)
+                }
+                let urgent = interruptCurrent || event.priority == .critical
+                let attributed = NSAttributedString(
+                    string: event.text,
+                    attributes: [
+                        .accessibilitySpeechQueueAnnouncement: NSNumber(value: !urgent),
+                        .accessibilitySpeechLanguage: "zh-CN"
+                    ]
+                )
+                UIAccessibility.post(notification: .announcement, argument: attributed)
+                return
+            }
             if interruptCurrent && self.speechSynthesizer.isSpeaking {
                 self.speechSynthesizer.stopSpeaking(at: .immediate)
             }

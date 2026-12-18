@@ -64,6 +64,11 @@ private final class NavigationCommandBridge: NSObject, IosNavigationCommandListe
 @MainActor
 final class PadAssistViewModel: ObservableObject {
 
+    private static let dockAutoHideSeconds: TimeInterval = 15.0
+    private static let speechRateKey = "solclair.speechRatePercent"
+    private static let startupHintEnabledKey = "solclair.startupHintEnabled"
+    private static let startupHintSeenKey = "solclair.startupHintSeen"
+
     @Published private(set) var uiState: AssistUiState?
     @Published private(set) var drawCommands: [DrawCommand] = []
     @Published private(set) var cameraFrameImage: UIImage?
@@ -82,6 +87,16 @@ final class PadAssistViewModel: ObservableObject {
     @Published var showCloudSettings: Bool = false
     @Published var destinationInput: String = "中关村地铁站A口"
 
+    @Published private(set) var isVoiceOverRunning: Bool = UIAccessibility.isVoiceOverRunning
+    @Published var foamDockRevealed: Bool = false
+    @Published private(set) var startupVoiceHintEnabled: Bool = {
+        if UserDefaults.standard.object(forKey: PadAssistViewModel.startupHintEnabledKey) == nil {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: PadAssistViewModel.startupHintEnabledKey)
+    }()
+    @Published private(set) var blindBeatActive: Bool = false
+
     var useLiveARKit: Bool { sourceMode == .liveARKit }
 
     let arAdapter = ARKitSensingAdapter()
@@ -98,12 +113,17 @@ final class PadAssistViewModel: ObservableObject {
     private let navCmdBridge = NavigationCommandBridge()
     private var pulseTimer: Timer?
     private var breathTimer: Timer?
+    private var dockHideTimer: Timer?
+    private var beatResetTask: Task<Void, Never>?
+    private var startupHintTask: Task<Void, Never>?
+    private var notificationObservers: [NSObjectProtocol] = []
     private var lastCameraStampId: Int64 = -1
     private var lastMagnifierStampId: Int64 = -1
     private var lastBiopticStampId: Int64 = -1
     private var lastNonEmptyDrawTime: TimeInterval = 0
     private var observedSceneCycleCounter: Int64 = 0
-    private static let speechRateKey = "solclair.speechRatePercent"
+    private var observedMenuEpoch: Int64 = 0
+    private var lastObservedBeepNs: Int64 = 0
 
     init() {
         audioHapticAdapter.onLedPacketUpdated = { [weak self] hex in
@@ -162,8 +182,32 @@ final class PadAssistViewModel: ObservableObject {
         navigationAdapter.onTelemetry = { [weak self] telemetry in
             self?.facade.pushNavigationTelemetry(telemetry: telemetry)
         }
+
+        let voObserver = NotificationCenter.default.addObserver(
+            forName: UIAccessibility.voiceOverStatusDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.isVoiceOverRunning = UIAccessibility.isVoiceOverRunning
+            }
+        }
+        let siriObserver = NotificationCenter.default.addObserver(
+            forName: SolclairSiriCommandCenter.commandNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let cmd = note.userInfo?["transcript"] as? String else { return }
+            Task { @MainActor in
+                _ = SolclairSiriCommandCenter.shared.consumePending()
+                self?.submitSimulatedVoiceCommand(cmd)
+            }
+        }
+        notificationObservers = [voObserver, siriObserver]
+
         startSession()
         startFoamBreathTimer()
+        scheduleStartupGuidanceHintIfNeeded()
     }
 
     func startSession() {
@@ -186,10 +230,44 @@ final class PadAssistViewModel: ObservableObject {
         if ProcessInfo.processInfo.arguments.contains("-SolclairEntry") {
             activeVideoScene = .solclairEntry
         }
+        if ProcessInfo.processInfo.arguments.contains("-SolclairShowDock") {
+            foamDockRevealed = true
+        }
         #endif
         facade.setUserTier(tier: initialTier)
-
         applySourceMode(sourceMode)
+
+        if let pendingSiri = SolclairSiriCommandCenter.shared.consumePending() {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                self?.submitSimulatedVoiceCommand(pendingSiri)
+            }
+        }
+    }
+
+    private func scheduleStartupGuidanceHintIfNeeded() {
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-SolclairLandscape") {
+            return
+        }
+        #endif
+        guard startupVoiceHintEnabled else { return }
+        startupHintTask?.cancel()
+        startupHintTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_300_000_000)
+            guard let self, !Task.isCancelled, self.startupVoiceHintEnabled else { return }
+            let seen = UserDefaults.standard.bool(forKey: Self.startupHintSeenKey)
+            if !seen {
+                UserDefaults.standard.set(true, forKey: Self.startupHintSeenKey)
+            }
+            let prompt: String
+            if self.isVoiceOverRunning {
+                prompt = seen ? "双指双击说话" : "双指连点两下说话，左右划浏览控制"
+            } else {
+                prompt = seen ? "双指轻点控制" : "双指轻点打开控制"
+            }
+            self.facade.announceUiControlFeedback(text: prompt, hapticConfirm: false)
+        }
     }
 
     private func applyNewState(_ state: AssistUiState) {
@@ -201,9 +279,26 @@ final class PadAssistViewModel: ObservableObject {
         if let requestedOpen = state.voiceRequestedDrawerOpen?.boolValue {
             drawerExpanded = requestedOpen
         }
+        if state.voiceMenuRequestEpoch > observedMenuEpoch {
+            observedMenuEpoch = state.voiceMenuRequestEpoch
+            let open = state.voiceRequestedMenuOpen?.boolValue == true
+            foamDockRevealed = open
+            if open {
+                armFoamDockAutoHide()
+            } else {
+                dockHideTimer?.invalidate()
+                dockHideTimer = nil
+            }
+        }
         if state.voiceSceneCycleCounter > observedSceneCycleCounter {
             observedSceneCycleCounter = state.voiceSceneCycleCounter
             cycleVideoScene()
+        }
+        if state.lastSpatialBeepStampNs > 0 && state.lastSpatialBeepStampNs != lastObservedBeepNs {
+            lastObservedBeepNs = state.lastSpatialBeepStampNs
+            if state.userTier == .totallyBlind {
+                triggerBlindBeatPulse()
+            }
         }
 
         if let camFrame = state.latestCameraFrame {
@@ -240,6 +335,88 @@ final class PadAssistViewModel: ObservableObject {
             state.userTier == .severeDark ||
             state.enhancementConfig.enableLightPerceptionBlocks
         syncSlowPulseTimer(active: needsPulse)
+    }
+
+    private func triggerBlindBeatPulse() {
+        blindBeatActive = true
+        beatResetTask?.cancel()
+        beatResetTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 260_000_000)
+            guard !Task.isCancelled else { return }
+            self?.blindBeatActive = false
+        }
+    }
+
+    func toggleFoamDock() {
+        foamDockRevealed.toggle()
+        if foamDockRevealed {
+            armFoamDockAutoHide()
+            facade.announceUiControlFeedback(text: "控制已打开", hapticConfirm: true)
+        } else {
+            dockHideTimer?.invalidate()
+            dockHideTimer = nil
+            facade.announceUiControlFeedback(text: "控制已收起", hapticConfirm: true)
+        }
+    }
+
+    func keepFoamDockAlive() {
+        guard foamDockRevealed else { return }
+        armFoamDockAutoHide()
+    }
+
+    private func armFoamDockAutoHide() {
+        dockHideTimer?.invalidate()
+        dockHideTimer = Timer.scheduledTimer(withTimeInterval: Self.dockAutoHideSeconds, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                let voiceState = self.uiState?.voiceTelemetry.state ?? .wakeArmed
+                if voiceState == .pttActive || voiceState == .commandWindow {
+                    self.armFoamDockAutoHide()
+                } else {
+                    self.foamDockRevealed = false
+                }
+            }
+        }
+    }
+
+    func toggleStartupVoiceHint() {
+        startupVoiceHintEnabled.toggle()
+        UserDefaults.standard.set(startupVoiceHintEnabled, forKey: Self.startupHintEnabledKey)
+    }
+
+    @discardableResult
+    func handleAccessibilityEscape() -> Bool {
+        if showCloudSettings {
+            showCloudSettings = false
+            return true
+        }
+        if fullScreenLightVisor {
+            toggleFullScreenLightVisor()
+            return true
+        }
+        if drawerExpanded {
+            drawerExpanded = false
+            facade.announceUiControlFeedback(text: "检视已收起", hapticConfirm: false)
+            return true
+        }
+        if biopticLensOpen {
+            biopticLensOpen = false
+            videoAutoPointAtSign = false
+            videoAdapter.autoPointAtSign = false
+            facade.announceUiControlFeedback(text: "放大窗已关", hapticConfirm: false)
+            return true
+        }
+        let tier = uiState?.userTier ?? .lowVision
+        if (tier == .lowVision || tier == .severeDark) && foamDockRevealed && !isVoiceOverRunning {
+            foamDockRevealed = false
+            dockHideTimer?.invalidate()
+            dockHideTimer = nil
+            facade.announceUiControlFeedback(text: "控制已收起", hapticConfirm: false)
+            return true
+        }
+        audioHapticAdapter.stopSpeech()
+        submitSimulatedVoiceCommand("停止")
+        return true
     }
 
     func selectSourceMode(_ mode: PadSensorSourceMode) {
@@ -285,17 +462,27 @@ final class PadAssistViewModel: ObservableObject {
     }
 
     func setUserTier(_ tier: AssistUserTier) {
+        keepFoamDockAlive()
         facade.setUserTier(tier: tier)
         if tier == .lowVision || tier == .severeDark {
             drawerExpanded = false
+        } else {
+            foamDockRevealed = false
+            dockHideTimer?.invalidate()
+            dockHideTimer = nil
+            if tier == .sighted {
+                biopticLensOpen = false
+            }
         }
     }
 
     func cycleUserTier() {
+        keepFoamDockAlive()
         facade.cycleUserTier()
     }
 
     func triggerVoicePushToTalk(source: VoiceTriggerSource = .screenPtt) {
+        keepFoamDockAlive()
         facade.triggerVoicePushToTalk(source: source)
     }
 
@@ -304,10 +491,12 @@ final class PadAssistViewModel: ObservableObject {
     }
 
     func speakImmediateSceneBrief() {
+        keepFoamDockAlive()
         facade.speakImmediateSceneBrief()
     }
 
     func toggleDrawer() {
+        keepFoamDockAlive()
         drawerExpanded.toggle()
     }
 
@@ -320,6 +509,7 @@ final class PadAssistViewModel: ObservableObject {
     }
 
     func toggleSimulatedAmapRoute() {
+        keepFoamDockAlive()
         let state = uiState?.navigationTelemetry.state ?? .disconnected
         if state == .simulatedRouting || state == .amapRouting {
             navigationAdapter.stop()
@@ -337,26 +527,32 @@ final class PadAssistViewModel: ObservableObject {
     }
 
     func cycleContrast() {
+        keepFoamDockAlive()
         facade.cycleClinicalColorProfile()
     }
 
     func cycleClinicalColor() {
+        keepFoamDockAlive()
         facade.cycleClinicalColorProfile()
     }
 
     func cycleLowVisionSubType() {
+        keepFoamDockAlive()
         facade.cycleLowVisionSubType()
     }
 
     func cycleTargetSearch() {
+        keepFoamDockAlive()
         facade.cycleTargetSearchCategory()
     }
 
     func cycleVisionImpairmentSim() {
+        keepFoamDockAlive()
         facade.cycleVisionImpairmentSim()
     }
 
     func toggleOrCycleBioptic() {
+        keepFoamDockAlive()
         if !biopticLensOpen {
             biopticLensOpen = true
             if !videoAutoPointAtSign {
@@ -377,10 +573,12 @@ final class PadAssistViewModel: ObservableObject {
     }
 
     func toggleMagnifier() {
+        keepFoamDockAlive()
         facade.toggleMagnifierViewport()
     }
 
     func toggleLightBlocks() {
+        keepFoamDockAlive()
         facade.toggleLightPerceptionMode()
     }
 
@@ -401,10 +599,12 @@ final class PadAssistViewModel: ObservableObject {
     }
 
     func toggleRangefinder() {
+        keepFoamDockAlive()
         facade.toggleRangefinder()
     }
 
     func markRangefinderWidthPoint() {
+        keepFoamDockAlive()
         facade.markRangefinderWidthPoint()
     }
 
@@ -441,6 +641,14 @@ final class PadAssistViewModel: ObservableObject {
         pulseTimer = nil
         breathTimer?.invalidate()
         breathTimer = nil
+        dockHideTimer?.invalidate()
+        dockHideTimer = nil
+        beatResetTask?.cancel()
+        startupHintTask?.cancel()
+        for obs in notificationObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        notificationObservers.removeAll()
         voiceAdapter.onStopListening()
         navigationAdapter.stop()
         videoAdapter.stop()
@@ -461,7 +669,6 @@ final class PadAssistViewModel: ObservableObject {
 
     private func syncSlowPulseTimer(active: Bool) {
         if active && pulseTimer == nil {
-            // Safe 3 Hz (0.166 s half-period) slow luminance oscillation — never 10-25 Hz strobe
             pulseTimer = Timer.scheduledTimer(withTimeInterval: 0.166, repeats: true) { [weak self] _ in
                 Task { @MainActor in
                     self?.slowPulseBrightPhase.toggle()

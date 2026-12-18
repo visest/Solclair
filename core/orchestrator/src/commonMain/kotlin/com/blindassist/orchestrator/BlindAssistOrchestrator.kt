@@ -127,7 +127,11 @@ data class AssistUiState(
     val visionImpairmentSim: VisionImpairmentSimMode = VisionImpairmentSimMode.OFF,
     val voiceTelemetry: VoiceControlTelemetry = VoiceControlTelemetry(),
     val voiceRequestedDrawerOpen: Boolean? = null,
+    val voiceRequestedMenuOpen: Boolean? = null,
+    val voiceMenuRequestEpoch: Long = 0L,
     val voiceSceneCycleCounter: Long = 0L,
+    val lastSpatialBeepStampNs: Long = 0L,
+    val lastSpatialBeepPitchHz: Int = 440,
 )
 
 private val AssistUiState.audioEnabled: Boolean
@@ -447,7 +451,7 @@ class BlindAssistOrchestrator(
                 updateEnhancementConfig {
                     it.copy(
                         viewerMode = DisplayViewerMode.SEVERE_DARK_ISOLATION,
-                        backgroundDimAlpha = it.backgroundDimAlpha.coerceIn(0.88f, 0.96f),
+                        backgroundDimAlpha = maxOf(it.backgroundDimAlpha, 0.95f).coerceIn(0.94f, 0.96f),
                         enableMagnifierViewport = true,
                     )
                 }
@@ -837,6 +841,14 @@ class BlindAssistOrchestrator(
             is VoiceCommandIntent.SetInspectorOpen -> {
                 _uiState.update { it.copy(voiceRequestedDrawerOpen = intent.open) }
             }
+            is VoiceCommandIntent.SetControlMenuOpen -> {
+                _uiState.update {
+                    it.copy(
+                        voiceRequestedMenuOpen = intent.open,
+                        voiceMenuRequestEpoch = it.voiceMenuRequestEpoch + 1L,
+                    )
+                }
+            }
             VoiceCommandIntent.NextDemoScene -> {
                 if (uiState.value.registration != null) spokenReply = "当前为实景"
                 else _uiState.update { it.copy(voiceSceneCycleCounter = it.voiceSceneCycleCounter + 1L) }
@@ -854,6 +866,40 @@ class BlindAssistOrchestrator(
                     lastActionSummaryZh = spokenReply ?: defaultConfirmationZh,
                 ),
             )
+        }
+    }
+
+    /** Direct spoken and tactile confirmation for eyes-free control menu navigation. */
+    fun announceUiControlFeedback(text: String, hapticConfirm: Boolean = false) {
+        val stamp = currentVoiceStamp()
+        val state = uiState.value
+        if (hapticConfirm) {
+            feedbackArbiter.submit(
+                FeedbackEvent.HapticPulse(
+                    id = "ui_ctrl_haptic_${stamp.timeNs}",
+                    priority = FeedbackPriority.NORMAL,
+                    stamp = stamp,
+                    target = HapticTarget.BOTH,
+                    level = 135,
+                    frequencyHz = 175,
+                    durationMs = 55,
+                    patternLabel = "控制反馈",
+                ),
+            )
+        }
+        val safeToSpeak = state.primaryHazard?.risk != RiskLevel.CRITICAL &&
+            state.elevationMarkers.none { it.isImmediateStep() }
+        if (state.audioEnabled && safeToSpeak && text.isNotBlank()) {
+            feedbackArbiter.submit(
+                FeedbackEvent.VoiceAnnouncement(
+                    id = "ui_ctrl_voice_${stamp.timeNs}",
+                    priority = FeedbackPriority.HIGH,
+                    stamp = stamp,
+                    text = text,
+                    cooldownKey = null,
+                ),
+            )
+            _uiState.update { it.copy(lastAnnouncement = text) }
         }
     }
 
@@ -1354,6 +1400,8 @@ class BlindAssistOrchestrator(
                 walkableOverlay = walkwayOverlay,
                 elevationMarkers = elevationList,
                 depthEdgeSegments = depthEdges,
+                lastSpatialBeepStampNs = hazardAudio.lastEmittedBeepNs,
+                lastSpatialBeepPitchHz = hazardAudio.lastEmittedPitchHz,
             )
         }
 
