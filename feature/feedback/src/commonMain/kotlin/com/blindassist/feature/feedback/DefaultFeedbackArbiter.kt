@@ -31,6 +31,9 @@ class DefaultFeedbackArbiter(
 
     private var ratePercent = SpeechRate.NORMAL
 
+    override val speechAvailable: Boolean
+        get() = output.speechAvailable
+
     override fun setSpeechRatePercent(percent: Int) {
         ratePercent = SpeechRate.bounded(percent)
     }

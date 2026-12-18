@@ -32,8 +32,19 @@ class SignMemoryTest {
         val leftGreen = light(green, .15f, .24f, 400)
         val lamps = memory.accept(listOf(leftGreen), now, true)
         assertEquals(setOf(leftGreen, right), lamps.toSet())
-        assertEquals(listOf(leftGreen), memory.current(800_000_000L, true))
-        assertTrue(memory.current(1_101_000_000L, true).isEmpty())
+        // The red lamp survives a missed scan, then expires; the newer green lamp outlives it.
+        assertEquals(setOf(leftGreen, right), memory.current(800_000_000L, true).toSet())
+        assertEquals(listOf(leftGreen), memory.current(1_200_000_000L, true))
+        assertTrue(memory.current(1_600_000_000L, true).isEmpty())
+    }
+
+    @Test fun aLiveSignSurvivesTwoMissedScansOnRegisteredHardware() {
+        val memory = SignMemory()
+        memory.accept(listOf(light(red, .5f, .2f, 0)), 0L, true)
+        for (ms in listOf(350L, 700L, 1_050L)) {
+            assertEquals(1, memory.current(ms * 1_000_000L, true).size, "at ${ms}ms")
+        }
+        assertTrue(memory.current(1_200_000_000L, true).isEmpty())
     }
 
     @Test fun noRangeIsCarriedOverWhenANewObservationHasNoDepth() {

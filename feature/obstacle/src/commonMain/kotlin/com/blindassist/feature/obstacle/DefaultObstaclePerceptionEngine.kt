@@ -277,6 +277,8 @@ class DefaultObstaclePerceptionEngine(
                     risk = effectiveRisk,
                     imageRoi = finalRoi,
                     contourPolygon = finalContour,
+                    velocity = if (isMovingAgent) Vec3(motion.velocity.x, 0f, motion.velocity.z) else null,
+                    closingSpeedMps = approach.closingSpeedMps.takeIf { it.isFinite() }?.coerceAtLeast(0f),
                 )
             }
             .sortedWith(compareByDescending<Hazard> { it.risk.severity }.thenBy { it.distanceM })

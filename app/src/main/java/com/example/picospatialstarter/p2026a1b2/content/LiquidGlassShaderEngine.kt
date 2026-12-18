@@ -24,6 +24,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -565,6 +566,82 @@ half4 main(float2 p) {
 }
 """
 
+// Cloud shell: a padded silhouette filled in 2D. Dense frost lives only in the outer ring;
+// the measured body keeps its own pixels, brightened, under a thin frost. No raymarch.
+private const val CLOUD_SHELL_AGSL = """
+uniform shader sharpScene;
+uniform shader depthScene;
+uniform float2 uViewOrigin;
+uniform float2 uRootSize;
+uniform float2 uSharpSize;
+uniform float2 uDepthSize;
+uniform float uHasScene;
+uniform float uDp;
+uniform float4 uBounds;
+uniform float uRange;
+uniform float uHalfZ;
+uniform float uBoost;
+uniform float3 uBright;
+uniform float3 uMid;
+uniform float3 uShadow;
+
+float hash21(float2 p) {
+    float3 v = fract(float3(p.xyx) * float3(0.1031,0.1030,0.0973));
+    v += dot(v, v.yzx + 33.33);
+    return fract((v.x + v.y) * v.z);
+}
+float noise2(float2 p) {
+    float2 i = floor(p);
+    float2 u = fract(p);
+    u = u*u*(3.0-2.0*u);
+    return mix(mix(hash21(i),hash21(i+float2(1,0)),u.x), mix(hash21(i+float2(0,1)),hash21(i+float2(1,1)),u.x), u.y);
+}
+
+// Joint bilateral depth match, as in the crystal volume: 1 on the measured body, 0 elsewhere.
+float body(float2 pixel, float3 rgb) {
+    float2 pos = pixel*uDepthSize/uSharpSize-0.5;
+    float2 t = fract(pos);
+    float2 origin = floor(pos)+0.5;
+    float sum = 0.0;
+    float total = 0.0;
+    for (int i=0; i<4; i++) {
+        float2 cell = float2(i==1 || i==3 ? 1.0:0.0, i>=2 ? 1.0:0.0);
+        float2 uv = origin+cell;
+        float sampleZ = 20.0*float(depthScene.eval(uv).r);
+        float3 delta = rgb-float3(sharpScene.eval(uv*uSharpSize/uDepthSize).rgb);
+        float2 bilinear = 1.0-abs(cell-t);
+        float w = (bilinear.x*bilinear.y)/(0.048+dot(delta,delta));
+        float dz = abs(uRange-sampleZ)-uHalfZ;
+        sum += w*(1.0-smoothstep(0.27,0.64,dz))*step(0.1,sampleZ);
+        total += w;
+    }
+    return smoothstep(0.062,0.891,sum/max(0.001,total));
+}
+
+half4 main(float2 p) {
+    float scale = max(uRootSize.x/uSharpSize.x,uRootSize.y/uSharpSize.y);
+    float2 px = (p+uViewOrigin-0.5*uRootSize)/scale + 0.5*uSharpSize;
+    float3 scene = float3(sharpScene.eval(px).rgb);
+    // Texture is anchored to the shell, so it travels with the target instead of crawling.
+    float2 q = (p-uBounds.xy)/uDp;
+    float cloud = 0.5*noise2(q/11.0) + 0.3*noise2(q/5.5) + 0.2*noise2(q/2.7);
+    float grain = noise2(q*0.9);
+    float vy = clamp((p.y-uBounds.y)/max(1.0,uBounds.w-uBounds.y),0.0,1.0);
+    float t = clamp(0.78-0.38*vy+(cloud-0.5)*0.55,0.0,1.0);
+    float3 frost = mix(uMid,uBright,t)*(0.94+0.10*grain);
+    frost = clamp(frost + smoothstep(0.88,0.97,grain)*0.08, 0.0, 1.0);
+    float b = 0.0;
+    if (uHasScene > 0.5 && uDepthSize.x > 0.0) {
+        b = body(px, scene);
+    }
+    float3 lit = 1.0-pow(1.0-scene,float3(1.75));
+    lit = clamp((lit-0.5)*1.12+0.52,0.0,1.0);
+    float fa = clamp(0.16+0.66*(1.0-b)+(cloud-0.5)*0.18+uBoost,0.0,1.0);
+    if (uHasScene < 0.5) fa = max(fa,0.86);
+    return half4(half3(mix(lit,frost,fa)),1.0);
+}
+"""
+
 // Edges of the sampled ground corridor, with a perspective falloff into the actual paving.
 private const val GROUND_LIGHT_AGSL = """
 uniform float4 uNear;
@@ -618,6 +695,8 @@ internal class CachedAgslGlassPipeline {
     val crystalBrush: ShaderBrush? by lazy { crystalShader?.let { ShaderBrush(it) } }
     val groundShader: RuntimeShader? by lazy { runCatching { RuntimeShader(GROUND_LIGHT_AGSL) }.getOrNull() }
     val groundBrush: ShaderBrush? by lazy { groundShader?.let { ShaderBrush(it) } }
+    val shellShader: RuntimeShader? by lazy { runCatching { RuntimeShader(CLOUD_SHELL_AGSL) }.getOrNull() }
+    val shellBrush: ShaderBrush? by lazy { shellShader?.let { ShaderBrush(it) } }
 
     private var cachedDepthBmp: Bitmap? = null
     private var cachedDepthShader: BitmapShader? = null
@@ -740,6 +819,41 @@ private fun RuntimeShader.bindScene(
     setFloatUniform("uRootSize", max(backdrop.rootWidthPx, size.width), max(backdrop.rootHeightPx, size.height))
     setFloatUniform("uSharpSize", (backdrop.sharpAndroidBitmap?.width ?: 2).toFloat(),
         (backdrop.sharpAndroidBitmap?.height ?: 2).toFloat())
+}
+
+/** Fills [shell] with the cloud-shell frost. Returns false when the runtime shader is unavailable. */
+internal fun DrawScope.drawCloudShellFill(
+    pipeline: CachedAgslGlassPipeline,
+    backdrop: OpticalGlassBackdropState,
+    viewOriginInRoot: Offset,
+    shell: Path,
+    shellBounds: Rect,
+    box: Projected3DCuboid,
+    depthM: Float?,
+    bright: Color,
+    mid: Color,
+    shadow: Color,
+    boost: Float,
+): Boolean {
+    val shader = pipeline.shellShader ?: return false
+    val brush = pipeline.shellBrush ?: return false
+    shader.bindScene(pipeline, backdrop, size)
+    val depth = backdrop.depthTexture?.takeUnless { it.isRecycled }
+    shader.setInputShader("depthScene", pipeline.obtainDepthShader(depth))
+    shader.setFloatUniform("uDepthSize", depth?.width?.toFloat() ?: 0f, depth?.height?.toFloat() ?: 0f)
+    shader.setFloatUniform("uViewOrigin", viewOriginInRoot.x, viewOriginInRoot.y)
+    shader.setFloatUniform("uDp", density)
+    shader.setFloatUniform("uBounds", shellBounds.left, shellBounds.top, shellBounds.right, shellBounds.bottom)
+    val e = box.eye
+    val measured = depthM?.takeIf { it > 0.1f }
+    shader.setFloatUniform("uRange", measured ?: kotlin.math.sqrt(e.x * e.x + e.y * e.y + e.z * e.z))
+    shader.setFloatUniform("uHalfZ", if (measured != null) 0.12f else box.half.z)
+    shader.setFloatUniform("uBoost", boost)
+    shader.setFloatUniform("uBright", bright.red, bright.green, bright.blue)
+    shader.setFloatUniform("uMid", mid.red, mid.green, mid.blue)
+    shader.setFloatUniform("uShadow", shadow.red, shadow.green, shadow.blue)
+    drawPath(shell, brush)
+    return true
 }
 
 internal fun DrawScope.drawGroundLight(

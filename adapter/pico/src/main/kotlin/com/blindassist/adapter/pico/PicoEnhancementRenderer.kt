@@ -60,6 +60,7 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val activeBoxes = mutableMapOf<String, BoxNode>()
+    private val activeFootprints = mutableMapOf<String, FootprintNode>()
     private var crystalTexture: TextureResource? = null
     private var texturedShellSupported = true
     private var headCenter = Vec3.ZERO
@@ -100,6 +101,20 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
             shell?.close()
             volumeMaterial?.close()
             edgeMaterial.close()
+        }
+    }
+
+    /** Flattened discs: one footprint plus up to three tapering wake discs. */
+    private data class FootprintNode(
+        val discs: List<ModelEntity>,
+        val meshes: List<MeshResource>,
+        val materials: List<UnlitMaterial>,
+        var lastCenter: Vector3,
+    ) {
+        fun dispose() {
+            discs.forEach { it.destroy() }
+            meshes.forEach { it.close() }
+            materials.forEach { it.close() }
         }
     }
 
@@ -163,6 +178,8 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
                 node.dispose()
             }
             activeBoxes.clear()
+            activeFootprints.values.forEach { it.dispose() }
+            activeFootprints.clear()
             crystalTexture?.close()
             crystalTexture = null
             reticleNode?.entity?.destroy()
@@ -218,6 +235,7 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
     private fun applyCommandsOnMainThread(commands: List<DrawCommand>) {
         try {
             val seenBoxIds = mutableSetOf<String>()
+            val seenFootprintIds = mutableSetOf<String>()
             var reticleCommand: DrawCommand.PointingReticle? = null
             var meshPolicy: DrawCommand.MeshSurfacePolicy? = null
             var dimmerCmd: DrawCommand.BackgroundDimmerDome? = null
@@ -257,7 +275,16 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
                     is DrawCommand.PointingReticle -> {
                         reticleCommand = cmd
                     }
+                    is DrawCommand.GroundFootprint -> {
+                        if (!suppressWorldBoxesForVideoBackdrop) {
+                            seenFootprintIds += cmd.id
+                            upsertFootprint(cmd)
+                        }
+                    }
                 }
+            }
+            for (staleId in activeFootprints.keys - seenFootprintIds) {
+                activeFootprints.remove(staleId)?.dispose()
             }
 
             reconcileDimmerDome(dimmerCmd)
@@ -641,6 +668,61 @@ class PicoEnhancementRenderer : SceneRenderPort, PicoSensingAdapter.MeshAnchorLi
             existing.entity.components[TransformComponent::class.java]?.setPosition(
                 Vector3(cmd.position.x, cmd.position.y, cmd.position.z),
             )
+        }
+    }
+
+    /**
+     * Hardware path for [DrawCommand.GroundFootprint]: a unit sphere flattened to a 6 mm disc just above
+     * the floor, with wake discs laid out along the next second of travel. Emphasis scales brightness and wake
+     * count; it never changes the timing, so nothing flickers. Not verified on a headset yet.
+     */
+    private fun upsertFootprint(cmd: DrawCommand.GroundFootprint) {
+        val wakeCount = when {
+            cmd.wake == null -> 0
+            cmd.emphasis < 0.34f -> 1
+            cmd.emphasis < 0.67f -> 2
+            else -> 3
+        }
+        val existing = activeFootprints[cmd.id]
+        if (existing != null && existing.discs.size != 1 + wakeCount) {
+            activeFootprints.remove(cmd.id)?.dispose()
+        }
+        val alpha = (0.55f + 0.35f * cmd.emphasis.coerceIn(0f, 1f)) * cmd.color.a
+        val node = activeFootprints[cmd.id] ?: run {
+            val meshes = mutableListOf<MeshResource>()
+            val materials = mutableListOf<UnlitMaterial>()
+            val discs = (0..wakeCount).map {
+                val mesh = MeshResource.createSphere(1f).also { m -> meshes += m }
+                val material = UnlitMaterial.create(BlendingMode.TRANSPARENT).also { m -> materials += m }
+                ModelEntity(mesh, material).also { e -> rootEntity.addChild(e) }
+            }
+            FootprintNode(discs, meshes, materials, Vector3(cmd.center.x, cmd.center.y, cmd.center.z))
+                .also { activeFootprints[cmd.id] = it }
+        }
+        val prev = node.lastCenter
+        val center = Vector3(
+            prev.x * 0.62f + cmd.center.x * 0.38f,
+            cmd.center.y,
+            prev.z * 0.62f + cmd.center.z * 0.38f,
+        ).takeIf { abs(prev.x - cmd.center.x) + abs(prev.z - cmd.center.z) < 0.6f }
+            ?: Vector3(cmd.center.x, cmd.center.y, cmd.center.z)
+        node.lastCenter = center
+        node.discs.forEachIndexed { index, disc ->
+            val t = if (wakeCount == 0) 0f else index / wakeCount.toFloat()
+            val radius = cmd.radiusM * (1f - 0.45f * t)
+            val w = cmd.wake
+            val pos = if (index == 0 || w == null) center else Vector3(
+                center.x + w.x * t,
+                center.y,
+                center.z + w.z * t,
+            )
+            node.materials[index].setBaseColor(
+                Color4(cmd.color.r, cmd.color.g, cmd.color.b, alpha * (1f - 0.6f * t)),
+            )
+            disc.components[TransformComponent::class.java]?.apply {
+                setPosition(Vector3(pos.x, pos.y + 0.008f, pos.z))
+                setScaleVector(Vector3(radius, 0.003f, radius))
+            }
         }
     }
 

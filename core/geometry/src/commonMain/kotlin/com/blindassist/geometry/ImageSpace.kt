@@ -95,12 +95,16 @@ object ImageSpace {
         return ImageProjection(pose, focal(depth.hfovDeg), focal(depth.vfovDeg), .5f, .5f)
     }
 
-    fun visiblePin(view: ImageProjection, point: Vec3, imageAspect: Float, panelAspect: Float): NormalizedPoint? {
+    fun visiblePin(view: ImageProjection, point: Vec3, imageAspect: Float, panelAspect: Float): NormalizedPoint? =
+        panelPoint(view, point, imageAspect, panelAspect)?.takeIf(::visible)
+
+    /** Same center-crop mapping as [visiblePin] without clipping, for shapes that may cross the panel edge. */
+    fun panelPoint(view: ImageProjection, point: Vec3, imageAspect: Float, panelAspect: Float): NormalizedPoint? {
         val uv = project(view, point) ?: return null
         if (imageAspect <= 0f || panelAspect <= 0f) return null
         val u = .5f + (uv.u - .5f) * maxOf(1f, imageAspect / panelAspect)
         val v = .5f + (uv.v - .5f) * maxOf(1f, panelAspect / imageAspect)
-        return NormalizedPoint(u, v).takeIf(::visible)
+        return NormalizedPoint(u, v)
     }
 
     fun projectBox(camera: ImageProjection, box: MeshBoxSummary): Roi? {

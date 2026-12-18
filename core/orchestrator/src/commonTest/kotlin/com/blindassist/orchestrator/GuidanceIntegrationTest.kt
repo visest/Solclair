@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -57,6 +58,8 @@ class GuidanceIntegrationTest {
         val pulses = mutableListOf<FeedbackEvent.HapticPulse>()
         val navigation = MutableStateFlow(NavigationTelemetry())
         var hazards = emptyList<Hazard>()
+        var voiceAvailable = true
+        override val speechAvailable get() = voiceAvailable
         override val frames = emptyFlow<SensorFrame>()
         override val capabilities = MutableStateFlow(PlatformCapabilities("test", true, false, false, true, true))
         override fun render(commands: List<DrawCommand>) = Unit
@@ -118,6 +121,29 @@ class GuidanceIntegrationTest {
         "a", Stamp(0, 0), Vec3.FORWARD, Vec3.UP, 1.8f, 0f, null, SemanticClass.CHAIR, "椅子", 1f, RiskLevel.WARN,
     )
     private val critical = warn.copy(risk = RiskLevel.CRITICAL, distanceM = 0.8f)
+
+    @Test
+    fun missingVoiceIsAnnouncedOnceAndWarningsFallBackToEarconsWithControllers() = runTest {
+        with(Session(this)) {
+            voiceAvailable = false
+            hazards = listOf(warn)
+            frame(0, ControllerMode.DUAL)
+            assertEquals(false, state.speechAvailable)
+            assertNotNull(state.speechEngineNotice)
+            assertTrue(beeps.isNotEmpty(), "a held controller must not leave a voiceless warning silent")
+            scope.advanceTimeBy(6_100L)
+            scope.runCurrent()
+            assertNull(state.speechEngineNotice)
+            assertEquals(false, state.speechAvailable)
+        }
+        with(Session(this)) {
+            hazards = listOf(warn)
+            frame(0, ControllerMode.DUAL)
+            assertTrue(state.speechAvailable)
+            assertNull(state.speechEngineNotice)
+            assertTrue(beeps.isEmpty(), "with a voice, controllers carry WARN by vibration only")
+        }
+    }
 
     @Test
     fun warnOnlyBeepsOnBareHandEntryAndUsesProfileSpecificVoiceIntervals() = runTest {

@@ -91,6 +91,8 @@ interface RecognitionRouter {
  * Module 6: Feedback priority arbiter and audio/TTS output port.
  */
 interface FeedbackOutputPort {
+    /** False when the platform has no usable voice for the prompt language. Earcons and haptics still work. */
+    val speechAvailable: Boolean get() = true
     fun triggerHaptic(event: FeedbackEvent.HapticPulse) {}
     fun playSpatialBeep(event: FeedbackEvent.SpatialBeep)
     fun speak(event: FeedbackEvent.VoiceAnnouncement, interruptCurrent: Boolean)
@@ -98,6 +100,7 @@ interface FeedbackOutputPort {
 }
 
 interface FeedbackArbiter {
+    val speechAvailable: Boolean get() = true
     fun setSpeechRatePercent(percent: Int) = Unit
     fun submit(event: FeedbackEvent)
 

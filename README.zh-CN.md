@@ -16,7 +16,7 @@
    - **方向编码手柄/机身震动（`HapticPulsePlanner`）**：双手柄左/右/双侧空间方位脉冲（PICO `LocalHandControllerHaptic` / iPad `CoreHaptics`）与单手持盲杖模式快慢节拍编码，内置占空比防触觉钝化保护。
 
 2. **三轨制弱视 MR 视觉增强**
-   - **轨道 1 — 真实三维环境与障碍物轮廓叠加（路径 B）**：直接挂载物理空间重建网格线框（PICO `MeshResource.loadFromMeshAnchor` + `PolygonFillMode.LINE`；iPad `ARMeshAnchor` / `ARPlaneAnchor`），自动剔除地面与天花板，定位丢失时 `0 ms` 瞬时清空防误导。
+   - **轨道 1 — 真实三维环境与障碍物轮廓叠加（路径 B）**：（头显实机的健全与全盲模式显示；弱视和压黑模式隐藏网格，只突出真正需要注意的障碍。）直接挂载物理空间重建网格线框（PICO `MeshResource.loadFromMeshAnchor` + `PolygonFillMode.LINE`；iPad `ARMeshAnchor` / `ARPlaneAnchor`），自动剔除地面与天花板，定位丢失时 `0 ms` 瞬时清空防误导。
    - **轨道 2 — 平面目标框定与防眩晕局部电子放大镜**：对出口标识、屏幕、药盒标签生成高对比三维边框，并提供**局部 `3×3` Sobel 边缘强化放大视窗**（`VisualFrameProcessor.renderEdgeEnhancedMagnifier`，严格限制为局部视窗以防全屏边缘滤波诱发前庭眩晕）。
    - **轨道 3 — 极重度弱视 `5×3` 微光感知区块矩阵与外接 LED 阵列协议**：专为仅有微弱光感、无法分辨细线条的重度弱视人群设计。将前方空间映射为水平 5 扇区 × 垂直 3 高度层（头顶防撞、躯干通道、地面台阶），安全区全黑零漏光，`WARN` 恒亮，**`CRITICAL` 采用 `3 Hz` 安全慢脉冲**（严禁 `10–25 Hz` 光敏危险频段），同步输出 17 字节 `0xA5` 二进制帧（`PeripheralLightArrayPort`）供后续外接 BLE/串口 LED 导盲眼镜扩展。
 

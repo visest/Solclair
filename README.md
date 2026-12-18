@@ -17,7 +17,7 @@
    - 纯 KMP 针孔毫米级 Z-Depth 三维反投影与连通域障碍物/行人聚类（`DepthSpaceProjector`，打通 iPad Pro `ARFrame.sceneDepth` LiDAR 与 PICO 深度流，零预置空间网格依赖），结合跨帧相对速度 **`CPA` / `TTC` 人群碰撞过滤**（自动抑制同向渐远与侧道安全擦肩行人误警，仅对迎面碰撞行人提前预警）及定位丢失 Fail-Closed 保护。
    - **4 档中频泛音 3D 雷达提示音 + 3–6 字极简电报体 TTS**：在安全中频段（`440 / 587 / 784 / 1046 Hz` 四度音阶）随距离靠近逐档升调并加快脉冲节拍（`< 0.8 m` 双短音，含 `0.12 m` 迟滞防抖、停步自动消音与 TTS 播报期 `-9 dB` 压低避让）；行进语音统一精简至 `3–6` 字（时长随语速调整，如 `"红灯停，5米"`、`"前1米，来人"`、`"人多，靠右"`），同时支持双/单手柄空间方位震动编码。
 2. **默认弱视能见度优先模式、三维立体包围体与临床眼科精准增强**
-   - **默认弱视泡沫模式 + 三维立体云雾泡沫体**：启动默认进入 `弱视泡沫`（系统 UI 采用 `>15:1` 高对比抗眩光设计），自动压暗 `74%` 背景干扰，将障碍与行人投影为具备顶面、正面与侧深面光影体积的**三维立体云雾泡沫六面体**；**重度压黑**提供 `88%` 暗场隔离球幕与 `3 Hz` 安全慢呼吸微光翼；**健全视界** `1:1` 呈现光学水滴液态玻璃胶囊界面与**三维立体八顶点透视角框 + 地面足迹投影**。
+   - **默认弱视泡沫模式 + 三维立体云雾泡沫体**：启动默认进入 `弱视泡沫`（系统 UI 采用 `>15:1` 高对比抗眩光设计），自动压暗 `75%` 背景干扰，将障碍与行人投影为具备顶面、正面与侧深面光影体积的**三维立体云雾泡沫六面体**；**重度压黑**提供 `88%` 暗场隔离球幕与 `3 Hz` 安全慢呼吸微光翼；**健全视界** `1:1` 呈现光学水滴液态玻璃胶囊界面与**三维立体八顶点透视角框 + 地面足迹投影**。
    - **六大临床低视力能力**：① **5 套科尔纳定律（Köllner's Rule）高对比冗余配色**（黑底纯黄 `#FFFF00`、黑底纯白、黑底荧光绿、白底纯黑、深蓝底黄，只编码 2 级风险并绑定双外框与 `3 Hz` 安全慢脉冲三重冗余）；② **3 类病因亚型适配**（对比敏感度下降/白内障去眩光强轮廓、黄斑变性 AMD 偏心视网膜偏移映射、青光眼/RP 管状视野 `0.42x` 广角中心微缩窗）；③ **双焦点（Bioptic）2x/4x/6x 自适应二值化反色悬浮放大窗**（步行速度 `> 0.55 m/s` 自动暂收防前庭眼动冲突眩晕）；④ **深度图二阶逆深度突变 3D 物理边缘提取**（零平面地砖/地毯噪点）；⑤ **端侧语义寻物降噪**（找楼梯/出口/红绿灯/斑马线/行人/路障）；⑥ **明眼开发者临床视障视觉仿真层**（黄斑暗斑、管状视野、白内障雾化吸蓝、全色盲畏光）。
    - **地面可通行安全区染色与三维斜纹高差坡道警示**：基于三维深度点云实时投影半透明翡翠绿可通行安全走廊，并在路沿、台阶及高度突变处绘制三维透视斜纹琥珀色高差警示带。
 3. **按需语音与可调播报**
@@ -25,7 +25,7 @@
    - 说“慢一点”“语速调到一点二倍”或“恢复正常语速”。PICO 上推或下推任一摇杆再按下，每次调 10 个百分点，回中按下恢复原速。设置保存在本机。详见[手势与语速](docs/PICO_ACTIVE_READING.md)和 [Vibe Lab 静态素材](docs/VIBELAB_CN.md)。
 4. **双模指向识物与离线/云端中文 OCR 朗读**
    - 支持手柄射线、裸手食指 `400 ms` 驻留识读、捏合唤起语音、iPad 屏幕点选；前置防幻觉画质门控（拦截反光/过暗/模糊）；内置 100% 离线中文 OCR（ML Kit / Apple Vision）与离线 2D 神经网络日常物体识别，可选接入 OpenAI 兼容多模态云端 VLM（无网自动回退本地，读字模式完整保留原文）。
-4. **实时 2D 红绿灯/公共标识米制测距识别 + Blender Cycles 真实街景验证 + 手机高德步行伴侣**
+5. **实时 2D 红绿灯/公共标识米制测距识别 + Blender Cycles 真实街景验证 + 手机高德步行伴侣**
    - `< 1 ms` 实时检测红/黄/绿灯、横/纵向斑马线、安全出口、无障碍、禁行与施工警示并融合深度图测距（`MAE ≈ 0.10–0.12 m`），针对药房绿十字、餐饮招牌、机动车双红刹车灯、积水倒影与行人衣物专项抗干扰硬化；内置 **Blender 5.0.1 Cycles** 物理光追真实街景视频与毫米级 `.depth` 传感器流；支持局域网手机浏览器高德步行导航伴侣（`:8765`）。
 
 ### 快速编译与 iOS 云端打包指南
@@ -54,7 +54,7 @@ An open-source, modular **Mixed-Reality Blind Guidance & Low-Vision Visual Enhan
    - **Directional Controller Haptics (`HapticPulsePlanner`)**: Dual-controller left/right/both spatial vibration pulses (`LocalHandControllerHaptic` on PICO; `CoreHaptics` on iPad) + single-controller cane-friendly cadence encoding with anti-desensitization duty cycle.
 
 2. **Three-Track Low-Vision MR Visual Enhancement**
-   - **Track 1 — True 3D Surface & Obstacle Contours (Path B)**: Real-world spatial mesh wireframes (`MeshResource.loadFromMeshAnchor` + `PolygonFillMode.LINE` on PICO; `ARMeshAnchor` / `ARPlaneAnchor` on iPad) with automatic floor/ceiling filtering and instant hide-all on tracking loss.
+   - **Track 1 — True 3D Surface & Obstacle Contours (Path B)**: (Sighted and blind tiers on headset hardware; the low-vision and severe-dark tiers hide the mesh and highlight only the obstacles that matter.) Real-world spatial mesh wireframes (`MeshResource.loadFromMeshAnchor` + `PolygonFillMode.LINE` on PICO; `ARMeshAnchor` / `ARPlaneAnchor` on iPad) with automatic floor/ceiling filtering and instant hide-all on tracking loss.
    - **Track 2 — Planar Target Framing & Anti-Nausea Localized Electronic Magnifier**: High-contrast 3D borders around flat visual targets + localized **3×3 Sobel edge-enhanced viewport** (`VisualFrameProcessor.renderEdgeEnhancedMagnifier`).
    - **Track 3 — Ultra-Low-Vision `5×3` Light-Perception Block Matrix & External LED Array Port**: Maps hazards into 5 horizontal azimuth sectors × 3 vertical elevation bands with zero light bleed on safe sectors, steady luminance on `WARN`, and **safe `3 Hz` slow pulsing** on `CRITICAL` (never `10–25 Hz`), driving both on-screen blocks and a 17-byte `0xA5` binary protocol (`PeripheralLightArrayPort`).
 
@@ -67,7 +67,7 @@ An open-source, modular **Mixed-Reality Blind Guidance & Low-Vision Visual Enhan
    - Bundled offline 2D neural object classification (`MlKitOffline2DObjectBackend` MobileNet on PICO/Android; `VNClassifyImageRequest` on iPadOS) + 8 bundled test streams including **Blender 5.0.1 (`bpy`) Cycles** photorealistic street & crowd `.mp4` + noisy millimeter `.depth` sensor streams.
 
 5. **Default Low-Vision Clinical Suite, True 3D Stereoscopic Cuboids & Hands-Free `"见晴"` Voice Control**
-   - **4-Tier Visual & Acoustic Modes (Default `Low-Vision Foam`)**: **Low-Vision Foam (`弱视泡沫`, default)** with visibility-first high-contrast UI (`>15:1`), `74%` background darkening, **true 3-plane shaded 3D volumetric cloud-foam cuboids**, 5 Köllner's Rule CVD-safe clinical palettes (`3 Hz` safe slow pulse triple redundancy), 3 etiology subtypes (Contrast/Cataract, AMD PRL eccentric shift, Glaucoma `0.42x` wide-angle minification keyhole), floating Bioptic `2x/4x/6x` adaptive-binarized reader with `> 0.55 m/s` VOR vertigo suppression, depth-discontinuity 3D physical edges, and semantic target-only denoising; **Sighted (`健全视界`)** with 1:1 Apple Optical Water-Droplet Liquid Glass, **8-vertex 3D stereoscopic corner-bracket cuboids + 3D ground footprints**, walkable emerald safe corridor, 3D chevron curb ramp, laser rangefinder, and developer vision-impairment simulation; **Severe Dark (`重度压黑`)** with `88%` dark isolation; **Totally Blind (`全盲听触`)** with 4-tier harmonic sonar and dual-controller haptics.
+   - **4-Tier Visual & Acoustic Modes (Default `Low-Vision Foam`)**: **Low-Vision Foam (`弱视泡沫`, default)** with visibility-first high-contrast UI (`>15:1`), `75%` background darkening, **true 3-plane shaded 3D volumetric cloud-foam cuboids**, 5 Köllner's Rule CVD-safe clinical palettes (`3 Hz` safe slow pulse triple redundancy), 3 etiology subtypes (Contrast/Cataract, AMD PRL eccentric shift, Glaucoma `0.42x` wide-angle minification keyhole), floating Bioptic `2x/4x/6x` adaptive-binarized reader with `> 0.55 m/s` VOR vertigo suppression, depth-discontinuity 3D physical edges, and semantic target-only denoising; **Sighted (`健全视界`)** with 1:1 Apple Optical Water-Droplet Liquid Glass, **8-vertex 3D stereoscopic corner-bracket cuboids + 3D ground footprints**, walkable emerald safe corridor, 3D chevron curb ramp, laser rangefinder, and developer vision-impairment simulation; **Severe Dark (`重度压黑`)** with `88%` dark isolation; **Totally Blind (`全盲听触`)** with 4-tier harmonic sonar and dual-controller haptics.
    - **On-demand speech** starts with a short pinch or any PICO X/Y/A/B button. A 0.9-second hold requests the configured OS assistant and falls back to Solclair if unavailable. On iPad, double tap or use the microphone button. Change the speaking rate by voice, with a PICO stick click or in the inspector. Both platforms store the rate locally.
    - Zero-install LAN mobile browser companion (`http://<headset-ip>:8765`, `AmapCompanionNavigationGateway`) + iPadOS `IOSNavigationAdapter` (AMap / OSRM / Apple MapKit + voice-triggered route launch).
 

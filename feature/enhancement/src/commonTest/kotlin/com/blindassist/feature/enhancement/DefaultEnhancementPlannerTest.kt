@@ -40,6 +40,19 @@ class DefaultEnhancementPlannerTest {
     )
 
     @Test
+    fun onlyTheNearestThreeAttentionHazardsGetAFloorFootprint() {
+        val grounded = hazard.copy(worldPosition = Vec3(0f, .45f, -1.5f), size = Vec3(.5f, .9f, .5f))
+        val hazards = (0 until 5).map { i ->
+            grounded.copy(id = "g$i", distanceM = 1f + i * .3f, risk = if (i == 0) RiskLevel.CRITICAL else RiskLevel.WARN)
+        } + grounded.copy(id = "far", risk = RiskLevel.LOW, distanceM = 3f)
+        val config = EnhancementConfig(showLowRiskContours = true)
+        val footprints = planner.plan(frame, hazards, null, config).filterIsInstance<DrawCommand.GroundFootprint>()
+        assertEquals(listOf("footprint_g0", "footprint_g1", "footprint_g2"), footprints.map { it.id })
+        assertTrue(footprints.first().critical)
+        assertEquals(0f, footprints.first().center.y)
+    }
+
+    @Test
     fun registeredLowVisionKeepsOneVolumeAndLeavesWallLetteringClear() {
         val display = com.blindassist.contracts.ImageProjection(frame.headPose, .55f, .89f, .5f, .5f)
         val hardware = frame.copy(registration = com.blindassist.contracts.FrameRegistration(null, viewport = display))

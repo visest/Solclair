@@ -68,6 +68,13 @@ class AndroidAudioFeedbackAdapter(
     @Volatile
     private var ttsReady = false
 
+    /** Set when no usable Chinese voice exists, so callers can fall back to earcons and say so. */
+    @Volatile
+    private var speechFailed = false
+
+    override val speechAvailable: Boolean
+        get() = !speechFailed
+
     @Volatile
     private var spatialAudioReady = false
 
@@ -88,14 +95,18 @@ class AndroidAudioFeedbackAdapter(
                     val res = tts?.setLanguage(Locale.SIMPLIFIED_CHINESE)
                     if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
                         tts?.language = Locale.US
+                        speechFailed = true
+                        Log.w(TAG, "No Chinese TextToSpeech voice; spoken prompts fall back to earcons.")
                     }
                     ttsReady = true
                     Log.i(TAG, "Android TextToSpeech initialized.")
                 } else {
+                    speechFailed = true
                     Log.w(TAG, "TextToSpeech init failed with status=$status (emulator may lack TTS engine).")
                 }
             }
         }.onFailure {
+            speechFailed = true
             Log.w(TAG, "TextToSpeech setup error: ${it.message}")
         }
     }

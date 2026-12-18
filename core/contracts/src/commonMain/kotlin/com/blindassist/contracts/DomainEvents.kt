@@ -46,6 +46,10 @@ data class Hazard(
     val risk: RiskLevel,
     val imageRoi: Roi? = null,
     val contourPolygon: List<NormalizedPoint> = emptyList(),
+    /** Smoothed horizontal world velocity of a tracked moving agent, m/s. Null when static or unknown. */
+    val velocity: Vec3? = null,
+    /** Speed at which the gap to the wearer is shrinking, m/s (>= 0). Null when unknown. */
+    val closingSpeedMps: Float? = null,
 )
 
 data class PointingTarget(
@@ -162,6 +166,20 @@ sealed interface DrawCommand {
         val radiusM: Float,
         val color: RgbaColor,
         val isLocked: Boolean,
+    ) : DrawCommand
+
+    /**
+     * Floor footprint under an obstacle that needs attention (WARN/CRITICAL latch).
+     * [emphasis] 0..1 follows closing speed; [wake] is the floor displacement of one second of travel.
+     */
+    data class GroundFootprint(
+        override val id: String,
+        val center: Vec3,
+        val radiusM: Float,
+        val emphasis: Float,
+        val color: RgbaColor,
+        val critical: Boolean,
+        val wake: Vec3? = null,
     ) : DrawCommand
 }
 

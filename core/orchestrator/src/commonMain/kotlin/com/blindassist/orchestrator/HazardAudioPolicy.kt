@@ -128,7 +128,12 @@ internal class HazardAudioPolicy(private val arbiter: FeedbackArbiter) {
         }
     }
 
-    fun update(frame: SensorFrame, hazards: List<Hazard>, profile: AcousticProfile): String? {
+    fun update(
+        frame: SensorFrame,
+        hazards: List<Hazard>,
+        profile: AcousticProfile,
+        speechAvailable: Boolean = true,
+    ): String? {
         val now = frame.stamp.timeNs
         trackPresence(hazards, now)
         if (hazards.firstOrNull()?.risk != RiskLevel.UNKNOWN) unavailable = null
@@ -180,14 +185,17 @@ internal class HazardAudioPolicy(private val arbiter: FeedbackArbiter) {
                 (urgent || now - previous.lastVoiceNs >= voiceInterval)
         } else if (isMultiHumanCrowdWarn) {
             val crowdCooldownNs = if (quiet) 8_500_000_000L else 5_000_000_000L
-            beep = false
             speak = lastCrowdWarnVoiceNs == Long.MIN_VALUE || now - lastCrowdWarnVoiceNs >= crowdCooldownNs
+            // Without a voice the crowd notice would be silent; keep one earcon per notice instead.
+            beep = !speechAvailable && speak
         } else {
             val interval = if (quiet) 18_000_000_000L else 8_000_000_000L
             val warnApproaching = previous != null &&
                 (beepCloser >= 0.14f || (hazard.ttcSec ?: Float.POSITIVE_INFINITY) <= 2.4f) &&
                 now - previous.lastBeepNs >= toneTier.cadenceNs
-            beep = frame.controllerMode == ControllerMode.NONE && (previous == null || warnApproaching)
+            // Controllers normally carry WARN by vibration. Without a voice, the earcon must carry it too.
+            beep = (frame.controllerMode == ControllerMode.NONE || !speechAvailable) &&
+                (previous == null || warnApproaching)
             speak = previous == null || voiceCloser >= 0.35f || now - previous.lastVoiceNs >= interval
         }
         if (!beep && !speak) return null

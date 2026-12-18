@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.blindassist.contracts.AssistUserTier
 import com.blindassist.contracts.ClinicalColorProfile
+import com.blindassist.contracts.DepthFrame
 import com.blindassist.contracts.DepthEdgeSegment
 import com.blindassist.contracts.ElevationHazardMarker
 import com.blindassist.contracts.Hazard
@@ -83,6 +84,8 @@ import com.blindassist.contracts.VisionImpairmentSimMode
 import com.blindassist.contracts.VisualSignCategory
 import com.blindassist.contracts.WalkableGroundOverlay
 import com.blindassist.geometry.ImageSpace
+import com.blindassist.feature.enhancement.AttentionFootprint
+import com.blindassist.feature.enhancement.GroundFootprint
 import com.blindassist.geometry.ReadingPlacement
 import com.blindassist.orchestrator.ReadingWindow
 import com.pico.spatial.ui.design.PicoTheme
@@ -111,6 +114,9 @@ object SolclairPalette {
     val foamIvoryBright = Color(0xFFFFFEF8)
     val foamIvoryMid = Color(0xFFE6F4FF)
     val foamIvoryShadow = Color(0xFF9FBAD0)
+    /** Cloud-shell rims and attention footprints. Teal stays reserved for the walkable corridor. */
+    val shellRimIvory = Color(0xFFFFF2B8)
+    val shellRimCoral = Color(0xFFFF5C6B)
 
     val toolInk = Color(0xFFF3F8FF)
     val selectedInk = Color(0xFF0B2234)
@@ -534,6 +540,14 @@ private data class SpatialTargetVisualItem(
     val foamMid: Color,
     val foamShadow: Color,
     val clinicalPrimary: Color,
+    /** Floor footprint once the target needs attention; null otherwise. */
+    val footprint: GroundFootprint? = null,
+    val widthM: Float = 0f,
+    val hasContour: Boolean = false,
+    /** Measured box in camera image coordinates, for the depth-traced shell. */
+    val imageRoi: Roi? = null,
+    /** Grounded pedestrians: the image height of the lowest 25 cm that the depth cluster drops. */
+    val imageFeet: Float = 0f,
 )
 
 internal fun ElevationHazardMarker.heightText(): String {
@@ -578,6 +592,8 @@ fun SolclairSpatialSceneOverlay(
     rangeView: ImageProjection? = null,
     cameraHazards: List<Hazard> = hazards,
     cameraSigns: List<Salient2DDetection> = detections,
+    /** Replay depth matching the drawn frame; traces the cloud shell. Null on hardware. */
+    shellDepth: DepthFrame? = null,
     modifier: Modifier = Modifier,
 ) {
     val isFoamBlockMode = userTier == AssistUserTier.LOW_VISION || userTier == AssistUserTier.SEVERE_DARK
@@ -773,6 +789,26 @@ fun SolclairSpatialSceneOverlay(
                 )
             }
 
+            // Attention footprints lie on the floor, under every shell.
+            val footprintGeo = HashMap<String, Pair<CloudShell.FootprintGeometry, Color>>()
+            if (!worldGeometry) {
+                val minRadius = 14.dp.toPx()
+                for (item in targetItems) {
+                    val fp = item.footprint ?: continue
+                    val geo = CloudShell.footprintGeometry(
+                        fp, item.silhouette, item.regularRoi, rangeView, sourceFrameAspect, dstAspect, w, h, minRadius,
+                    ) ?: continue
+                    val color = when {
+                        isFoamBlockMode && clinicalProfile != ClinicalColorProfile.YELLOW_ON_BLACK -> item.clinicalPrimary
+                        item.isCriticalAlert -> SolclairPalette.shellRimCoral
+                        isFoamBlockMode -> SolclairPalette.shellRimIvory
+                        else -> Color(0xFFFFFBF2)
+                    }
+                    footprintGeo[item.id] = geo to color
+                    with(CloudShell) { drawFootprint(geo, fp.emphasis, color) }
+                }
+            }
+
             // Composite back to front. The solid and sighted wireframe share the same 3D transform.
             for (item in targetItems.sortedByDescending { it.distanceM }) {
                 val roi = item.regularRoi
@@ -784,12 +820,40 @@ fun SolclairSpatialSceneOverlay(
                 if (isFoamBlockMode) {
                     val standard = clinicalProfile == ClinicalColorProfile.YELLOW_ON_BLACK
                     val core = item.clinicalPrimary
-                    filled = drawCrystalVolume(
+                    val shadowCore = Color(core.red*0.63f, core.green*0.63f, core.blue*0.63f)
+                    if (box != null && item.hasContour) {
+                        val pxPerM = bounds.width / item.widthM.coerceAtLeast(0.2f)
+                        val pad = (CloudShell.PAD_M * pxPerM).coerceIn(6.dp.toPx(), 22.dp.toPx())
+                        val trace = item.imageRoi?.let { imageRoi ->
+                            shellDepth?.let {
+                                CloudShell.depthPath(it, imageRoi, sourceFrameAspect, dstAspect, w, h, pad, item.imageFeet)
+                            }
+                        }
+                        val shell = trace?.path ?: CloudShell.path(item.silhouette, roi, w, h, pad)
+                        with(CloudShell) {
+                            drawShell(
+                                pipeline = agslPipeline, backdrop = backdrop, viewOriginInRoot = overlayOriginInRoot,
+                                shell = shell, box = box, depthM = trace?.depthM,
+                                bright = if (standard) item.foamBright else core,
+                                mid = if (standard) item.foamMid else core,
+                                shadow = if (standard) item.foamShadow else shadowCore,
+                                rim = when {
+                                    !standard -> core
+                                    item.isCriticalAlert -> SolclairPalette.shellRimCoral
+                                    else -> SolclairPalette.shellRimIvory
+                                },
+                                critical = item.isCriticalAlert,
+                                dimPhase = !slowPulseBrightPhase,
+                                emphasis = item.footprint?.emphasis ?: 0f,
+                            )
+                        }
+                        filled = true
+                    } else filled = drawCrystalVolume(
                         pipeline = agslPipeline, backdrop = backdrop, viewOriginInRoot = overlayOriginInRoot,
                         bounds = bounds, box = box,
                         crystalBright = if (standard) item.foamBright else core,
                         crystalMid = if (standard) item.foamMid else core,
-                        crystalShadow = if (standard) item.foamShadow else Color(core.red*0.63f, core.green*0.63f, core.blue*0.63f),
+                        crystalShadow = if (standard) item.foamShadow else shadowCore,
                         pulseGain = if (item.isCriticalAlert && !slowPulseBrightPhase) 0.86f else 1.0f,
                     )
                 }
@@ -798,6 +862,9 @@ fun SolclairSpatialSceneOverlay(
                         clinicalProfile.takeIf { isFoamBlockMode })
                 } else if (!filled) {
                     drawDelicateOpticalBrackets(item, w, h)
+                }
+                footprintGeo[item.id]?.let { (geo, color) ->
+                    with(CloudShell) { drawFootprint(geo, item.footprint?.emphasis ?: 0f, color, front = true) }
                 }
             }
 
@@ -1614,6 +1681,13 @@ private fun buildTargetVisualItems(
             foamMid = if (isCrit) SolclairPalette.foamCoralMid else SolclairPalette.foamIvoryMid,
             foamShadow = if (isCrit) SolclairPalette.foamCoralShadow else SolclairPalette.foamIvoryShadow,
             clinicalPrimary = if (isCrit) critClinical else warnClinical,
+            footprint = AttentionFootprint.plan(hz),
+            widthM = hz.size.x,
+            hasContour = outline.size >= 3,
+            imageRoi = raw,
+            imageFeet = if (isHuman && hz.contourPolygon.size == 18 && raw.bottom < 0.98f) {
+                (raw.bottom - raw.top) * (0.25f / (hz.size.y - 0.25f).coerceAtLeast(0.85f))
+            } else 0f,
         )
     }
 

@@ -903,6 +903,9 @@ fun HomePage() {
                                 readingPixels = readingPixels,
                                 zoom = uiState.enhancementConfig.biopticZoomFactor,
                                 worldGeometry = !isSimulatedBackdrop,
+                                shellDepth = if (viewport == null && exposureDepth != null) {
+                                    videoWithDepth.matching(uiState.latestCameraFrame?.stamp)
+                                } else null,
                                 topCueBounds = cueBounds,
                                 occludedLeftCalloutOpen = showSemanticCallout,
                                 occludedRightDrawerOpen = showTesterDrawer,
@@ -1295,6 +1298,7 @@ private fun ActiveAssistCue(
         urgent -> state.primaryHazard?.let { SpatialMath.describeDirectionZh(it.azimuthDeg) + "  " + (it.label ?: it.semantic.displayNameZh) }
         edge != null -> edge.labelZh
         listening -> "正在听"
+        state.speechEngineNotice != null -> state.speechEngineNotice
         state.speechRateNotice != null -> state.speechRateNotice
         state.readingWindow != null && state.lastRecognition?.isError == true -> state.activeCue
         rangeCue != null && (state.activeCue == null || state.readingWindow != null) -> rangeCue
@@ -1380,6 +1384,8 @@ private fun MinimalistSpatialCuePill(
         state.userTier == AssistUserTier.SIGHTED -> {
             val rf = state.rangefinder
             val distCue = when {
+                state.speechEngineNotice != null && primary?.risk != RiskLevel.CRITICAL && elev == null ->
+                    state.speechEngineNotice.orEmpty()
                 state.speechRateNotice != null && primary?.risk != RiskLevel.CRITICAL && elev == null ->
                     state.speechRateNotice.orEmpty()
                 rf.measuredSpanM != null -> "净宽 ${(rf.measuredSpanM!! * 100f).roundToInt() / 100f} m"
@@ -1407,7 +1413,7 @@ private fun MinimalistSpatialCuePill(
             val pitchHz = primary?.let {
                 FeedbackEvent.SpatialBeep.defaultPitchForDistance(it.distanceM, it.risk)
             } ?: 440
-            Triple(SolclairPalette.mintBadgeDot, state.speechRateNotice ?: "${pitchHz} Hz", state.lastAnnouncement.take(10))
+            Triple(SolclairPalette.mintBadgeDot, state.speechEngineNotice ?: state.speechRateNotice ?: "${pitchHz} Hz", state.lastAnnouncement.take(10))
         }
         else -> {
             val mainText = when {

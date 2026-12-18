@@ -20,6 +20,7 @@ import com.blindassist.geometry.SpatialMath
 
 private const val GRID_COLS = 5
 private const val GRID_ROWS = 3
+private const val MAX_FOOTPRINTS = 3
 
 /**
  * Plans contours and light blocks independently. Tracking loss clears both outputs.
@@ -117,6 +118,7 @@ class DefaultEnhancementPlanner : EnhancementPlanner {
             )
         }
 
+        val footprints = mutableListOf<Pair<Hazard, GroundFootprint>>()
         for (hazard in hazards) {
             if (hazard.id in planarIds) continue
             if (hazard.risk == RiskLevel.UNKNOWN) continue
@@ -137,6 +139,19 @@ class DefaultEnhancementPlanner : EnhancementPlanner {
                 risk = hazard.risk,
                 label = hazard.label,
             )
+            AttentionFootprint.plan(hazard)?.let { footprints += hazard to it }
+        }
+        // Only the nearest few: a footprint under every obstacle would mark nothing.
+        for ((hazard, footprint) in footprints.sortedBy { it.first.distanceM }.take(MAX_FOOTPRINTS)) {
+            commands += DrawCommand.GroundFootprint(
+                id = "footprint_${hazard.id}",
+                center = footprint.center,
+                radiusM = footprint.radiusM,
+                emphasis = footprint.emphasis,
+                color = footprintColor(footprint.critical, config.preset),
+                critical = footprint.critical,
+                wake = footprint.wake,
+            )
         }
 
         if (pointingTarget?.worldHitPoint != null) {
@@ -153,6 +168,13 @@ class DefaultEnhancementPlanner : EnhancementPlanner {
         }
 
         return commands
+    }
+
+    /** Footprints follow the shell rim: ivory, or coral when critical. Teal stays reserved for the corridor. */
+    private fun footprintColor(critical: Boolean, preset: ContrastPreset): RgbaColor = when {
+        preset == ContrastPreset.MONOCHROME_WHITE -> RgbaColor(1.0f, 0.99f, 0.97f, 0.9f)
+        critical -> colorFor(RiskLevel.CRITICAL, preset)
+        else -> RgbaColor(1.0f, 0.97f, 0.90f, 0.9f)
     }
 
     private fun colorFor(risk: RiskLevel, preset: ContrastPreset): RgbaColor = when (preset) {

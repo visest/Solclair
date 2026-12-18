@@ -18,9 +18,14 @@ internal class SignMemory {
     }
 
     fun current(nowNs: Long, registered: Boolean): List<Salient2DDetection> {
-        val ttl = if (registered) 700_000_000L else 1_850_000_000L
+        // Hold a live sign across at least two missed ~350 ms scans so one slow detection cannot blink it out.
+        val ttl = if (registered) REGISTERED_TTL_NS else 1_850_000_000L
         visible.removeAll { nowNs - it.stamp.timeNs !in 0L..ttl }
         return visible.sortedByDescending { it.confidence }
+    }
+
+    internal companion object {
+        const val REGISTERED_TTL_NS = 1_150_000_000L
     }
 
     fun accept(

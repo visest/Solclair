@@ -60,6 +60,7 @@ import com.blindassist.contracts.VoiceTriggerSource
 import com.blindassist.contracts.WalkableGroundOverlay
 import com.blindassist.contracts.formatTerseDistanceZh
 import com.blindassist.feature.feedback.HapticPulsePlanner
+import com.blindassist.feature.feedback.SteadyHapticGate
 import com.blindassist.geometry.ImageSpace
 import com.blindassist.geometry.RegisteredGround
 import com.blindassist.geometry.SpatialMath
@@ -99,6 +100,10 @@ data class AssistUiState(
     val voiceMuted: Boolean = false,
     val speechRatePercent: Int = SpeechRate.NORMAL,
     val speechRateNotice: String? = null,
+    /** False when the platform has no usable voice. Earcons and haptics replace spoken prompts. */
+    val speechAvailable: Boolean = true,
+    /** Short-lived notice shown when spoken prompts become unavailable. */
+    val speechEngineNotice: String? = null,
     val controllerMode: ControllerMode = ControllerMode.NONE,
     val pointingSource: PointingSource = PointingSource.NONE,
     val hapticTelemetry: HapticTelemetry = HapticTelemetry(),
@@ -204,6 +209,7 @@ class BlindAssistOrchestrator(
     private var lastAnnouncedSignCategory: VisualSignCategory? = null
     private var lastSignSeenNs = 0L
     private val hapticPlanner = HapticPulsePlanner()
+    private val hapticGate = SteadyHapticGate()
     private var lastPulseNs: Long? = null
     private var pulseExpiry: Job? = null
     private var viewportJob: Job? = null
@@ -233,6 +239,8 @@ class BlindAssistOrchestrator(
     private val assistantPinch = AssistantPinch()
     private var assistantHandoff: Job? = null
     private var rateNoticeExpiry: Job? = null
+    private var speechNoticeExpiry: Job? = null
+    private var lastSpeechAvailable = true
     private var commandWindowActive: Boolean = false
     private var prevControllerPttPressed: Boolean = false
 
@@ -316,6 +324,8 @@ class BlindAssistOrchestrator(
         commandWindowExpiryJob = null
         rateNoticeExpiry?.cancel()
         rateNoticeExpiry = null
+        speechNoticeExpiry?.cancel()
+        speechNoticeExpiry = null
         assistantHandoff?.cancel()
         assistantHandoff = null
         assistantPinch.reset()
@@ -341,6 +351,7 @@ class BlindAssistOrchestrator(
         lastDomeActivationOnsetNs = -1L
         domeClearedByLoss = false
         resetPulse()
+        hapticGate.reset()
         resetViewport()
         rangeAnchorA = null
         rangeAnchorB = null
@@ -353,6 +364,7 @@ class BlindAssistOrchestrator(
                 recognitionMode = it.recognitionMode,
                 voiceMuted = it.voiceMuted,
                 speechRatePercent = it.speechRatePercent,
+                speechAvailable = it.speechAvailable,
                 acousticProfile = it.acousticProfile,
                 rangefinder = RangefinderReading(enabled = rangefinderEnabled),
                 userTier = it.userTier,
@@ -1121,6 +1133,7 @@ class BlindAssistOrchestrator(
         lastPublishedLightGrid = null
         lastLightGridChangeNs = 0L
         resetPulse()
+        hapticGate.reset()
         resetViewport()
         lastValidRangeReading = null
         lastValidRangeNs = 0L
@@ -1182,6 +1195,7 @@ class BlindAssistOrchestrator(
             lastDomeActivationOnsetNs = -1L
             domeClearedByLoss = false
             resetPulse()
+            hapticGate.reset()
             resetViewport()
             rangeAnchorA = null
             rangeAnchorB = null
@@ -1225,7 +1239,11 @@ class BlindAssistOrchestrator(
 
         // 4. Fast Safety Loop: Immediate Hazard Audio / Voice Feedback
         val state = uiState.value
-        val announcement = if (state.audioEnabled) hazardAudio.update(frame, hazards, state.acousticProfile) else null
+        val speechAvailable = feedbackArbiter.speechAvailable
+        if (speechAvailable != lastSpeechAvailable) onSpeechAvailabilityChanged(scope, speechAvailable)
+        val announcement = if (state.audioEnabled) {
+            hazardAudio.update(frame, hazards, state.acousticProfile, speechAvailable)
+        } else null
         val image = frame.capturedImage?.takeIf {
             frame.health != TrackingHealth.LOST && it.stamp.worldEpoch == frame.stamp.worldEpoch &&
                 frame.stamp.timeNs - it.stamp.timeNs in 0L..650_000_000L &&
@@ -1360,6 +1378,18 @@ class BlindAssistOrchestrator(
         if (showViewport) updateViewport(scope, image, pointing?.takeIf { it.isLocked && it.hasImageProjection }, config)
     }
 
+    private fun onSpeechAvailabilityChanged(scope: CoroutineScope, available: Boolean) {
+        lastSpeechAvailable = available
+        speechNoticeExpiry?.cancel()
+        speechNoticeExpiry = null
+        val notice = if (available) null else "语音不可用 · 已改用提示音"
+        _uiState.update { it.copy(speechAvailable = available, speechEngineNotice = notice) }
+        if (notice != null) speechNoticeExpiry = scope.launch {
+            delay(6_000L)
+            _uiState.update { it.copy(speechEngineNotice = null) }
+        }
+    }
+
     private fun resetPulse() {
         pulseExpiry?.cancel()
         pulseExpiry = null
@@ -1438,7 +1468,11 @@ class BlindAssistOrchestrator(
 
     private fun updateHaptics(scope: CoroutineScope, frame: SensorFrame, primary: Hazard?): HapticTelemetry {
         val pulse = hapticPlanner.plan(primary, frame.controllerMode)
-        if (pulse != null && feedbackArbiter.submitHaptic(pulse, primary?.distanceM)) {
+        if (pulse == null || primary == null || frame.health == TrackingHealth.LOST) hapticGate.reset()
+        if (pulse != null && primary != null && hapticGate.permits(pulse, primary, frame.stamp.timeNs) &&
+            feedbackArbiter.submitHaptic(pulse, primary.distanceM)
+        ) {
+            hapticGate.record(frame.stamp.timeNs)
             resetPulse()
             lastPulseNs = frame.stamp.timeNs
             // Also expire when the sensor stops delivering frames.
